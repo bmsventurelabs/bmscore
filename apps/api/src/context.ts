@@ -94,7 +94,17 @@ async function buildTokenVerifier(env: NodeJS.ProcessEnv, logger: Logger): Promi
   }
 
   const verifier = CognitoTokenVerifier.fromEnv(env);
-  // Pull the JWKS at boot so the first authenticated request is not slowed by it.
-  await verifier.warmUp();
+
+  // Pull the JWKS at boot so the first authenticated request is not slowed by it —
+  // but never let this be fatal. The verifier fetches lazily on first use anyway, so
+  // a transient failure here would otherwise turn a brief Cognito hiccup into a
+  // crash-looping task that ECS rolls back, which is far harder to diagnose than a
+  // slow first request.
+  try {
+    await verifier.warmUp();
+    logger.info('cognito jwks warmed');
+  } catch (error) {
+    logger.warn('could not warm cognito jwks at startup; will fetch on first use', { error });
+  }
   return verifier;
 }

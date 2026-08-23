@@ -92,6 +92,13 @@ export class NetworkStack extends Stack {
       StepFunctions: ec2.InterfaceVpcEndpointAwsService.STEP_FUNCTIONS,
       Rds: ec2.InterfaceVpcEndpointAwsService.RDS,
       Sqs: ec2.InterfaceVpcEndpointAwsService.SQS,
+      // Required, not optional. With no NAT gateway these subnets have no route to
+      // the public internet, and both tiers must reach Cognito: the API fetches the
+      // JWKS to verify every token, and the web tier calls SignUp/InitiateAuth
+      // server-side on the browser's behalf. Omitting this makes the API container
+      // fail at startup, which surfaces as an ECS circuit-breaker rollback rather
+      // than anything mentioning Cognito.
+      CognitoIdp: ec2.InterfaceVpcEndpointAwsService.COGNITO_IDP,
     };
 
     for (const [id_, service] of Object.entries(interfaceEndpoints)) {

@@ -6,24 +6,24 @@ ENV PATH=$PNPM_HOME:$PATH
 RUN corepack enable
 WORKDIR /app
 
-# ---- dependencies -----------------------------------------------------------
-FROM base AS deps
-COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
-COPY packages/shared/package.json packages/shared/
-COPY packages/control-plane/package.json packages/control-plane/
-COPY packages/tenant-db/package.json packages/tenant-db/
-COPY apps/provisioning-task/package.json apps/provisioning-task/
+# ---- build ------------------------------------------------------------------
+FROM base AS build
+# pnpm refuses to remove a modules directory non-interactively without this, which is
+# what the --prod prune below does.
+ENV CI=true
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json tsconfig.base.json ./
+
+# The whole `packages` tree, not just this app's runtime dependencies. `tsc -b`
+# resolves the *TypeScript project reference* graph, which is wider than the
+# dependency graph — tenant-db references tenant-runtime for its types even though
+# nothing is imported from it at runtime. Copying a subset makes the build fail with
+# a confusing TS5083 about a missing tsconfig.
+COPY packages packages
+COPY apps/provisioning-task apps/provisioning-task
+
 # --frozen-lockfile makes an out-of-date lockfile a build failure rather than a
 # silently different dependency tree.
 RUN pnpm install --frozen-lockfile --filter @bmscore/provisioning-task...
-
-# ---- build ------------------------------------------------------------------
-FROM deps AS build
-COPY tsconfig.base.json ./
-COPY packages/shared packages/shared
-COPY packages/control-plane packages/control-plane
-COPY packages/tenant-db packages/tenant-db
-COPY apps/provisioning-task apps/provisioning-task
 RUN pnpm exec tsc -b apps/provisioning-task
 # Strip dev dependencies from the tree that ships.
 RUN pnpm install --frozen-lockfile --prod --filter @bmscore/provisioning-task...

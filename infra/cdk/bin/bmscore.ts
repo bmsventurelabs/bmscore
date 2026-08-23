@@ -15,6 +15,7 @@
 import 'source-map-support/register.js';
 import { App, Tags } from 'aws-cdk-lib';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
+import { Platform } from 'aws-cdk-lib/aws-ecr-assets';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveConfig, stackName } from '../lib/config.js';
@@ -40,8 +41,23 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const image = (app_: string) =>
   ecs.ContainerImage.fromAsset(repoRoot, {
     file: path.join('apps', app_, 'Dockerfile'),
-    platform: undefined,
-    exclude: ['**/node_modules', '**/dist', '**/.svelte-kit', 'infra/cdk/cdk.out'],
+    // Pinned rather than inherited from the build host, so the image architecture
+    // always matches the ARM64 runtimePlatform declared on the task definitions.
+    platform: Platform.LINUX_ARM64,
+    // `cdk.out` MUST be excluded: CDK stages the asset by copying this directory
+    // tree, and cdk.out lives inside it — without this the copy recurses into the
+    // asset it is currently writing and dies with ENAMETOOLONG.
+    exclude: [
+      '**/node_modules',
+      '**/dist',
+      '**/build',
+      '**/.svelte-kit',
+      '**/*.tsbuildinfo',
+      'infra/cdk/cdk.out',
+      '.git',
+      '.bmscore',
+      'coverage',
+    ],
   });
 
 const network = new NetworkStack(app, stackName(config.stage, 'network'), { env, config });

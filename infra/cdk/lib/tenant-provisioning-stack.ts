@@ -15,6 +15,14 @@
  *
  * Tenant infrastructure is created by this workflow rather than by CDK, per
  * plan.md line 2034 — tenants come and go at runtime and must never require a deploy.
+ *
+ * NOTE ON FIELD CASING: Step Functions' AWS SDK integrations normalise API member
+ * names — only the first letter of an initialism is capitalised. So the RDS API's
+ * `DBClusterIdentifier` must be written `DbClusterIdentifier` here, and S3's
+ * `SSEAlgorithm` becomes `SseAlgorithm`. This applies to response paths too
+ * (`$.DbClusters[0]`). The `action` and `iamAction` strings keep their original
+ * casing (`createDBCluster`, `rds:CreateDBCluster`). Getting this wrong fails at
+ * deploy time with SCHEMA_VALIDATION_FAILED, not at run time.
  */
 import { Duration, Stack, CfnOutput, type StackProps } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
@@ -170,7 +178,7 @@ export class TenantProvisioningStack extends Stack {
       service: 'rds',
       action: 'createDBCluster',
       parameters: {
-        'DBClusterIdentifier.$': '$.clusterIdentifier',
+        'DbClusterIdentifier.$': '$.clusterIdentifier',
         Engine: 'aurora-postgresql',
         'EngineVersion.$': '$.engine.engineVersion',
         'DatabaseName.$': '$.databaseName',
@@ -182,7 +190,7 @@ export class TenantProvisioningStack extends Stack {
           'MinCapacity.$': '$.engine.minCapacity',
           'MaxCapacity.$': '$.engine.maxCapacity',
         },
-        DBSubnetGroupName: dbSubnetGroup.subnetGroupName,
+        DbSubnetGroupName: dbSubnetGroup.subnetGroupName,
         Port: 5432,
         VpcSecurityGroupIds: [props.tenantDbSecurityGroup.securityGroupId],
         StorageEncrypted: true,
@@ -219,10 +227,10 @@ export class TenantProvisioningStack extends Stack {
       service: 'rds',
       action: 'createDBInstance',
       parameters: {
-        'DBInstanceIdentifier.$': '$.writerIdentifier',
-        'DBClusterIdentifier.$': '$.clusterIdentifier',
+        'DbInstanceIdentifier.$': '$.writerIdentifier',
+        'DbClusterIdentifier.$': '$.clusterIdentifier',
         // Serverless v2 writers are ordinary instances with the db.serverless class.
-        DBInstanceClass: 'db.serverless',
+        DbInstanceClass: 'db.serverless',
         Engine: 'aurora-postgresql',
         PubliclyAccessible: false,
       },
@@ -246,17 +254,17 @@ export class TenantProvisioningStack extends Stack {
     const describeCluster = new tasks.CallAwsService(this, 'DescribeCluster', {
       service: 'rds',
       action: 'describeDBClusters',
-      parameters: { 'DBClusterIdentifier.$': '$.clusterIdentifier' },
+      parameters: { 'DbClusterIdentifier.$': '$.clusterIdentifier' },
       iamResources: [
         `arn:aws:rds:${config.region}:${this.account}:cluster:${tenantResourcePrefix}*`,
       ],
       iamAction: 'rds:DescribeDBClusters',
       resultSelector: {
-        'status.$': '$.DBClusters[0].Status',
-        'endpoint.$': '$.DBClusters[0].Endpoint',
-        'port.$': '$.DBClusters[0].Port',
-        'arn.$': '$.DBClusters[0].DBClusterArn',
-        'masterSecretArn.$': '$.DBClusters[0].MasterUserSecret.SecretArn',
+        'status.$': '$.DbClusters[0].Status',
+        'endpoint.$': '$.DbClusters[0].Endpoint',
+        'port.$': '$.DbClusters[0].Port',
+        'arn.$': '$.DbClusters[0].DbClusterArn',
+        'masterSecretArn.$': '$.DbClusters[0].MasterUserSecret.SecretArn',
       },
       resultPath: '$.cluster',
     });
@@ -346,7 +354,7 @@ export class TenantProvisioningStack extends Stack {
         ServerSideEncryptionConfiguration: {
           Rules: [
             {
-              ApplyServerSideEncryptionByDefault: { SSEAlgorithm: 'AES256' },
+              ApplyServerSideEncryptionByDefault: { SseAlgorithm: 'AES256' },
               BucketKeyEnabled: true,
             },
           ],

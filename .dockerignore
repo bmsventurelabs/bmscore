@@ -1,0 +1,14 @@
+# Keep the build context small and ensure the image never inherits host build output.
+node_modules
+**/node_modules
+**/dist
+**/build
+**/.svelte-kit
+**/*.tsbuildinfo
+infra/cdk/cdk.out
+.bmscore
+.git
+coverage
+**/.env
+**/.env.*
+!**/.env.example
