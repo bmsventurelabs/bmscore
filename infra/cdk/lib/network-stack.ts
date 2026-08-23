@@ -14,6 +14,7 @@
 import { Stack, type StackProps } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
+import * as servicediscovery from 'aws-cdk-lib/aws-servicediscovery';
 import type { Construct } from 'constructs';
 import type { BmsCoreConfig } from './config.js';
 
@@ -136,6 +137,16 @@ export class NetworkStack extends Stack {
       'Application traffic from the load balancer',
     );
 
+    // The web tier calls the API server-side, so one application task must be able to
+    // reach another. It cannot go via the ALB: that is internet-facing and these
+    // subnets have no route to the internet, so the traffic stays inside the VPC and
+    // is resolved through Cloud Map instead.
+    this.appSecurityGroup.addIngressRule(
+      this.appSecurityGroup,
+      ec2.Port.tcp(3000),
+      'Service-to-service traffic between bmscore application tasks',
+    );
+
     this.tenantDbSecurityGroup = new ec2.SecurityGroup(this, 'TenantDbSecurityGroup', {
       vpc: this.vpc,
       securityGroupName: `bmscore-${props.config.stage}-tenant-db`,
@@ -158,6 +169,14 @@ export class NetworkStack extends Stack {
       containerInsightsV2: props.config.isEphemeral
         ? ecs.ContainerInsights.DISABLED
         : ecs.ContainerInsights.ENABLED,
+    });
+
+    // Private DNS for service-to-service calls. The web tier resolves the API at
+    // `api.bmscore-<stage>.local` rather than through the public load balancer.
+    this.ecsCluster.addDefaultCloudMapNamespace({
+      name: `bmscore-${props.config.stage}.local`,
+      type: servicediscovery.NamespaceType.DNS_PRIVATE,
+      vpc: this.vpc,
     });
   }
 }

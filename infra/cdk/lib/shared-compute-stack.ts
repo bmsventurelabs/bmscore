@@ -14,6 +14,7 @@ import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as servicediscovery from 'aws-cdk-lib/aws-servicediscovery';
 import type * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import type { Construct } from 'constructs';
 import type { BmsCoreConfig } from './config.js';
@@ -108,6 +109,11 @@ export class SharedComputeStack extends Stack {
       // time to close pools before SIGKILL (plan.md line 523).
       minHealthyPercent: 100,
       circuitBreaker: { rollback: true },
+      cloudMapOptions: {
+        name: 'api',
+        dnsRecordType: servicediscovery.DnsRecordType.A,
+        dnsTtl: Duration.seconds(15),
+      },
     });
 
     // -----------------------------------------------------------------
@@ -136,8 +142,11 @@ export class SharedComputeStack extends Stack {
         // so these stay server-only — no PUBLIC_ prefix, never shipped to the client.
         COGNITO_USER_POOL_ID: props.auth.userPool.userPoolId,
         COGNITO_CLIENT_ID: props.auth.userPoolClient.userPoolClientId,
-        // Same-origin behind CloudFront; only differs in local development.
-        API_BASE_URL: 'http://localhost:3000',
+        // Cloud Map private DNS. `localhost` would be the web task itself — in
+        // awsvpc networking each task has its own network namespace, so the web
+        // container calling localhost:3000 reaches SvelteKit, gets a 404 for /api
+        // and fails every server-side API call.
+        API_BASE_URL: `http://api.bmscore-${config.stage}.local:3000`,
       },
     });
 
