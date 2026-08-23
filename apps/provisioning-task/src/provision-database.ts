@@ -17,6 +17,7 @@ import {
 } from '@aws-sdk/client-secrets-manager';
 import { TENANT_APP_ROLE, tenantSecretName, type Logger } from '@bmscore/shared';
 import {
+  auroraTlsOptions,
   ensureLoginRole,
   executeFormatted,
   runTenantMigrations,
@@ -163,7 +164,7 @@ export async function provisionTenantDatabase(
     database: input.databaseName,
     user: masterCredentials.username,
     password: masterCredentials.password,
-    ssl: { rejectUnauthorized: true },
+    ssl: auroraTlsOptions(),
   });
 
   await master.connect();
@@ -182,7 +183,7 @@ export async function provisionTenantDatabase(
       database: input.databaseName,
       user: credentials.username,
       password: credentials.password,
-      ssl: { rejectUnauthorized: true },
+      ssl: auroraTlsOptions(),
     },
     logger: deps.logger,
   });

@@ -194,6 +194,11 @@ export class TenantProvisioningStack extends Stack {
         Port: 5432,
         VpcSecurityGroupIds: [props.tenantDbSecurityGroup.securityGroupId],
         StorageEncrypted: true,
+        // Both keys must be named explicitly. Through the Step Functions SDK
+        // integration RDS does not fall back to the account defaults the way it does
+        // for a normal API call — it reports "The specified KMS key [null]" instead.
+        KmsKeyId: 'alias/aws/rds',
+        MasterUserSecretKmsKeyId: 'alias/aws/secretsmanager',
         BackupRetentionPeriod: config.isEphemeral ? 1 : 7,
         DeletionProtection: !config.isEphemeral,
         EnableCloudwatchLogsExports: ['postgresql'],
@@ -203,8 +208,14 @@ export class TenantProvisioningStack extends Stack {
           { Key: 'bmscore:organisation-id', 'Value.$': '$.organisationId' },
         ],
       },
+      // CreateDBCluster authorises against every resource it touches, not just the
+      // cluster it creates: the DB subnet group is a separate ARN and omitting it
+      // fails with AccessDenied naming `subgrp:` rather than the cluster.
       iamResources: [
         `arn:aws:rds:${config.region}:${this.account}:cluster:${tenantResourcePrefix}*`,
+        `arn:aws:rds:${config.region}:${this.account}:subgrp:${dbSubnetGroup.subnetGroupName}`,
+        `arn:aws:rds:${config.region}:${this.account}:pg:*`,
+        `arn:aws:rds:${config.region}:${this.account}:cluster-pg:*`,
       ],
       iamAction: 'rds:CreateDBCluster',
       resultPath: sfn.JsonPath.DISCARD,
@@ -237,6 +248,8 @@ export class TenantProvisioningStack extends Stack {
       iamResources: [
         `arn:aws:rds:${config.region}:${this.account}:db:${tenantResourcePrefix}*`,
         `arn:aws:rds:${config.region}:${this.account}:cluster:${tenantResourcePrefix}*`,
+        `arn:aws:rds:${config.region}:${this.account}:subgrp:${dbSubnetGroup.subnetGroupName}`,
+        `arn:aws:rds:${config.region}:${this.account}:pg:*`,
       ],
       iamAction: 'rds:CreateDBInstance',
       resultPath: sfn.JsonPath.DISCARD,
@@ -426,6 +439,24 @@ export class TenantProvisioningStack extends Stack {
       new sfn.Fail(this, 'ProvisioningFailed', { cause: 'Tenant provisioning failed' }),
     );
 
+    // Without these, a failure anywhere leaves the Tenant Registry on `provisioning`
+    // forever: the execution dies but nothing ever writes the terminal status, so the
+    // UI spins indefinitely and an operator has no signal that anything went wrong.
+    // `$.error` carries the cause through so the job row records why.
+    for (const state of [
+      discoverVersion,
+      createCluster,
+      createWriter,
+      describeCluster,
+      runMigrationTask,
+      createBucket,
+      blockBucketPublicAccess,
+      encryptBucket,
+      markActive,
+    ]) {
+      state.addCatch(markFailed, { errors: ['States.ALL'], resultPath: '$.error' });
+    }
+
     // ---------------------------------------------------------------------
     // Wiring
     // ---------------------------------------------------------------------
@@ -476,6 +507,20 @@ export class TenantProvisioningStack extends Stack {
       new iam.PolicyStatement({
         actions: ['rds:AddTagsToResource', 'rds:DescribeDBInstances'],
         resources: ['*'],
+      }),
+    );
+    this.stateMachine.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['kms:DescribeKey', 'kms:CreateGrant', 'kms:GenerateDataKey', 'kms:Decrypt'],
+        resources: ['*'],
+        conditions: {
+          StringEquals: {
+            'kms:ViaService': [
+              `rds.${config.region}.amazonaws.com`,
+              `secretsmanager.${config.region}.amazonaws.com`,
+            ],
+          },
+        },
       }),
     );
     this.stateMachine.addToRolePolicy(

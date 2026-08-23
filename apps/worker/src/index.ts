@@ -10,7 +10,11 @@
  */
 import { createServer } from 'node:http';
 import { ControlPlane } from '@bmscore/control-plane';
-import { SecretsManagerCredentialsProvider, TenantConnectionManager } from '@bmscore/tenant-db';
+import {
+  SecretsManagerCredentialsProvider,
+  TenantConnectionManager,
+  auroraTlsOptions,
+} from '@bmscore/tenant-db';
 import { createLogger, isLocalMode, numberEnv, optionalEnv } from '@bmscore/shared';
 
 const logger = createLogger({ service: 'worker' });
@@ -25,7 +29,7 @@ async function main(): Promise<void> {
   const connections = new TenantConnectionManager({
     logger,
     credentialsProvider: new SecretsManagerCredentialsProvider(),
-    ssl: local ? undefined : { rejectUnauthorized: true },
+    ssl: local ? undefined : auroraTlsOptions(),
   });
 
   const port = numberEnv('PORT', 3001);

@@ -4,7 +4,10 @@ A multi-tenant SaaS for construction, property, mining, logistics and facilities
 operations. The full specification lives in [`plan.md`](./plan.md); this README covers
 what has been built and how to run it.
 
-**Status: Phase 1 complete — AWS Foundation + Silo Tenancy.** Phases 2–6 (dynamic
+**Status: Phase 1 complete and verified on live AWS (`af-south-1`).** Two tenants
+provisioned end to end — register → login → create organisation → Aurora Serverless v2
+cluster created → migrations run → registry `active` → API reading from the tenant's
+own database — with 9/9 isolation checks passing between them. Phases 2–6 (dynamic
 system of record, agents, workflows, templates, hardening) are not started. Packages
 for them exist as empty stubs so the repository layout matches `plan.md` §3.
 
@@ -153,6 +156,9 @@ Recorded per `plan.md` line 213.
 | ECS cluster and security groups live in the Network stack                          | `TenantProvisioning` and `SharedCompute` both need them. Owning them at the network layer is what keeps the CDK stack dependency graph acyclic.                                                                                                                     |
 | `apps/web` is excluded from the root `tsc -b` project graph                        | SvelteKit generates its own `tsconfig`; it is typechecked with `svelte-check` instead.                                                                                                                                                                              |
 | Capacity policy ACU values are placeholders                                        | `plan.md` line 455 forbids inventing fixed ACU numbers before load testing. The tiering mechanism exists; the numbers are Phase 6 work. See `infra/cdk/lib/capacity-policies.ts`.                                                                                   |
+| Aurora engine version is discovered at provisioning time, not pinned | `DescribeOrderableDBInstanceOptions` returned **18.4** as the newest `db.serverless`-capable version in `af-south-1`. Any version hard-coded when the stack was written would already have been wrong. |
+| The Amazon RDS CA bundle is committed at `packages/tenant-db/certs/` | Aurora is signed by a regional RDS root CA absent from Node's trust store, and the tasks run in isolated subnets with no route to download it at runtime. Committing it keeps the build hermetic and keeps `rejectUnauthorized: true`. Refresh from `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem`. |
+| The web tier reaches the API over Cloud Map private DNS | It cannot use the ALB — that is internet-facing and the tasks have no egress — and `localhost` is the web task itself under `awsvpc` networking. |
 | Cognito uses its built-in email sender                                             | Sufficient for development; it is rate-limited and not intended for production volume. Wire SES before real user traffic.                                                                                                                                           |
 | ALB listens on HTTP:80, TLS terminates at CloudFront                               | No custom domain or ACM certificate is configured yet. Add both, then move TLS to the ALB and restrict its security group to CloudFront's managed prefix list.                                                                                                      |
 

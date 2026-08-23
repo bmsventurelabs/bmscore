@@ -13,9 +13,10 @@ import {
 import {
   SecretsManagerCredentialsProvider,
   TenantConnectionManager,
+  auroraTlsOptions,
   type CredentialsProvider,
 } from '@bmscore/tenant-db';
-import { booleanEnv, createLogger, isLocalMode, optionalEnv, type Logger } from '@bmscore/shared';
+import { createLogger, isLocalMode, optionalEnv, type Logger } from '@bmscore/shared';
 
 export interface AppContext {
   logger: Logger;
@@ -62,10 +63,9 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
         new SecretsManagerCredentialsProvider({
           region: optionalEnv('AWS_REGION', 'af-south-1', env),
         }),
-      // Aurora requires TLS; local Postgres in Docker does not offer it.
-      ssl: local
-        ? undefined
-        : { rejectUnauthorized: booleanEnv('TENANT_DB_VERIFY_TLS', true, env) },
+      // Aurora requires TLS and is signed by an Amazon RDS root CA that is not in
+      // Node's default trust store; local Postgres in Docker offers no TLS at all.
+      ssl: local ? undefined : auroraTlsOptions(),
     });
 
   return {
