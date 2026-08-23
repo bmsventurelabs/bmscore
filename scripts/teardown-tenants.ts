@@ -179,6 +179,53 @@ async function deleteTenantSecrets(): Promise<void> {
   } while (token);
 }
 
+/**
+ * Blocks until every deleted cluster is actually gone.
+ *
+ * RDS deletion is asynchronous, and the tenant DB subnet group belongs to the
+ * TenantProvisioning stack. Running `cdk destroy` while clusters are still deleting
+ * fails with "subnet group is in use" — so the wait is what makes the two halves of
+ * `infra:down` composable rather than a race.
+ */
+async function waitForClustersGone(clusterIds: readonly string[]): Promise<void> {
+  if (clusterIds.length === 0) return;
+
+  const deadline = Date.now() + 30 * 60_000;
+  const remaining = new Set(clusterIds);
+
+  while (remaining.size > 0 && Date.now() < deadline) {
+    for (const clusterId of [...remaining]) {
+      try {
+        const result = await rds.send(
+          new DescribeDBClustersCommand({ DBClusterIdentifier: clusterId }),
+        );
+        const status = result.DBClusters?.[0]?.Status;
+        logger.debug('cluster still present', { cluster_id: clusterId, status });
+      } catch (error) {
+        // The only success signal RDS gives us is the cluster ceasing to exist.
+        if ((error as { name?: string }).name === 'DBClusterNotFoundFault') {
+          remaining.delete(clusterId);
+          logger.info('cluster deleted', { cluster_id: clusterId });
+        } else {
+          throw error;
+        }
+      }
+    }
+
+    if (remaining.size > 0) {
+      logger.info('waiting for cluster deletion', { remaining: remaining.size });
+      await new Promise((resolve) => setTimeout(resolve, 20_000));
+    }
+  }
+
+  if (remaining.size > 0) {
+    throw new Error(
+      `Timed out waiting for clusters to delete: ${[...remaining].join(', ')}. ` +
+        'Destroying the stacks now would fail on the in-use DB subnet group.',
+    );
+  }
+}
+
 async function main(): Promise<void> {
   logger.info('tearing down tenant resources', { stage, region, dry_run: dryRun });
 
@@ -186,12 +233,8 @@ async function main(): Promise<void> {
   await deleteTenantBuckets(clusterIds);
   await deleteTenantSecrets();
 
-  if (!dryRun && clusterIds.length > 0) {
-    logger.info(
-      'cluster deletion is asynchronous; run `aws rds describe-db-clusters` to confirm completion',
-      { clusters: clusterIds.length },
-    );
-  }
+  if (!dryRun) await waitForClustersGone(clusterIds);
+
   logger.info('tenant teardown complete');
 }
 

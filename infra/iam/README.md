@@ -117,3 +117,27 @@ API calls fail with a signing or `UnrecognizedClientException` error rather than
 access-denied one. Enable it under Account → AWS Regions in the console. EC2 and RDS
 calls already succeed from this machine in `af-south-1`, so it appears to be enabled
 — but worth knowing if a later call fails oddly.
+
+## Teardown permissions
+
+`pnpm infra:down` is different from `pnpm infra:up` in a way that matters for IAM.
+
+Deploying delegates almost everything to the CDK roles, so the deploying user needs
+very little. **Teardown does not.** Tenant Aurora clusters, S3 buckets and Secrets
+Manager entries are created at runtime by the Step Functions workflow, so
+CloudFormation has never heard of them — `scripts/teardown-tenants.ts` deletes them by
+calling AWS directly, **under the user's own credentials**. Those calls need real
+delete permissions.
+
+Without them the teardown fails part-way and leaves the Aurora clusters running and
+billing, which is the worst possible outcome for a cost-control command.
+
+`bmscore-cdk-deployer-policy.json` now includes a `TeardownTenantResources` statement
+covering `rds:DeleteDBCluster` / `rds:DeleteDBInstance`, `secretsmanager:DeleteSecret`
+and the S3 delete actions. If you created the policy before this was added, update it:
+
+```bash
+aws iam create-policy-version --policy-arn arn:aws:iam::594202645018:policy/BmscoreCdkDeployer --policy-document file://infra/iam/bmscore-cdk-deployer-policy.json --set-as-default
+```
+
+Run it with **admin credentials** — a deployer key cannot widen its own policy.
