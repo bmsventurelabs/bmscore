@@ -2740,3 +2740,168 @@ The MVP is finished when:
 Once this works reliably:
 
 **stop building and launch.**
+
+---
+
+# APPENDIX A — Phase 1 Implementation Record
+
+Added after Phase 1 was built and verified on live AWS in `af-south-1`.
+
+**This appendix is append-only.** Everything above is the original specification and
+its line numbers are cited throughout the source (e.g. `plan.md §11, lines 489-529`).
+Do not insert into the body — add here instead, or those citations silently rot.
+
+---
+
+## A1. The architecture did not change
+
+Everything in §1–§12 and §52–§55 was implemented as specified. Verified on live AWS:
+
+* Shared stateless application plane, siloed tenant data plane (§1)
+* `1 organisation = 1 isolated Aurora PostgreSQL cluster` (§2) — two tenants
+  provisioned, each with its own cluster, database, credentials and S3 bucket
+* One shared VPC, no per-tenant VPC (§52, line 2036-2038)
+* Tenant infrastructure created by the provisioning system, not CDK (line 2034)
+* All seven logical stacks exist (§52, lines 2016-2032)
+* Every launch-blocking security rule in §54 verified by an executable check
+  (`scripts/verify-tenant-isolation.ts`, 9/9 against two live tenants)
+
+No architectural decision in the original plan needed revisiting.
+
+---
+
+## A2. Additions the specification did not anticipate
+
+These are genuinely new pieces, not deviations. Each exists because the environment
+demanded it, and each is load-bearing.
+
+### A2.1 A fourth app: `apps/provisioning-task`
+
+§3 lists `apps/{web,api,worker}`. §9 line 408 also requires "a one-shot ECS
+provisioning task". Those are in tension — the task needs RDS master-secret access and
+secret-creation rights that the long-lived worker must never hold. It ships as its own
+image with its own task role.
+
+### A2.2 Cloud Map private DNS for web → API
+
+Unspecified, and there is no correct alternative. The web tier calls the API
+server-side. It cannot use the ALB (internet-facing, and the tasks have no egress) and
+it cannot use `localhost` (under `awsvpc` each task has its own network namespace, so
+`localhost` is the web task itself). The API registers as `api.bmscore-<stage>.local`.
+
+### A2.3 A committed Amazon RDS CA bundle
+
+`packages/tenant-db/certs/rds-global-bundle.pem`. Aurora presents a certificate signed
+by a regional RDS root CA absent from Node's trust store. Committed rather than
+downloaded at build time because the tasks have no route to the internet at runtime,
+and because it keeps the build hermetic. Refresh from
+`https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem`.
+
+**Do not "fix" a TLS error here by setting `rejectUnauthorized: false`.** That removes
+certificate verification from every tenant database connection in a system whose whole
+premise is isolation.
+
+---
+
+## A3. Environment facts that constrain the design
+
+Discovered by deploying. Each cost a failed deploy to learn; none are guessable.
+
+### A3.1 No NAT gateway means Cognito needs a VPC endpoint
+
+§52 does not mention NAT. Omitting it saves real money, but the isolated subnets then
+have no route to Cognito — and **both** tiers need it (the API fetches the JWKS to
+verify every token; the web tier calls `SignUp`/`InitiateAuth` server-side). Without
+`COGNITO_IDP`, the API crash-loops at startup and ECS reports only "circuit breaker
+triggered", never mentioning Cognito.
+
+Current endpoints: `s3` + `dynamodb` (gateway, free); `cognito-idp`, `ecr.api`,
+`ecr.dkr`, `logs`, `rds`, `secretsmanager`, `sqs`, `states` (interface).
+
+**Phase 3 will break this.** OpenRouter (§4) is on the public internet and has no VPC
+endpoint. Either add a NAT gateway for the worker's subnets or route egress some other
+way — budget for it.
+
+### A3.2 Step Functions renames AWS SDK fields
+
+Its SDK integrations capitalise only the first letter of an initialism:
+`DBClusterIdentifier` → `DbClusterIdentifier`, `SSEAlgorithm` → `SseAlgorithm`.
+Response paths too (`$.DbClusters[0]`). The `action` and `iamAction` strings keep
+original casing, which is what makes this easy to get wrong. Fails at **deploy** time
+with `SCHEMA_VALIDATION_FAILED`, never at synth.
+
+### A3.3 RDS through Step Functions does not resolve default KMS keys
+
+A normal `CreateDBCluster` call falls back to the account defaults. Through the SDK
+integration it does not, and reports `The specified KMS key [null]`. Both
+`KmsKeyId` and `MasterUserSecretKmsKeyId` must be named explicitly.
+
+### A3.4 `rds:CreateDBCluster` authorises against more than the cluster
+
+It also checks the DB subnet group (`subgrp:`). Scoping the policy to `cluster:*` alone
+fails with an AccessDenied that names a resource you never mentioned.
+
+### A3.5 Deploy and teardown need different permissions
+
+Asymmetric, and easy to miss. Deploying delegates the real work to the CDK execution
+role, so the deploying principal needs very little. **Teardown does not**: tenant
+clusters, buckets and secrets are invisible to CloudFormation, so
+`scripts/teardown-tenants.ts` deletes them by calling AWS directly under the user's own
+credentials. Without `rds:DeleteDBCluster`, `rds:DeleteDBInstance` and
+`secretsmanager:DeleteSecret`, `infra:down` fails part-way and leaves clusters billing.
+See `infra/iam/`.
+
+### A3.6 CDK asset staging must exclude `cdk.out`
+
+It copies the repo tree, and `cdk.out` lives inside it — the copy recurses into the
+asset it is writing until `ENAMETOOLONG`. `.dockerignore` does **not** cover this;
+staging happens before Docker sees anything and honours only the `exclude` option.
+
+---
+
+## A4. §5 (Research Rule) was correct — evidence
+
+Line 431 forbids hard-coding an Aurora version. At provisioning time
+`DescribeOrderableDBInstanceOptions` returned **PostgreSQL 18.4** as the newest
+`db.serverless`-capable version in `af-south-1`. Any plausible-looking version written
+into the stack by hand would already have been wrong. Keep the discovery Lambda.
+
+---
+
+## A5. Still open — carried into later phases
+
+* **ACU values are placeholders.** `infra/cdk/lib/capacity-policies.ts` holds
+  economy/standard/enterprise ranges that have **not** been load tested, exactly as
+  line 455 requires. Phase 6 sets real numbers.
+* **Connection pool sizes are placeholders** (line 529). Env-driven so tuning needs no
+  rebuild.
+* **TLS terminates at CloudFront**, ALB listens on plain HTTP. No custom domain or ACM
+  certificate yet. When one is added, move TLS to the ALB and restrict its security
+  group to CloudFront's managed prefix list.
+* **Cognito uses its built-in email sender** — rate limited, development only. Wire SES
+  before real users.
+* **The `dev` stage loses all state on teardown** (`DESTROY` removal policies). That is
+  the deliberate trade for cheap down/up cycles. Any shared or production stage must
+  use `RETAIN`.
+* **TypeScript is pinned to 5.9.3**, not 7.x: `typescript-eslint` declares
+  `>=4.8.4 <6.1.0`, and adopting 7 would silently disable type-aware linting. Revisit
+  when it supports 7.
+* **The deployer policy can delete tenant databases.** Correct for a dev sandbox,
+  must be tightened before the account holds customer data.
+
+---
+
+## A6. Phase 1 acceptance evidence
+
+Recorded from the live deployment, read from the tenant's own database via
+`current_database()` and `core.schema_migrations` — not restated from the registry:
+
+```text
+tenant:    status=active  schema_version=1  capacity_policy=standard
+dashboard: database_name=tenant_01m0r9vqj6tebcm3mjtd9sdwde
+           connected_as=bmscore_app
+           migrations_applied=1
+```
+
+Isolation between two separately provisioned tenants: **9/9 checks passed**.
+Reproduce with `pnpm verify:isolation` (see README).
