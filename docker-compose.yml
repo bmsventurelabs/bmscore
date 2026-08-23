@@ -1,0 +1,41 @@
+# Local development stack (plan.md §53).
+#
+# Two containers only. Postgres stands in for the per-tenant Aurora clusters —
+# `pnpm dev:seed-tenant` creates one database per fixture organisation, which is
+# enough to exercise the isolation rules locally. DynamoDB Local backs the control
+# plane through the identical SDK calls used in production; only the endpoint differs.
+#
+# Cognito is not emulated. The dev JWT shim in @bmscore/auth issues tokens with the
+# same claim shape, so the verification code path under test is the real one.
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: bmscore-postgres
+    environment:
+      POSTGRES_USER: bmscore
+      POSTGRES_PASSWORD: bmscore_local
+      POSTGRES_DB: bmscore_dev
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U bmscore -d bmscore_dev']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  dynamodb:
+    image: amazon/dynamodb-local:latest
+    container_name: bmscore-dynamodb
+    command: ['-jar', 'DynamoDBLocal.jar', '-sharedDb', '-dbPath', '/data']
+    ports:
+      - '8000:8000'
+    volumes:
+      - dynamodb-data:/data
+    working_dir: /home/dynamodblocal
+
+volumes:
+  postgres-data:
+  dynamodb-data:

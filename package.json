@@ -1,0 +1,46 @@
+{
+  "name": "bmscore",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agentic Operations Platform — multi-tenant SaaS with a shared application plane and a siloed tenant data plane",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --force",
+    "clean": "tsc -b --clean && rm -rf **/dist **/.turbo **/*.tsbuildinfo",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev:up": "docker compose up -d",
+    "dev:down": "docker compose down",
+    "dev:seed-tenant": "tsx scripts/dev-seed-tenant.ts",
+    "infra:synth": "pnpm --filter @bmscore/infra-cdk synth",
+    "infra:diff": "pnpm --filter @bmscore/infra-cdk diff",
+    "infra:up": "tsx scripts/infra-up.ts",
+    "infra:down": "tsx scripts/infra-down.ts",
+    "verify:isolation": "tsx scripts/verify-tenant-isolation.ts"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.13.3",
+    "eslint": "^10.9.0",
+    "prettier": "^3.9.6",
+    "prettier-plugin-svelte": "^3.4.0",
+    "tsx": "^4.23.12",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.67.0",
+    "vitest": "^4.1.11"
+  }
+}

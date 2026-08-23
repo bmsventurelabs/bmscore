@@ -1,0 +1,172 @@
+/**
+ * Control-plane entity schemas (plan.md §6).
+ *
+ * DynamoDB holds shared platform routing/identity metadata only. Operational
+ * customer data lives exclusively in the tenant's own Aurora cluster and never
+ * here (plan.md line 223).
+ */
+import { z } from 'zod';
+
+/** 26-character lowercase base32, see @bmscore/shared ids.ts. */
+const IdSchema = z.string().regex(/^[0-9a-z]{26}$/, 'must be a 26-character bmscore id');
+const IsoDateSchema = z.string().datetime();
+
+// ---------------------------------------------------------------------------
+// organisations
+// ---------------------------------------------------------------------------
+
+export const OrganisationSchema = z.object({
+  organisation_id: IdSchema,
+  name: z.string().min(1).max(200),
+  created_by: z.string().min(1),
+  created_at: IsoDateSchema,
+  updated_at: IsoDateSchema,
+});
+export type Organisation = z.infer<typeof OrganisationSchema>;
+
+// ---------------------------------------------------------------------------
+// memberships
+// ---------------------------------------------------------------------------
+
+/** plan.md §8, line 350. No custom RBAC beyond these three in MVP (§55). */
+export const RoleSchema = z.enum(['owner', 'admin', 'member']);
+export type Role = z.infer<typeof RoleSchema>;
+
+export const MembershipSchema = z.object({
+  /** Cognito `sub`. Users may belong to many organisations (plan.md line 346). */
+  user_id: z.string().min(1),
+  organisation_id: IdSchema,
+  role: RoleSchema,
+  email: z.string().email().optional(),
+  created_at: IsoDateSchema,
+  updated_at: IsoDateSchema,
+});
+export type Membership = z.infer<typeof MembershipSchema>;
+
+// ---------------------------------------------------------------------------
+// tenant_registry
+// ---------------------------------------------------------------------------
+
+/** plan.md lines 272-281. */
+export const TenantStatusSchema = z.enum([
+  'provisioning',
+  'active',
+  'suspended',
+  'failed',
+  'deleting',
+  'deleted',
+]);
+export type TenantStatus = z.infer<typeof TenantStatusSchema>;
+
+/** plan.md §10, lines 449-453. Conceptual tiers; ACU values are deliberately not fixed here. */
+export const CapacityPolicySchema = z.enum(['economy', 'standard', 'enterprise']);
+export type CapacityPolicy = z.infer<typeof CapacityPolicySchema>;
+
+/**
+ * plan.md lines 244-269.
+ *
+ * Fields describing physical infrastructure are optional because a row is written
+ * at `provisioning` time, before the cluster exists, and filled in as the Step
+ * Functions workflow progresses. `runtime_secret_arn` is a *reference* — the
+ * password itself is never stored here (line 283).
+ */
+export const TenantRegistryEntrySchema = z.object({
+  tenant_id: IdSchema,
+  organisation_id: IdSchema,
+
+  aws_region: z.string().min(1),
+
+  cluster_identifier: z.string().min(1),
+  cluster_arn: z.string().min(1).optional(),
+  writer_endpoint: z.string().min(1).optional(),
+
+  database_name: z.string().min(1),
+  runtime_secret_arn: z.string().min(1).optional(),
+
+  s3_bucket: z.string().min(1),
+
+  engine_version: z.string().min(1).optional(),
+
+  capacity_policy: CapacityPolicySchema,
+
+  schema_version: z.number().int().nonnegative(),
+
+  status: TenantStatusSchema,
+
+  /**
+   * Reserved for future horizontal partitioning of the control plane across
+   * cells. Every Phase 1 tenant lands in the single default cell.
+   */
+  cell_id: z.string().min(1),
+
+  created_at: IsoDateSchema,
+  updated_at: IsoDateSchema,
+});
+export type TenantRegistryEntry = z.infer<typeof TenantRegistryEntrySchema>;
+
+/**
+ * An `active` tenant must have every physical attribute populated — this is what
+ * TenantRuntime hands to the connection manager, so a partially provisioned row
+ * reaching `active` is a bug we want surfaced loudly rather than a null deref later.
+ */
+export const ActiveTenantRegistryEntrySchema = TenantRegistryEntrySchema.extend({
+  status: z.literal('active'),
+  cluster_arn: z.string().min(1),
+  writer_endpoint: z.string().min(1),
+  runtime_secret_arn: z.string().min(1),
+  engine_version: z.string().min(1),
+});
+export type ActiveTenantRegistryEntry = z.infer<typeof ActiveTenantRegistryEntrySchema>;
+
+// ---------------------------------------------------------------------------
+// provisioning_jobs
+// ---------------------------------------------------------------------------
+
+/** Ordered steps of the workflow in plan.md §9 (lines 379-405). */
+export const ProvisioningStepSchema = z.enum([
+  'created',
+  'creating_cluster',
+  'creating_writer',
+  'waiting_for_available',
+  'creating_credentials',
+  'creating_app_role',
+  'running_migrations',
+  'initialising_langgraph',
+  'creating_file_storage',
+  'installing_template',
+  'storing_registry',
+  'completed',
+  'failed',
+]);
+export type ProvisioningStep = z.infer<typeof ProvisioningStepSchema>;
+
+export const ProvisioningJobSchema = z.object({
+  provisioning_job_id: IdSchema,
+  organisation_id: IdSchema,
+  tenant_id: IdSchema,
+  current_step: ProvisioningStepSchema,
+  /** Physical ids created so far, used to make replayed steps idempotent (line 419). */
+  resource_ids: z.record(z.string(), z.string()),
+  attempt: z.number().int().positive(),
+  error: z.string().optional(),
+  execution_arn: z.string().optional(),
+  created_at: IsoDateSchema,
+  updated_at: IsoDateSchema,
+});
+export type ProvisioningJob = z.infer<typeof ProvisioningJobSchema>;
+
+// ---------------------------------------------------------------------------
+// tenant_usage_daily — table exists in Phase 1; metering is written in Phase 5.
+// ---------------------------------------------------------------------------
+
+export const TenantUsageDailySchema = z.object({
+  organisation_id: IdSchema,
+  /** `YYYY-MM-DD` in UTC. */
+  usage_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  agent_runs: z.number().int().nonnegative().default(0),
+  workflow_runs: z.number().int().nonnegative().default(0),
+  records_written: z.number().int().nonnegative().default(0),
+  storage_bytes: z.number().int().nonnegative().default(0),
+  updated_at: IsoDateSchema,
+});
+export type TenantUsageDaily = z.infer<typeof TenantUsageDailySchema>;

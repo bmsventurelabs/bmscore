@@ -1,0 +1,22 @@
+{
+  "name": "@bmscore/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --force",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@bmscore/control-plane": "workspace:*",
+    "@bmscore/shared": "workspace:*",
+    "@bmscore/tenant-db": "workspace:*",
+    "@bmscore/tenant-runtime": "workspace:*"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.12"
+  }
+}

@@ -1,0 +1,118 @@
+/**
+ * Organisation routes — the create-and-provision path from plan.md §9 and the
+ * status polling the web app uses while a tenant comes up.
+ */
+import type { FastifyPluginAsync } from 'fastify';
+import { z } from 'zod';
+import { createOrganisationWithTenant, type TenantStatus } from '@bmscore/control-plane';
+import { NotFoundError } from '@bmscore/shared';
+import type { AppContext } from '../context.js';
+import { requireUser } from '../plugins/auth.js';
+import { startTenantProvisioning } from '../services/provisioning.js';
+
+const CreateOrganisationBody = z.object({
+  name: z.string().trim().min(1).max(200),
+});
+
+/** Polling and creation legitimately observe a tenant with no usable data plane yet. */
+const OBSERVABLE_STATUSES: readonly TenantStatus[] = [
+  'provisioning',
+  'active',
+  'suspended',
+  'failed',
+];
+
+export const organisationRoutes = (context: AppContext): FastifyPluginAsync =>
+  async function routes(fastify) {
+    fastify.post('/organisations', { preHandler: fastify.requireAuth }, async (request, reply) => {
+      const user = requireUser(request);
+      const body = CreateOrganisationBody.parse(request.body);
+
+      const result = await createOrganisationWithTenant(context.controlPlane, {
+        name: body.name,
+        userId: user.userId,
+        email: user.email,
+        stage: context.stage,
+        awsRegion: context.region,
+      });
+
+      request.log.info(
+        {
+          organisation_id: result.organisation.organisation_id,
+          tenant_id: result.tenant.tenant_id,
+        },
+        'organisation created, starting provisioning',
+      );
+
+      await startTenantProvisioning(context, result);
+
+      return reply.status(202).send({
+        organisation: toOrganisationView(
+          result.organisation.organisation_id,
+          result.organisation.name,
+        ),
+        tenant: { status: result.tenant.status, schema_version: result.tenant.schema_version },
+        provisioning_job_id: result.job.provisioning_job_id,
+      });
+    });
+
+    fastify.get('/organisations', { preHandler: fastify.requireAuth }, async (request) => {
+      const user = requireUser(request);
+      // Driven entirely by membership — a user only ever sees organisations they belong to.
+      const memberships = await context.controlPlane.memberships.listForUser(user.userId);
+
+      const organisations = await Promise.all(
+        memberships.map(async (membership) => {
+          const [organisation, tenant] = await Promise.all([
+            context.controlPlane.organisations.get(membership.organisation_id),
+            context.controlPlane.tenantRegistry.get(membership.organisation_id),
+          ]);
+          return {
+            ...toOrganisationView(membership.organisation_id, organisation?.name ?? 'Unknown'),
+            role: membership.role,
+            tenant_status: tenant?.status ?? 'failed',
+          };
+        }),
+      );
+
+      return { organisations };
+    });
+
+    fastify.get<{ Params: { organisationId: string } }>(
+      '/organisations/:organisationId',
+      { preHandler: fastify.requireAuth },
+      async (request) => {
+        const user = requireUser(request);
+
+        // Every read of a specific organisation goes through the resolver, so the
+        // membership check cannot be forgotten on this path (plan.md line 312).
+        const { runtime, role } = await context.tenantResolver.resolve(
+          user.userId,
+          request.params.organisationId,
+          { allowStatuses: OBSERVABLE_STATUSES },
+        );
+
+        const organisation = await context.controlPlane.organisations.get(runtime.organisationId);
+        if (!organisation) throw new NotFoundError('Organisation not found');
+
+        return {
+          organisation: toOrganisationView(organisation.organisation_id, organisation.name),
+          role,
+          tenant: {
+            status: runtime.status,
+            schema_version: runtime.schemaVersion,
+            capacity_policy: runtime.capacityPolicy,
+            region: runtime.awsRegion,
+          },
+        };
+      },
+    );
+  };
+
+/**
+ * Deliberately narrow projection. Cluster endpoints, secret ARNs and bucket names
+ * are infrastructure detail and must never reach the browser (plan.md line 2093).
+ */
+function toOrganisationView(organisationId: string, name: string) {
+  return { organisation_id: organisationId, name };
+}

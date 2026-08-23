@@ -1,0 +1,106 @@
+/**
+ * Control plane — DynamoDB tables for shared routing and identity metadata
+ * (plan.md §6).
+ *
+ * Separate tables per entity rather than a single-table design: plan.md line 237
+ * explicitly asks for clarity over clever single-table modelling, and at control-plane
+ * volumes (one row per organisation, a handful per user) the access-pattern savings
+ * single-table buys are not worth the readability cost.
+ *
+ * On-demand billing throughout — control-plane traffic is low and bursty, and
+ * provisioned capacity would mean capacity planning for no benefit.
+ */
+import { CfnOutput, Stack, type StackProps } from 'aws-cdk-lib';
+import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import type { Construct } from 'constructs';
+import { controlPlaneTableName } from '@bmscore/shared';
+import type { BmsCoreConfig } from './config.js';
+
+export interface ControlPlaneStackProps extends StackProps {
+  config: BmsCoreConfig;
+}
+
+export class ControlPlaneStack extends Stack {
+  readonly organisations: dynamodb.Table;
+  readonly memberships: dynamodb.Table;
+  readonly tenantRegistry: dynamodb.Table;
+  readonly provisioningJobs: dynamodb.Table;
+  readonly tenantUsageDaily: dynamodb.Table;
+
+  constructor(scope: Construct, id: string, props: ControlPlaneStackProps) {
+    super(scope, id, props);
+    const { stage, removalPolicy, isEphemeral } = props.config;
+
+    const common = {
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      removalPolicy,
+      // PITR is pointless on a stage designed to be destroyed, and costs money.
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: !isEphemeral },
+      encryption: dynamodb.TableEncryption.AWS_MANAGED,
+    } satisfies Partial<dynamodb.TableProps>;
+
+    this.organisations = new dynamodb.Table(this, 'Organisations', {
+      tableName: controlPlaneTableName(stage, 'organisations'),
+      partitionKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
+    this.memberships = new dynamodb.Table(this, 'Memberships', {
+      tableName: controlPlaneTableName(stage, 'memberships'),
+      // A user belongs to many organisations (plan.md line 346), so the composite key
+      // is (user, organisation) and the authorization lookup is a single GetItem.
+      partitionKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
+    this.memberships.addGlobalSecondaryIndex({
+      indexName: 'by-organisation',
+      partitionKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
+
+    this.tenantRegistry = new dynamodb.Table(this, 'TenantRegistry', {
+      tableName: controlPlaneTableName(stage, 'tenant-registry'),
+      // One organisation, one tenant data plane (plan.md §2) — the key enforces it.
+      partitionKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
+    this.provisioningJobs = new dynamodb.Table(this, 'ProvisioningJobs', {
+      tableName: controlPlaneTableName(stage, 'provisioning-jobs'),
+      partitionKey: { name: 'provisioning_job_id', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
+    this.provisioningJobs.addGlobalSecondaryIndex({
+      indexName: 'by-organisation',
+      partitionKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'created_at', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
+
+    // Table exists from Phase 1; metering writes land in Phase 5.
+    this.tenantUsageDaily = new dynamodb.Table(this, 'TenantUsageDaily', {
+      tableName: controlPlaneTableName(stage, 'tenant-usage-daily'),
+      partitionKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'usage_date', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
+    new CfnOutput(this, 'TenantRegistryTableName', { value: this.tenantRegistry.tableName });
+    new CfnOutput(this, 'MembershipsTableName', { value: this.memberships.tableName });
+  }
+
+  /** Environment variables the API, worker and provisioning task all need. */
+  get tableEnvironment(): Record<string, string> {
+    return {
+      CONTROL_PLANE_TABLE_ORGANISATIONS: this.organisations.tableName,
+      CONTROL_PLANE_TABLE_MEMBERSHIPS: this.memberships.tableName,
+      CONTROL_PLANE_TABLE_TENANT_REGISTRY: this.tenantRegistry.tableName,
+      CONTROL_PLANE_TABLE_PROVISIONING_JOBS: this.provisioningJobs.tableName,
+      CONTROL_PLANE_TABLE_TENANT_USAGE_DAILY: this.tenantUsageDaily.tableName,
+    };
+  }
+}

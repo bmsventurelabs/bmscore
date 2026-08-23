@@ -1,0 +1,297 @@
+/**
+ * Shared application plane (plan.md §1) — CloudFront → ALB → Fargate.
+ *
+ * The whole point of the architecture is that this tier is tenant-agnostic: one web
+ * service, one API service, one worker fleet serving every organisation
+ * (plan.md line 89, "Do not create separate API/worker deployments per tenant").
+ * Tenancy is resolved per request by TenantRuntime, not by routing.
+ */
+import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib';
+import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
+import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
+import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as ecs from 'aws-cdk-lib/aws-ecs';
+import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import * as logs from 'aws-cdk-lib/aws-logs';
+import type * as sfn from 'aws-cdk-lib/aws-stepfunctions';
+import type { Construct } from 'constructs';
+import type { BmsCoreConfig } from './config.js';
+import type { AuthStack } from './auth-stack.js';
+import type { ControlPlaneStack } from './control-plane-stack.js';
+
+export interface SharedComputeStackProps extends StackProps {
+  config: BmsCoreConfig;
+  vpc: ec2.IVpc;
+  cluster: ecs.ICluster;
+  appSecurityGroup: ec2.ISecurityGroup;
+  albSecurityGroup: ec2.ISecurityGroup;
+  controlPlane: ControlPlaneStack;
+  auth: AuthStack;
+  provisioningStateMachine: sfn.IStateMachine;
+  apiImage: ecs.ContainerImage;
+  webImage: ecs.ContainerImage;
+  workerImage: ecs.ContainerImage;
+}
+
+export class SharedComputeStack extends Stack {
+  readonly distribution: cloudfront.Distribution;
+  readonly loadBalancer: elbv2.ApplicationLoadBalancer;
+
+  constructor(scope: Construct, id: string, props: SharedComputeStackProps) {
+    super(scope, id, props);
+    const { config } = props;
+
+    const logGroup = (name: string) =>
+      new logs.LogGroup(this, `${name}Logs`, {
+        logGroupName: `/bmscore/${config.stage}/${name.toLowerCase()}`,
+        retention: config.isEphemeral ? logs.RetentionDays.ONE_WEEK : logs.RetentionDays.ONE_MONTH,
+        removalPolicy: config.removalPolicy,
+      });
+
+    const baseEnvironment: Record<string, string> = {
+      BMSCORE_STAGE: config.stage,
+      BMSCORE_RUNTIME_MODE: 'aws',
+      AWS_REGION: config.region,
+      NODE_ENV: 'production',
+      LOG_LEVEL: config.isEphemeral ? 'debug' : 'info',
+      ...props.controlPlane.tableEnvironment,
+    };
+
+    // -----------------------------------------------------------------
+    // API service
+    // -----------------------------------------------------------------
+    const apiTaskDef = new ecs.FargateTaskDefinition(this, 'ApiTaskDef', {
+      family: `bmscore-${config.stage}-api`,
+      cpu: 512,
+      memoryLimitMiB: 1024,
+      runtimePlatform: {
+        cpuArchitecture: ecs.CpuArchitecture.ARM64,
+        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+      },
+    });
+
+    apiTaskDef.addContainer('api', {
+      image: props.apiImage,
+      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'api', logGroup: logGroup('Api') }),
+      portMappings: [{ containerPort: 3000, protocol: ecs.Protocol.TCP }],
+      environment: {
+        ...baseEnvironment,
+        PORT: '3000',
+        ...props.auth.authEnvironment,
+        TENANT_PROVISIONING_STATE_MACHINE_ARN: props.provisioningStateMachine.stateMachineArn,
+      },
+      healthCheck: {
+        command: [
+          'CMD-SHELL',
+          'node -e "fetch(\'http://127.0.0.1:3000/health\').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        ],
+        interval: Duration.seconds(30),
+        timeout: Duration.seconds(5),
+        retries: 3,
+        startPeriod: Duration.seconds(30),
+      },
+    });
+
+    this.grantControlPlaneAccess(apiTaskDef.taskRole, props);
+    props.provisioningStateMachine.grantStartExecution(apiTaskDef.taskRole);
+
+    const apiService = new ecs.FargateService(this, 'ApiService', {
+      serviceName: `bmscore-${config.stage}-api`,
+      cluster: props.cluster,
+      taskDefinition: apiTaskDef,
+      desiredCount: 1,
+      assignPublicIp: false,
+      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+      securityGroups: [props.appSecurityGroup],
+      // Gives in-flight requests time to finish and TenantConnectionManager.drain()
+      // time to close pools before SIGKILL (plan.md line 523).
+      minHealthyPercent: 100,
+      circuitBreaker: { rollback: true },
+    });
+
+    // -----------------------------------------------------------------
+    // Web service
+    // -----------------------------------------------------------------
+    const webTaskDef = new ecs.FargateTaskDefinition(this, 'WebTaskDef', {
+      family: `bmscore-${config.stage}-web`,
+      cpu: 256,
+      memoryLimitMiB: 512,
+      runtimePlatform: {
+        cpuArchitecture: ecs.CpuArchitecture.ARM64,
+        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+      },
+    });
+
+    webTaskDef.addContainer('web', {
+      image: props.webImage,
+      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'web', logGroup: logGroup('Web') }),
+      portMappings: [{ containerPort: 3000, protocol: ecs.Protocol.TCP }],
+      environment: {
+        NODE_ENV: 'production',
+        PORT: '3000',
+        BMSCORE_STAGE: config.stage,
+        AWS_REGION: config.region,
+        // The web tier calls Cognito server-side on the browser's behalf (plan.md §8),
+        // so these stay server-only — no PUBLIC_ prefix, never shipped to the client.
+        COGNITO_USER_POOL_ID: props.auth.userPool.userPoolId,
+        COGNITO_CLIENT_ID: props.auth.userPoolClient.userPoolClientId,
+        // Same-origin behind CloudFront; only differs in local development.
+        API_BASE_URL: 'http://localhost:3000',
+      },
+    });
+
+    const webService = new ecs.FargateService(this, 'WebService', {
+      serviceName: `bmscore-${config.stage}-web`,
+      cluster: props.cluster,
+      taskDefinition: webTaskDef,
+      desiredCount: 1,
+      assignPublicIp: false,
+      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+      securityGroups: [props.appSecurityGroup],
+      minHealthyPercent: 100,
+      circuitBreaker: { rollback: true },
+    });
+
+    // -----------------------------------------------------------------
+    // Worker service — no load balancer target; it is not request-driven.
+    // -----------------------------------------------------------------
+    const workerTaskDef = new ecs.FargateTaskDefinition(this, 'WorkerTaskDef', {
+      family: `bmscore-${config.stage}-worker`,
+      cpu: 256,
+      memoryLimitMiB: 512,
+      runtimePlatform: {
+        cpuArchitecture: ecs.CpuArchitecture.ARM64,
+        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+      },
+    });
+
+    workerTaskDef.addContainer('worker', {
+      image: props.workerImage,
+      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'worker', logGroup: logGroup('Worker') }),
+      environment: { ...baseEnvironment, PORT: '3001' },
+    });
+
+    this.grantControlPlaneAccess(workerTaskDef.taskRole, props);
+
+    new ecs.FargateService(this, 'WorkerService', {
+      serviceName: `bmscore-${config.stage}-worker`,
+      cluster: props.cluster,
+      taskDefinition: workerTaskDef,
+      desiredCount: 1,
+      assignPublicIp: false,
+      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+      securityGroups: [props.appSecurityGroup],
+      minHealthyPercent: 0,
+      circuitBreaker: { rollback: true },
+    });
+
+    // -----------------------------------------------------------------
+    // Load balancer
+    // -----------------------------------------------------------------
+    this.loadBalancer = new elbv2.ApplicationLoadBalancer(this, 'Alb', {
+      loadBalancerName: `bmscore-${config.stage}`,
+      vpc: props.vpc,
+      internetFacing: true,
+      vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+      securityGroup: props.albSecurityGroup,
+    });
+
+    const listener = this.loadBalancer.addListener('HttpListener', {
+      port: 80,
+      protocol: elbv2.ApplicationProtocol.HTTP,
+      // Ingress is already authorised on the shared group in NetworkStack; letting the
+      // listener add its own rule would recreate the cross-stack cycle.
+      open: false,
+    });
+
+    listener.addTargets('WebTarget', {
+      port: 3000,
+      protocol: elbv2.ApplicationProtocol.HTTP,
+      targets: [webService],
+      healthCheck: { path: '/', healthyHttpCodes: '200-399', interval: Duration.seconds(30) },
+      deregistrationDelay: Duration.seconds(30),
+    });
+
+    listener.addTargets('ApiTarget', {
+      priority: 10,
+      conditions: [elbv2.ListenerCondition.pathPatterns(['/api/*', '/health', '/health/*'])],
+      port: 3000,
+      protocol: elbv2.ApplicationProtocol.HTTP,
+      targets: [apiService],
+      healthCheck: { path: '/health', healthyHttpCodes: '200', interval: Duration.seconds(30) },
+      // Long enough for in-flight requests to complete during a deploy.
+      deregistrationDelay: Duration.seconds(30),
+    });
+
+    // -----------------------------------------------------------------
+    // CloudFront — one distribution, two behaviours, one origin domain.
+    // Same-origin means no CORS and no cross-site cookie problems for the
+    // session the web tier sets.
+    // -----------------------------------------------------------------
+    const origin = new origins.LoadBalancerV2Origin(this.loadBalancer, {
+      protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
+      readTimeout: Duration.seconds(60),
+    });
+
+    this.distribution = new cloudfront.Distribution(this, 'Distribution', {
+      comment: `bmscore ${config.stage}`,
+      defaultBehavior: {
+        origin,
+        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+        // SvelteKit renders per-request HTML; caching it would serve one user's page
+        // to another.
+        cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+        originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER,
+      },
+      additionalBehaviors: {
+        '/api/*': {
+          origin,
+          viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+          cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+          // Must forward Authorization, which ALL_VIEWER does.
+          originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER,
+        },
+        '/_app/immutable/*': {
+          origin,
+          viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          // SvelteKit content-hashes these; they are safe to cache hard.
+          cachePolicy: cloudfront.CachePolicy.CACHING_OPTIMIZED,
+        },
+      },
+      priceClass: cloudfront.PriceClass.PRICE_CLASS_100,
+      httpVersion: cloudfront.HttpVersion.HTTP2_AND_3,
+      enableLogging: false,
+    });
+
+    new CfnOutput(this, 'DistributionDomainName', {
+      value: `https://${this.distribution.distributionDomainName}`,
+      description: 'Public entry point for the bmscore platform',
+    });
+    new CfnOutput(this, 'LoadBalancerDnsName', { value: this.loadBalancer.loadBalancerDnsName });
+  }
+
+  /**
+   * Control-plane access for a task role. Deliberately table-scoped: an application
+   * task has no business reading arbitrary DynamoDB tables, and tenant secrets are
+   * granted by prefix so one task cannot enumerate another stage's secrets.
+   */
+  private grantControlPlaneAccess(role: iam.IRole, props: SharedComputeStackProps): void {
+    props.controlPlane.organisations.grantReadWriteData(role);
+    props.controlPlane.memberships.grantReadWriteData(role);
+    props.controlPlane.tenantRegistry.grantReadWriteData(role);
+    props.controlPlane.provisioningJobs.grantReadWriteData(role);
+    props.controlPlane.tenantUsageDaily.grantReadWriteData(role);
+
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
+        resources: [
+          `arn:aws:secretsmanager:${props.config.region}:${this.account}:secret:bmscore/${props.config.stage}/tenant/*`,
+        ],
+      }),
+    );
+  }
+}

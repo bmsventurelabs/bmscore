@@ -1,0 +1,2742 @@
+# Agentic Operations Platform — AWS Silo MVP Build Scope
+
+## Objective
+
+Build a scalable multi-tenant SaaS for construction, property, mining, logistics, facilities and other operational businesses.
+
+Each organisation gets a configurable platform for:
+
+**Data + Agents + Workflows**
+
+Businesses must be able to create their own operational system without application redeployment:
+
+- collections/tables
+- fields
+- records
+- relationships
+- views
+- files/evidence
+- AI agents
+- agent permissions
+- workflow automations
+- scheduled workflows
+- human approvals
+- long-running workflow waits
+
+Ship three editable starter templates:
+
+1. Maintenance Operations
+2. Construction Operations
+3. Dispatch Operations
+
+The product must work with both tiny businesses and large enterprises without changing the application architecture.
+
+---
+
+# 1. Architecture
+
+Use a **shared stateless application plane with a siloed tenant data plane**.
+
+```text
+                         AWS Cape Town
+                          af-south-1
+
+                           CloudFront
+                               │
+                         SvelteKit Web
+                               │
+                               ▼
+                              ALB
+                               │
+                        Fastify API
+                        ECS Fargate
+                               │
+                    ┌──────────┴──────────┐
+                    │                     │
+               Record Engine       Agent/Workflow
+                                         Workers
+                                       Fargate
+                    │                     │
+                    └──────────┬──────────┘
+                               │
+                         TenantRuntime
+                               │
+                         Tenant Registry
+                           DynamoDB
+                               │
+          ┌────────────────────┼────────────────────┐
+          │                    │                    │
+          ▼                    ▼                    ▼
+      Tenant A             Tenant B             Tenant C
+       Aurora               Aurora               Aurora
+      Cluster A            Cluster B            Cluster C
+
+      S3 Bucket A          S3 Bucket B          S3 Bucket C
+```
+
+AWS currently supports Aurora PostgreSQL and ECS Fargate in `af-south-1`. Aurora Serverless v2 versions and capacity capabilities vary by engine version, so **query AWS at deployment/provisioning time rather than hard-coding an assumed version**. AWS documents `db.serverless` and provides CLI/API mechanisms to discover currently supported versions.
+
+---
+
+# 2. Core Rule
+
+```text
+1 organisation
+=
+1 isolated Aurora PostgreSQL cluster
+```
+
+Do not create separate API/worker deployments per tenant.
+
+Share:
+
+```text
+Web
+API
+Worker fleet
+Authentication
+Control plane
+Queues
+Scheduler
+Monitoring
+```
+
+Silo:
+
+```text
+PostgreSQL
+files
+database credentials
+workflow state
+```
+
+This gives each business independent database capacity, failure scope, backups and performance.
+
+---
+
+# 3. Repository
+
+Use a TypeScript pnpm monorepo.
+
+```text
+apps/
+  web/
+  api/
+  worker/
+
+packages/
+  control-plane/
+  tenant-runtime/
+  tenant-db/
+  records/
+  agents/
+  workflows/
+  events/
+  auth/
+  files/
+  templates/
+  shared/
+
+infra/
+  cdk/
+```
+
+Keep this a **modular monolith**, not a microservice estate.
+
+The API and worker may run independently but must reuse the same domain packages.
+
+---
+
+# 4. Technology Stack
+
+```text
+Frontend          SvelteKit + TypeScript
+API               Fastify + TypeScript
+Worker            Node.js + TypeScript
+
+Compute            ECS Fargate
+Containers         Docker / ECR
+
+Tenant Database    Aurora PostgreSQL Serverless v2
+DB Driver          pg / node-postgres
+
+Control Plane      DynamoDB
+
+Authentication     Amazon Cognito User Pools
+
+Files              Amazon S3
+
+Agents             LangChain JavaScript
+Workflows          LangGraph JavaScript
+
+AI Provider        OpenRouter
+Validation         Zod
+
+Async Events       Amazon SQS
+Scheduling         EventBridge Scheduler
+
+Provisioning       AWS Step Functions + one-shot ECS tasks
+Secrets            AWS Secrets Manager
+
+Infrastructure     AWS CDK v2 + TypeScript
+Monitoring         CloudWatch
+```
+
+Do not introduce:
+
+```text
+Kubernetes
+Kafka
+Redis
+Temporal
+RabbitMQ
+separate microservices
+```
+
+unless an actual measured requirement later justifies them.
+
+---
+
+# 5. Research Rule for the Coding Agent
+
+Before implementing anything dependent on an external framework or AWS feature:
+
+1. Read the **current official documentation**.
+2. Verify region availability in `af-south-1`.
+3. Verify current package/API names.
+4. Verify engine/version compatibility.
+5. Verify service quotas where architecture depends on them.
+6. Do not infer TypeScript APIs from Python examples.
+7. Do not copy old LangChain tutorials using deprecated APIs.
+8. Do not invent AWS settings, ACU values, quotas or limits.
+9. If this specification conflicts with current official documentation, follow the documentation while preserving the architectural intent.
+10. Record material deviations in the README.
+
+Aurora's current default DB-cluster quota is 40 per Region/account and is adjustable. Do not treat 40 as the platform's architectural maximum; document quota-increase requirements before approaching it.
+
+---
+
+# 6. Tenant Control Plane
+
+Use DynamoDB only for shared platform routing/identity metadata.
+
+Operational customer data must never be stored here.
+
+Implement:
+
+```text
+organisations
+memberships
+tenant_registry
+provisioning_jobs
+tenant_usage_daily
+```
+
+Equivalent physical DynamoDB design may use multiple tables or an appropriate documented key design.
+
+Prioritise clarity over clever single-table modelling.
+
+## Tenant Registry
+
+Store:
+
+```text
+tenant_id
+organisation_id
+
+aws_region
+
+cluster_identifier
+cluster_arn
+writer_endpoint
+
+database_name
+runtime_secret_arn
+
+s3_bucket
+
+engine_version
+
+capacity_policy
+
+schema_version
+
+status
+
+cell_id
+
+created_at
+updated_at
+```
+
+Statuses:
+
+```text
+provisioning
+active
+suspended
+failed
+deleting
+deleted
+```
+
+Never store database passwords in DynamoDB.
+
+---
+
+# 7. TenantRuntime
+
+Everything accesses tenant infrastructure through:
+
+```text
+getTenantRuntime(organisationId)
+```
+
+Return conceptually:
+
+```text
+tenantId
+organisationId
+
+clusterIdentifier
+writerEndpoint
+
+databaseName
+secretArn
+bucketName
+
+schemaVersion
+capacityPolicy
+```
+
+Never duplicate tenant-resolution logic throughout API routes or agents.
+
+Flow:
+
+```text
+authenticated request
+       ↓
+resolve membership
+       ↓
+organisation
+       ↓
+TenantRuntime
+       ↓
+correct Aurora + S3
+```
+
+A browser-supplied organisation ID is never proof of authorization.
+
+---
+
+# 8. Authentication
+
+Use Cognito User Pools.
+
+Support:
+
+```text
+register
+login
+logout
+password reset
+email verification
+```
+
+Users can belong to multiple organisations.
+
+Roles:
+
+```text
+owner
+admin
+member
+```
+
+Server must validate Cognito JWT:
+
+```text
+signature
+issuer
+expiry
+token use
+client/audience
+```
+
+according to current Cognito guidance.
+
+Do not build your own password database.
+
+Do not implement SSO/SCIM in MVP.
+
+---
+
+# 9. Tenant Provisioning
+
+Organisation creation starts an asynchronous provisioning workflow.
+
+```text
+Create Organisation
+        ↓
+tenant status = provisioning
+        ↓
+Step Functions
+        ↓
+Create Aurora cluster
+        ↓
+Create db.serverless writer
+        ↓
+Wait until available
+        ↓
+Obtain/create managed credential
+        ↓
+Create application DB role
+        ↓
+Run base migrations
+        ↓
+Initialise LangGraph persistence
+        ↓
+Create tenant file storage
+        ↓
+Install selected starter template
+        ↓
+Store Tenant Registry
+        ↓
+tenant status = active
+```
+
+Use Step Functions for orchestration and a one-shot ECS provisioning task where a native PostgreSQL connection/migration runner is required.
+
+Provisioning must be **idempotent**.
+
+A retry must not create a second tenant cluster.
+
+Store:
+
+```text
+provisioning_job_id
+current_step
+resource_ids
+attempt
+error
+updated_at
+```
+
+---
+
+# 10. Aurora Tenant Configuration
+
+Use Aurora PostgreSQL Serverless v2.
+
+Do not hard-code an Aurora PostgreSQL version.
+
+Provisioner must query AWS for supported:
+
+```text
+aurora-postgresql
+db.serverless
+af-south-1
+```
+
+versions before selecting the configured production version.
+
+Aurora Serverless v2 currently supports a configurable capacity range up to 256 ACUs on supported versions, with approximately 2 GiB RAM-equivalent resources per ACU. Allowed minimum capacity depends on version.
+
+Store capacity settings as tenant infrastructure configuration.
+
+Conceptual policies:
+
+```text
+economy
+standard
+enterprise
+```
+
+But do not invent fixed ACU numbers before load testing.
+
+### Economy
+
+May allow:
+
+```text
+min ACU = 0
+```
+
+only when the selected Aurora version supports it.
+
+Must close idle PostgreSQL connections so auto-pause can function.
+
+### Standard
+
+Keep database warm with an appropriate non-zero minimum determined from testing.
+
+### Enterprise
+
+May include:
+
+```text
+higher min/max capacity
+serverless reader(s)
+RDS Proxy if justified
+```
+
+Do not add RDS Proxy by default.
+
+Before enabling it, research current RDS Proxy interaction with Aurora Serverless auto-pause and connection requirements.
+
+---
+
+# 11. Tenant Connection Manager
+
+Use normal PostgreSQL connections for application functionality.
+
+Create:
+
+```text
+TenantConnectionManager
+```
+
+Do not maintain one permanent pool for every tenant.
+
+Implement:
+
+```text
+request
+   ↓
+TenantRuntime
+   ↓
+active pg pool exists?
+   ├─ yes → reuse
+   └─ no  → create bounded pool
+                  ↓
+             LRU/TTL cache
+                  ↓
+             idle eviction
+```
+
+Requirements:
+
+- small bounded pools
+- configurable maximum connections
+- maximum number of cached tenant pools per process
+- idle eviction
+- graceful ECS shutdown
+- transient connection retry
+- tenant pool isolation
+- secrets cached for short bounded TTL
+- never fetch Secrets Manager on every SQL statement
+
+Do not invent final pool sizes. Establish them through load testing.
+
+---
+
+# 12. Tenant Database
+
+Each Aurora cluster contains:
+
+```text
+core
+data
+langgraph
+```
+
+## core
+
+```text
+collections
+fields
+views
+
+agents
+agent_versions
+agent_collection_permissions
+agent_threads
+
+workflows
+workflow_versions
+workflow_triggers
+workflow_runs
+workflow_waits
+
+approvals
+
+managed_indexes
+
+file_objects
+
+outbox
+
+audit_events
+
+schema_migrations
+```
+
+## data
+
+Contains dynamically generated business tables:
+
+```text
+collection_101
+collection_102
+collection_103
+```
+
+## langgraph
+
+Contains the persistence structures created by the **current official LangGraph PostgreSQL checkpointer**.
+
+Never manually recreate LangGraph's internal schema from memory.
+
+---
+
+# 13. Dynamic System of Record
+
+Build an Airtable-like system backed by **real PostgreSQL tables**.
+
+Users create:
+
+```text
+Collections
+Fields
+Records
+Relationships
+Views
+```
+
+Do not use:
+
+```text
+EAV
+cell-per-value storage
+one giant JSONB records table
+```
+
+Example:
+
+```text
+Vehicles
+```
+
+becomes:
+
+```text
+data.collection_12
+```
+
+User fields:
+
+```text
+Registration
+Mileage
+Status
+```
+
+become:
+
+```text
+field_101 text
+field_102 numeric
+field_103 text
+```
+
+Never use customer-supplied names as SQL identifiers.
+
+Generated identifiers only:
+
+```text
+collection_12
+field_101
+```
+
+User names remain metadata.
+
+---
+
+# 14. Supported Field Types
+
+MVP:
+
+```text
+text
+long_text
+number
+boolean
+date
+datetime
+single_select
+relationship
+user
+file
+```
+
+Do not implement yet:
+
+```text
+formulas
+rollups
+lookups
+computed columns
+multi-level relationships
+spreadsheet calculation engine
+```
+
+For field-type changes on populated collections, do not guess a safe strategy.
+
+For MVP either:
+
+- disallow unsafe type changes, or
+- implement only transformations proven safe through PostgreSQL documentation/tests.
+
+---
+
+# 15. SchemaManager
+
+Create:
+
+```text
+SchemaManager
+```
+
+Responsibilities:
+
+```text
+createCollection
+deleteCollection
+
+addField
+deleteField
+
+createManagedIndex
+dropManagedIndex
+```
+
+DDL and matching metadata changes must be transactionally consistent where PostgreSQL permits it.
+
+Rename:
+
+```text
+user-visible name only
+```
+
+Do not rename physical identifiers.
+
+Agents may not call SchemaManager in MVP.
+
+Only authorised humans may alter tenant schemas.
+
+---
+
+# 16. RecordEngine
+
+All dynamic records go through:
+
+```text
+RecordEngine
+```
+
+Implement:
+
+```text
+createRecord
+getRecord
+updateRecord
+deleteRecord
+
+listRecords
+
+filter
+sort
+pagination
+
+relationship resolution
+```
+
+Agents, workflows and the browser all call the same service.
+
+Never give agents raw SQL.
+
+Never allow browser-provided SQL.
+
+---
+
+# 17. Performance Rules
+
+Database and application are in the same AWS region/VPC.
+
+Still minimise query round trips.
+
+Rules:
+
+```text
+set-based operations > loops
+
+one query > sequential small queries
+
+return mutation result directly
+
+cache collection/field metadata
+
+invalidate metadata after schema change
+
+cursor pagination
+
+never SELECT an entire unbounded collection
+```
+
+Authorisation should resolve once per request.
+
+Cache tenant placement and collection metadata for a short TTL.
+
+No Redis for MVP.
+
+---
+
+# 18. IndexManager
+
+Automatically index:
+
+```text
+primary IDs
+unique fields
+relationship fields
+```
+
+Also track fields repeatedly used in:
+
+```text
+filters
+sorts
+workflow conditions
+```
+
+Maintain:
+
+```text
+core.managed_indexes
+
+id
+collection_id
+field_id
+reason
+status
+created_at
+```
+
+For MVP:
+
+```text
+single-column managed indexes only
+```
+
+Use current PostgreSQL guidance for concurrent index creation on populated tables.
+
+Do not create an index for every field.
+
+---
+
+# 19. Files
+
+Store file bytes in S3.
+
+Examples:
+
+```text
+photos
+PDFs
+videos
+documents
+evidence
+```
+
+PostgreSQL stores only metadata/reference.
+
+Prefer a per-tenant bucket for the silo architecture.
+
+Before implementation, the coding agent must validate current:
+
+```text
+S3 bucket quotas
+account-level limits
+bucket lifecycle implications
+IAM policy approach
+```
+
+If bucket-per-tenant proves unsuitable at the intended tenant scale, research S3 Access Points as the isolation alternative.
+
+Do **not** silently fall back to an insecure prefix-only authorization model.
+
+File access:
+
+```text
+client
+  ↓
+API authorisation
+  ↓
+presigned URL
+  ↓
+S3
+```
+
+---
+
+# 20. Transactional Events
+
+Every successful record mutation produces:
+
+```text
+record.created
+record.updated
+record.deleted
+```
+
+Store first in:
+
+```text
+core.outbox
+```
+
+The record mutation and outbox insert must commit atomically.
+
+After commit:
+
+```text
+publish event to SQS
+```
+
+If publishing fails, event remains pending for reconciliation.
+
+---
+
+# 21. Queue Architecture
+
+Use one shared workflow queue initially.
+
+Use SQS FIFO if ordering requirements are confirmed during implementation.
+
+AWS FIFO queues support deduplication and ordering within message groups.
+
+Suggested semantics:
+
+```text
+MessageDeduplicationId
+=
+outbox event ID
+```
+
+Ordering scope should be chosen from actual workflow semantics.
+
+Likely candidate:
+
+```text
+tenant + record
+```
+
+but the coding agent must validate whether record-level ordering is sufficient before fixing this design.
+
+Every workflow consumer must still be idempotent.
+
+Add a DLQ.
+
+---
+
+# 22. Outbox Recovery
+
+Normal:
+
+```text
+RecordEngine
+    ↓
+commit record + outbox
+    ↓
+send SQS message
+```
+
+Recovery:
+
+```text
+scheduled reconciler
+    ↓
+find unpublished outbox rows
+    ↓
+publish
+```
+
+Avoid continuously waking every scale-to-zero Aurora tenant.
+
+Design reconciliation around recently active tenants and a slower full sweep.
+
+Correctness is more important than milliseconds.
+
+---
+
+# 23. OpenRouter
+
+OpenRouter is the **default and only AI provider for MVP**.
+
+Configuration:
+
+```text
+OPENROUTER_API_KEY
+OPENROUTER_DEFAULT_MODEL
+```
+
+Do not hard-code a particular model slug into application code.
+
+OpenRouter exposes a unified API, streaming, an official TypeScript SDK and OpenAI-compatible endpoints.
+
+Create:
+
+```text
+ModelFactory
+```
+
+Responsibilities:
+
+```text
+resolve configured model
+
+build OpenRouter-compatible LangChain model
+
+stream responses
+
+capture usage metadata
+
+normalise errors
+```
+
+Before coding the integration, verify the **current LangChain + OpenRouter integration documentation**.
+
+Current LangChain JavaScript docs explicitly expose OpenRouter through `createAgent`, but implementation must follow whatever is current at build time.
+
+---
+
+# 24. OpenRouter Model Rules
+
+Agents can store a model selection, but MVP should expose only an operator-controlled allowlist.
+
+```text
+OPENROUTER_DEFAULT_MODEL
+
+allowed models
+```
+
+Do not expose every OpenRouter model automatically.
+
+Before adding a model to the allowlist, validate that the current model/provider combination supports the features the platform requires, such as:
+
+```text
+tool calling
+streaming
+structured output where used
+```
+
+Do not infer model capabilities from the model name.
+
+Use OpenRouter's current model metadata/documentation.
+
+Store per-run:
+
+```text
+model
+provider metadata where available
+input tokens
+output tokens
+cost/usage metadata where supported
+```
+
+Do not claim South African AI inference/data residency merely because the AWS application is in Cape Town.
+
+OpenRouter inference may leave AWS/South Africa depending on provider routing.
+
+---
+
+# 25. Dynamic Agents
+
+Create:
+
+```text
+core.agents
+core.agent_versions
+core.agent_collection_permissions
+```
+
+Agent:
+
+```text
+id
+name
+description
+agent_type
+active_version_id
+status
+created_at
+```
+
+Version:
+
+```text
+id
+agent_id
+version
+instructions
+model
+config
+created_at
+```
+
+Permissions:
+
+```text
+agent_id
+collection_id
+
+can_read
+can_create
+can_update
+can_delete
+```
+
+Statuses:
+
+```text
+draft
+published
+archived
+```
+
+MVP:
+
+```text
+agent_type = standard
+```
+
+Keep the type for future:
+
+```text
+deep
+```
+
+but do not implement Deep Agents yet.
+
+---
+
+# 26. Agent Builder
+
+UI:
+
+```text
+Name
+Description
+Instructions
+
+Model
+
+Collections
+
+Read
+Create
+Update
+Delete
+
+Memory enabled
+```
+
+Actions:
+
+```text
+Save
+Publish
+Test
+Archive
+```
+
+No visual graph builder.
+
+---
+
+# 27. AgentFactory
+
+Create:
+
+```text
+AgentFactory
+```
+
+Conceptually:
+
+```text
+AgentFactory.create({
+  tenantId,
+  userId,
+  agentId,
+  threadId
+})
+```
+
+It must:
+
+```text
+load published agent version
+
+resolve OpenRouter model
+
+resolve agent permissions
+
+build safe tools
+
+attach tenant/user context
+
+attach LangGraph persistence
+
+create LangChain agent
+
+execute / stream
+```
+
+Use the current documented:
+
+```text
+createAgent()
+```
+
+Current LangChain docs describe an agent as a model + harness/tools and support OpenRouter directly.
+
+---
+
+# 28. ToolRegistry
+
+Safe fixed registry.
+
+Record tools:
+
+```text
+listCollections
+describeCollection
+
+findRecords
+getRecord
+
+createRecord
+updateRecord
+```
+
+Workflow:
+
+```text
+startWorkflow
+getWorkflowRun
+```
+
+Human:
+
+```text
+requestApproval
+```
+
+Every invocation independently verifies:
+
+```text
+tenant
+user
+agent
+collection
+permission
+input
+```
+
+Use Zod schemas.
+
+Prompt instructions are never authorization.
+
+---
+
+# 29. Agent Threads
+
+Create:
+
+```text
+core.agent_threads
+```
+
+Store:
+
+```text
+id
+agent_id
+user_id
+thread_id
+title
+created_at
+updated_at
+```
+
+Use LangGraph persistence for actual resumable state.
+
+`thread_id` is the persistent identifier used to resume the conversation/workflow.
+
+LangGraph's persistence model checkpoints state by thread and supports persistence across executions.
+
+---
+
+# 30. Dynamic Workflows
+
+Users create workflows.
+
+We own the workflow definition format.
+
+LangGraph executes it.
+
+Create:
+
+```text
+core.workflows
+core.workflow_versions
+core.workflow_triggers
+core.workflow_runs
+core.workflow_waits
+```
+
+Users never edit raw JSON.
+
+---
+
+# 31. Workflow Steps
+
+MVP supports:
+
+```text
+Find Records
+
+Create Record
+Update Record
+
+Run Agent
+
+Condition
+
+Request Approval
+
+Wait for Record Change
+
+Start Workflow
+```
+
+Do not implement:
+
+```text
+raw SQL
+JavaScript
+shell
+arbitrary code
+```
+
+---
+
+# 32. Workflow Triggers
+
+Support:
+
+```text
+manual
+
+record.created
+record.updated
+
+schedule
+```
+
+Use EventBridge Scheduler for time-based triggers.
+
+AWS documents SQS as a supported Scheduler target.
+
+Flow:
+
+```text
+EventBridge Scheduler
+        ↓
+SQS
+        ↓
+worker
+        ↓
+TenantRuntime
+        ↓
+LangGraph workflow
+```
+
+---
+
+# 33. WorkflowCompiler
+
+Create:
+
+```text
+WorkflowCompiler
+WorkflowNodeRegistry
+```
+
+Flow:
+
+```text
+stored definition
+      ↓
+Zod validation
+      ↓
+resolve registered nodes
+      ↓
+build LangGraph StateGraph
+      ↓
+compile
+```
+
+Nodes:
+
+```text
+record.find
+record.create
+record.update
+
+agent.run
+
+condition
+
+approval.request
+
+wait.record
+
+workflow.start
+```
+
+Nodes call normal domain services.
+
+Do not duplicate RecordEngine logic inside LangGraph.
+
+---
+
+# 34. Workflow Persistence
+
+Use the current LangGraph PostgreSQL checkpointer.
+
+Do not use in-memory persistence in production.
+
+During provisioning:
+
+```text
+initialise checkpointer
+```
+
+using the official package/setup process available at implementation time.
+
+Never copy LangGraph internal table definitions from an old blog/tutorial.
+
+---
+
+# 35. Human Approval
+
+Use LangGraph interrupts.
+
+```text
+workflow
+   ↓
+approval node
+   ↓
+interrupt()
+   ↓
+checkpoint persisted
+   ↓
+workflow = waiting
+   ↓
+human approves/rejects
+   ↓
+resume same thread
+```
+
+LangGraph documents interrupts as a durable human-in-the-loop mechanism and notes that execution resumes by rerunning the interrupted node from its beginning.
+
+Therefore:
+
+**anything before `interrupt()` inside the same node must be safe to repeat.**
+
+Create:
+
+```text
+core.approvals
+```
+
+Statuses:
+
+```text
+pending
+approved
+rejected
+```
+
+---
+
+# 36. Wait for Record Change
+
+Support:
+
+```text
+WAIT UNTIL
+
+Inspection.Status = Passed
+```
+
+Create:
+
+```text
+core.workflow_waits
+```
+
+When matching:
+
+```text
+record.updated
+```
+
+arrives:
+
+```text
+worker
+   ↓
+evaluate waits
+   ↓
+condition matched
+   ↓
+resume LangGraph thread
+```
+
+No process remains open in memory while waiting.
+
+---
+
+# 37. Worker Fleet
+
+One shared ECS Fargate worker service.
+
+Responsibilities:
+
+```text
+consume SQS
+
+run workflows
+
+run background agents
+
+resume workflows
+
+evaluate waits
+
+process approvals
+
+outbox recovery
+
+schema/index background jobs
+```
+
+Do not create one worker service per tenant.
+
+Use ECS Service Auto Scaling later based on actual metrics.
+
+Candidate scaling signals:
+
+```text
+SQS queue depth
+oldest message age
+CPU
+memory
+```
+
+Do not invent final thresholds before load testing.
+
+---
+
+# 38. Tenant Fairness
+
+Database noisy neighbours are removed by siloed Aurora.
+
+Shared worker capacity still requires fairness.
+
+MVP must include a logical place for:
+
+```text
+TenantExecutionPolicy
+```
+
+containing:
+
+```text
+max concurrent agent runs
+max concurrent workflow runs
+```
+
+Exact limits are configuration, not hard-coded architectural assumptions.
+
+Strict globally distributed tenant semaphores are not required for MVP unless load tests demonstrate the need.
+
+---
+
+# 39. Templates
+
+Templates use the same dynamic APIs customers use.
+
+No industry-specific backend tables.
+
+Template structure:
+
+```text
+collections
+fields
+relationships
+views
+agents
+workflows
+schedules
+```
+
+---
+
+# 40. Maintenance Template
+
+Collections:
+
+```text
+Work Orders
+Assets
+Technicians
+Contractors
+Parts
+Evidence
+```
+
+Agent:
+
+```text
+Maintenance Coordinator
+```
+
+Workflow:
+
+```text
+Fault reported
+→ AI triage
+→ assignment
+→ work
+→ completion evidence
+→ approval
+→ close
+```
+
+---
+
+# 41. Construction Template
+
+Collections:
+
+```text
+Projects
+Sites
+Site Issues
+Crews
+Contractors
+Inspections
+Evidence
+```
+
+Agent:
+
+```text
+Construction Coordinator
+```
+
+Workflow:
+
+```text
+Issue
+→ triage
+→ assignment
+→ work
+→ inspection
+→ approval
+→ close
+```
+
+---
+
+# 42. Dispatch Template
+
+Collections:
+
+```text
+Jobs
+Drivers
+Vehicles
+Locations
+Evidence
+```
+
+Agent:
+
+```text
+Dispatch Coordinator
+```
+
+Workflow:
+
+```text
+Job
+→ triage
+→ assignment
+→ execution
+→ completion
+→ close
+```
+
+---
+
+# 43. Web App
+
+Responsive SvelteKit application.
+
+Navigation:
+
+```text
+Home
+
+Data
+
+Agents
+
+Workflows
+Runs
+
+Approvals
+
+Settings
+```
+
+Include:
+
+```text
+organisation switcher
+```
+
+No native mobile app.
+
+Field teams must still be able to perform basic operations through the responsive web app.
+
+---
+
+# 44. Data UI
+
+Build:
+
+```text
+collection sidebar
+
+table/grid
+
+record drawer
+
+create collection
+
+create field
+
+create record
+
+inline edit
+
+filter
+
+sort
+
+pagination
+
+relationship selector
+
+file upload
+```
+
+Do not try to clone all Airtable visual functionality.
+
+---
+
+# 45. Agent UI
+
+Screens:
+
+```text
+Agents
+Create Agent
+Edit Agent
+Test Agent
+```
+
+Agent testing should stream.
+
+Show high-level tool activity:
+
+```text
+Searching Work Orders
+Updating Work Order
+Requesting approval
+```
+
+Do not expose model chain-of-thought.
+
+---
+
+# 46. Workflow UI
+
+Screens:
+
+```text
+Workflows
+
+Create Workflow
+Edit Workflow
+Publish Workflow
+
+Runs
+Run Detail
+```
+
+Use a simple vertical step builder.
+
+No canvas/node editor.
+
+Run detail:
+
+```text
+status
+trigger
+current step
+completed steps
+agent outputs
+approval
+waiting state
+errors
+start/end
+```
+
+---
+
+# 47. Approval UI
+
+One simple inbox:
+
+```text
+Pending Approvals
+```
+
+Item:
+
+```text
+workflow
+record
+reason
+requested time
+
+Approve
+Reject
+```
+
+Action resumes the stored LangGraph thread.
+
+---
+
+# 48. Audit
+
+Create:
+
+```text
+core.audit_events
+```
+
+Track:
+
+```text
+schema changes
+
+record create/update/delete
+
+agent published
+
+agent tool call
+
+workflow published
+
+workflow start/complete/fail
+
+approval resolved
+
+file uploaded
+```
+
+Actors:
+
+```text
+user
+agent
+workflow
+system
+```
+
+---
+
+# 49. Usage Metering
+
+Track usage from day one even though billing is out of scope.
+
+Per tenant:
+
+```text
+record reads
+record writes
+
+API requests
+
+agent runs
+
+OpenRouter input/output tokens
+OpenRouter model
+
+workflow runs
+
+file bytes
+```
+
+Store daily aggregates in:
+
+```text
+tenant_usage_daily
+```
+
+Do not store customer operational data in the shared usage table.
+
+This data later drives:
+
+```text
+pricing
+capacity settings
+abuse prevention
+cost allocation
+```
+
+Tag tenant AWS resources with:
+
+```text
+tenant_id
+organisation_id
+environment
+```
+
+for AWS cost attribution.
+
+---
+
+# 50. Observability
+
+CloudWatch metrics/logs.
+
+Every relevant log should include:
+
+```text
+request_id
+tenant_id
+organisation_id
+
+workflow_run_id
+agent_id
+```
+
+Never log:
+
+```text
+passwords
+DB credentials
+OpenRouter key
+raw secrets
+```
+
+Monitor:
+
+```text
+API latency/errors
+
+worker CPU/memory
+
+SQS queue depth/age
+
+Aurora capacity
+Aurora connections
+Aurora latency
+
+workflow failure rate
+
+agent failure rate
+
+provisioning failures
+```
+
+---
+
+# 51. Backups and Tenant Recovery
+
+Tenant database isolation must make tenant recovery independent.
+
+Enable documented Aurora backup/PITR settings appropriate for production.
+
+Do not invent retention periods without deciding the actual product SLA.
+
+Create a runbook:
+
+```text
+restore tenant cluster
+       ↓
+verify application schema
+       ↓
+update Tenant Registry
+       ↓
+switch tenant runtime
+       ↓
+validate
+```
+
+Test the procedure before launch.
+
+---
+
+# 52. Infrastructure as Code
+
+All production AWS infrastructure through CDK.
+
+Do not manually build production infrastructure in the AWS console.
+
+Create logical stacks:
+
+```text
+Network
+
+Auth
+
+SharedCompute
+
+Messaging
+
+ControlPlane
+
+TenantProvisioning
+
+Observability
+```
+
+Tenant infrastructure must be created by the platform provisioning system, not manually.
+
+Use one shared VPC initially.
+
+Do not create one VPC per customer for MVP.
+
+---
+
+# 53. Local Development
+
+Production architecture remains AWS.
+
+Local development must remain simple.
+
+At minimum support:
+
+```text
+Docker PostgreSQL
+```
+
+for tenant database functionality.
+
+TenantRuntime must allow a development adapter that maps multiple fixture tenants to local PostgreSQL databases.
+
+For AWS-specific services, choose the simplest documented dev strategy during implementation.
+
+Possible options include:
+
+```text
+real dev AWS resources
+LocalStack
+small local adapters
+```
+
+Do not implement all three.
+
+Research and choose one based on lowest complexity while preserving meaningful integration testing.
+
+Production integration tests must exercise real AWS resources before launch.
+
+---
+
+# 54. Security Rules
+
+Launch-blocking rules:
+
+```text
+Tenant A cannot resolve Tenant B runtime.
+
+Tenant A cannot connect to Tenant B database.
+
+Tenant A cannot access Tenant B files.
+
+Agent cannot access collections outside permission grants.
+
+Workflow cannot bypass RecordEngine permissions.
+
+Browser organisation ID is never trusted by itself.
+
+Tenant DB credentials never reach browser.
+
+OpenRouter key never reaches browser.
+
+Databases remain private.
+```
+
+---
+
+# 55. Explicit Non-Goals
+
+Do not build:
+
+```text
+mobile apps
+
+Deep Agents
+
+multi-agent hierarchies
+
+visual workflow canvas
+
+formulas
+rollups
+lookups
+
+advanced analytics
+
+BI engine
+
+user JavaScript
+raw SQL actions
+
+plugin marketplace
+
+billing/payments
+
+enterprise SSO
+
+SCIM
+
+complex custom RBAC
+
+WhatsApp
+
+Redis
+
+Kafka
+
+Temporal
+
+Kubernetes
+
+multi-region active-active
+
+automatic Aurora tenant migration
+
+custom customer VPCs
+
+predictive maintenance
+
+route optimisation
+```
+
+---
+
+# BUILD PLAN — EXACTLY 6 PHASES
+
+Do not create additional build phases.
+
+At the end of every phase:
+
+```text
+research unresolved framework details
+
+typecheck
+
+lint
+
+test
+
+fix failures
+
+run acceptance scenario
+
+commit
+```
+
+Do not stop for user confirmation unless an external credential or account action genuinely prevents progress.
+
+---
+
+# Phase 1 — AWS Foundation + Silo Tenancy
+
+Build:
+
+```text
+pnpm monorepo
+
+SvelteKit web
+
+Fastify API
+
+Node worker skeleton
+
+Dockerfiles
+
+AWS CDK
+
+shared VPC
+
+ECS/Fargate
+
+ALB
+
+CloudFront
+
+Cognito
+
+DynamoDB control plane
+
+organisations
+memberships
+Tenant Registry
+
+TenantRuntime
+
+TenantConnectionManager
+
+Secrets Manager integration
+
+Step Functions provisioning
+
+Aurora cluster provisioning
+
+tenant migrations
+
+local development mode
+```
+
+Acceptance:
+
+```text
+Register
+
+→ Login
+
+→ Create Organisation
+
+→ provisioning begins
+
+→ Aurora Serverless tenant cluster created
+
+→ tenant DB migrations run
+
+→ Tenant Registry becomes active
+
+→ logged-in user reaches dashboard
+
+→ API connects to correct tenant DB
+```
+
+Also prove:
+
+```text
+Organisation A
+cannot access
+Organisation B
+```
+
+---
+
+# Phase 2 — Dynamic System of Record
+
+Build:
+
+```text
+core/data schemas
+
+collections
+fields
+views
+
+SchemaManager
+
+physical collection tables
+
+RecordEngine
+
+CRUD
+
+filters
+
+sorting
+
+cursor pagination
+
+relationships
+
+IndexManager
+
+file metadata
+
+S3 tenant storage
+
+presigned uploads/downloads
+
+audit events
+```
+
+Build Data UI.
+
+Acceptance:
+
+User creates:
+
+```text
+Vehicles
+```
+
+with:
+
+```text
+Registration
+Mileage
+Status
+```
+
+The platform creates a physical PostgreSQL table and the user can:
+
+```text
+create
+edit
+filter
+sort
+delete
+```
+
+records without application redeployment.
+
+Verify SQL identifier safety.
+
+---
+
+# Phase 3 — OpenRouter + Dynamic Agents
+
+Research current:
+
+```text
+LangChain JavaScript agent API
+
+LangChain OpenRouter integration
+
+OpenRouter API/model metadata
+
+LangGraph PostgreSQL checkpointer
+```
+
+Then build:
+
+```text
+ModelFactory
+
+OpenRouter integration
+
+model allowlist
+
+usage capture
+
+agent definitions
+
+agent versions
+
+collection permissions
+
+AgentFactory
+
+ToolRegistry
+
+agent threads
+
+LangGraph persistence
+
+SSE streaming
+
+Agent Builder UI
+
+Agent Test UI
+```
+
+Acceptance:
+
+User creates:
+
+```text
+Maintenance Coordinator
+```
+
+and grants:
+
+```text
+Work Orders: read/update
+Assets: read
+Technicians: read
+```
+
+Agent can use those tools.
+
+It must fail when attempting an ungranted collection/action.
+
+---
+
+# Phase 4 — Events + Dynamic Workflows
+
+Build:
+
+```text
+transactional outbox
+
+SQS
+
+DLQ
+
+event publisher
+
+outbox reconciler
+
+workflow definitions
+
+workflow versions
+
+workflow triggers
+
+WorkflowCompiler
+
+WorkflowNodeRegistry
+
+LangGraph workflow state
+
+workflow runs
+
+manual trigger
+
+record.created
+
+record.updated
+
+EventBridge schedule trigger
+
+agent.run
+
+conditions
+
+record actions
+
+approval interrupt
+
+wait for record change
+
+resume
+
+Workflow UI
+
+Run UI
+
+Approval Inbox
+```
+
+Acceptance:
+
+```text
+Work Order created
+
+→ outbox event
+
+→ SQS
+
+→ workflow starts
+
+→ Maintenance Coordinator runs
+
+→ critical condition
+
+→ approval interrupt
+
+→ worker may restart
+
+→ manager approves
+
+→ same thread resumes
+
+→ Work Order updated
+
+→ workflow completes
+```
+
+No duplicate workflow when the same event is retried.
+
+---
+
+# Phase 5 — Templates + Operations Layer
+
+Build editable:
+
+```text
+Maintenance template
+Construction template
+Dispatch template
+```
+
+Templates install through normal platform APIs.
+
+Finish:
+
+```text
+Home dashboard
+
+Data
+
+Agents
+
+Workflows
+
+Runs
+
+Approvals
+
+Settings
+
+organisation switcher
+
+tenant usage metering
+
+AWS resource tagging
+
+tenant capacity-policy configuration
+```
+
+Create capacity-policy infrastructure without pretending employee count determines capacity.
+
+Acceptance:
+
+New organisation selects Maintenance.
+
+Without deployment it receives:
+
+```text
+collections
+fields
+views
+agent
+workflow
+```
+
+Everything can then be edited.
+
+Create another organisation using a different Aurora capacity configuration and prove application behaviour is unchanged.
+
+---
+
+# Phase 6 — Hardening + Scale + Launch
+
+Do not add product features.
+
+Test:
+
+```text
+tenant isolation
+
+file isolation
+
+Cognito authorization
+
+SQL identifier injection
+
+agent permissions
+
+workflow idempotency
+
+outbox recovery
+
+SQS retries
+
+DLQ
+
+worker crash/restart
+
+LangGraph resume
+
+approval resume
+
+record wait resume
+
+Aurora connection recovery
+
+Aurora tenant restore
+
+failed tenant provisioning retry
+
+duplicate provisioning prevention
+
+schema migration upgrade
+```
+
+Load test using operations, not employee counts:
+
+```text
+concurrent users
+
+record reads/sec
+record writes/sec
+
+large collections
+
+agent runs/min
+
+workflow events/min
+
+simultaneous workflows
+
+SQS backlog
+
+DB connection count
+
+Aurora capacity utilisation
+```
+
+Use results to determine:
+
+```text
+ECS CPU/memory
+
+worker count
+
+DB pool settings
+
+Aurora capacity policies
+
+SQS scaling rules
+```
+
+Do not manufacture these values before testing.
+
+Finish:
+
+```text
+CloudWatch dashboards
+
+alarms
+
+production backup configuration
+
+restore runbook
+
+README
+
+architecture documentation
+
+.env.example
+
+CDK deployment
+
+seed/demo command
+
+migration command
+
+tenant provisioning command
+
+operational troubleshooting guide
+```
+
+---
+
+# Required Final Acceptance Scenario
+
+The MVP is finished when:
+
+```text
+1. User registers.
+
+2. User creates an organisation.
+
+3. Platform provisions an isolated Aurora tenant.
+
+4. Tenant migrations complete.
+
+5. User installs Maintenance template.
+
+6. Real PostgreSQL collection tables exist.
+
+7. User creates a Work Order.
+
+8. Record + outbox event commit.
+
+9. Event reaches SQS.
+
+10. LangGraph workflow starts.
+
+11. OpenRouter-backed agent runs.
+
+12. Agent reads only authorised collections.
+
+13. Workflow updates data.
+
+14. Workflow interrupts for approval.
+
+15. Worker can restart.
+
+16. Approval remains waiting.
+
+17. Manager approves.
+
+18. Same thread resumes.
+
+19. Workflow completes.
+
+20. Audit trail records actions.
+
+21. User creates a completely new collection.
+
+22. User creates a completely new agent.
+
+23. User creates a completely new workflow.
+
+24. User creates a scheduled workflow.
+
+25. All work without application deployment.
+
+26. A second tenant has a completely different Aurora cluster.
+
+27. Neither tenant can access the other's database or files.
+
+28. One tenant can use a tiny Aurora capacity policy.
+
+29. Another tenant can use a substantially larger capacity policy.
+
+30. The same shared API, RecordEngine, AgentFactory and WorkflowCompiler serve both.
+
+31. Failed provisioning can safely retry.
+
+32. Failed queue processing can safely retry.
+
+33. Aurora tenant restore procedure is proven.
+
+34. Load tests pass at the agreed launch thresholds.
+```
+
+Once this works reliably:
+
+**stop building and launch.**

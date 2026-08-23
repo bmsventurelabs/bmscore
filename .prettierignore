@@ -1,0 +1,7 @@
+node_modules/
+dist/
+build/
+.svelte-kit/
+infra/cdk/cdk.out/
+coverage/
+pnpm-lock.yaml

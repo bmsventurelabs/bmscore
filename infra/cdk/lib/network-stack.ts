@@ -1,0 +1,156 @@
+/**
+ * Network stack — one shared VPC for the whole platform (plan.md §52, line 2036).
+ *
+ * plan.md line 2038 is explicit that MVP does not create a VPC per customer. Tenant
+ * isolation is enforced at the database and credential layer, not the network layer,
+ * so a single well-segmented VPC is both sufficient and dramatically cheaper.
+ *
+ * Cost note: this stack deliberately provisions **no NAT Gateway**. Phase 1 has no
+ * outbound-internet requirement (OpenRouter arrives in Phase 3), and a NAT Gateway
+ * bills hourly whether or not traffic flows. Everything the tasks need — ECR, S3,
+ * Secrets Manager, CloudWatch Logs, DynamoDB, Step Functions — is reached through
+ * VPC endpoints instead, which are also the more private path.
+ */
+import { Stack, type StackProps } from 'aws-cdk-lib';
+import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as ecs from 'aws-cdk-lib/aws-ecs';
+import type { Construct } from 'constructs';
+import type { BmsCoreConfig } from './config.js';
+
+export interface NetworkStackProps extends StackProps {
+  config: BmsCoreConfig;
+}
+
+export class NetworkStack extends Stack {
+  readonly vpc: ec2.Vpc;
+  /** Aurora clusters and ECS tasks live here; no route to the internet. */
+  readonly isolatedSubnets: ec2.SubnetSelection;
+  /**
+   * The ECS cluster and the two security groups live here rather than in
+   * SharedCompute because both SharedCompute and TenantProvisioning need them. Owning
+   * them at the network layer keeps the stack dependency graph acyclic: everything
+   * points at Network, and Network points at nothing.
+   */
+  readonly ecsCluster: ecs.Cluster;
+  /** Applied to every application task: API, worker, provisioning task. */
+  readonly appSecurityGroup: ec2.SecurityGroup;
+  /** Applied to every dynamically provisioned tenant Aurora cluster. */
+  readonly tenantDbSecurityGroup: ec2.SecurityGroup;
+  /**
+   * The load balancer's own group. It lives here, not in SharedCompute, because
+   * attaching a target makes CDK authorise ALB → task ingress on the app group. With
+   * the two groups in different stacks that rule would point Network at SharedCompute
+   * and close a dependency cycle; owning both here keeps the rule stack-local.
+   */
+  readonly albSecurityGroup: ec2.SecurityGroup;
+
+  constructor(scope: Construct, id: string, props: NetworkStackProps) {
+    super(scope, id, props);
+
+    this.vpc = new ec2.Vpc(this, 'Vpc', {
+      vpcName: `bmscore-${props.config.stage}`,
+      ipAddresses: ec2.IpAddresses.cidr('10.20.0.0/16'),
+      // Two AZs is the minimum Aurora and the ALB require; a third adds cost without
+      // changing Phase 1's availability story.
+      maxAzs: 2,
+      natGateways: 0,
+      subnetConfiguration: [
+        {
+          name: 'public',
+          subnetType: ec2.SubnetType.PUBLIC,
+          cidrMask: 24,
+        },
+        {
+          name: 'private',
+          subnetType: ec2.SubnetType.PRIVATE_ISOLATED,
+          cidrMask: 22,
+        },
+      ],
+      enableDnsHostnames: true,
+      enableDnsSupport: true,
+    });
+
+    this.isolatedSubnets = { subnetType: ec2.SubnetType.PRIVATE_ISOLATED };
+
+    // Gateway endpoints are free and cover the two highest-volume services.
+    this.vpc.addGatewayEndpoint('S3Endpoint', {
+      service: ec2.GatewayVpcEndpointAwsService.S3,
+      subnets: [this.isolatedSubnets],
+    });
+    this.vpc.addGatewayEndpoint('DynamoDbEndpoint', {
+      service: ec2.GatewayVpcEndpointAwsService.DYNAMODB,
+      subnets: [this.isolatedSubnets],
+    });
+
+    // Interface endpoints — these are what make a NAT Gateway unnecessary. ECR needs
+    // both the API and the Docker registry endpoint to pull an image.
+    const interfaceEndpoints: Record<string, ec2.InterfaceVpcEndpointAwsService> = {
+      EcrApi: ec2.InterfaceVpcEndpointAwsService.ECR,
+      EcrDocker: ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER,
+      CloudWatchLogs: ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS,
+      SecretsManager: ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER,
+      StepFunctions: ec2.InterfaceVpcEndpointAwsService.STEP_FUNCTIONS,
+      Rds: ec2.InterfaceVpcEndpointAwsService.RDS,
+      Sqs: ec2.InterfaceVpcEndpointAwsService.SQS,
+    };
+
+    for (const [id_, service] of Object.entries(interfaceEndpoints)) {
+      this.vpc.addInterfaceEndpoint(`${id_}Endpoint`, {
+        service,
+        subnets: this.isolatedSubnets,
+        privateDnsEnabled: true,
+      });
+    }
+
+    this.appSecurityGroup = new ec2.SecurityGroup(this, 'AppSecurityGroup', {
+      vpc: this.vpc,
+      securityGroupName: `bmscore-${props.config.stage}-app`,
+      description: 'bmscore application tasks (api, worker, provisioning)',
+      allowAllOutbound: true,
+    });
+
+    this.albSecurityGroup = new ec2.SecurityGroup(this, 'AlbSecurityGroup', {
+      vpc: this.vpc,
+      securityGroupName: `bmscore-${props.config.stage}-alb`,
+      description: 'bmscore public application load balancer',
+      allowAllOutbound: true,
+    });
+
+    this.albSecurityGroup.addIngressRule(
+      ec2.Peer.anyIpv4(),
+      ec2.Port.tcp(80),
+      'HTTP from the internet (CloudFront origin fetches)',
+    );
+
+    // Application containers listen on 3000; only the load balancer may reach them.
+    this.appSecurityGroup.addIngressRule(
+      this.albSecurityGroup,
+      ec2.Port.tcp(3000),
+      'Application traffic from the load balancer',
+    );
+
+    this.tenantDbSecurityGroup = new ec2.SecurityGroup(this, 'TenantDbSecurityGroup', {
+      vpc: this.vpc,
+      securityGroupName: `bmscore-${props.config.stage}-tenant-db`,
+      description: 'bmscore tenant Aurora clusters',
+      allowAllOutbound: false,
+    });
+
+    // The only path to any tenant database is from an application task. Combined with
+    // isolated subnets and no public accessibility, this satisfies "Databases remain
+    // private" (plan.md line 2097).
+    this.tenantDbSecurityGroup.addIngressRule(
+      this.appSecurityGroup,
+      ec2.Port.tcp(5432),
+      'PostgreSQL from bmscore application tasks only',
+    );
+
+    this.ecsCluster = new ecs.Cluster(this, 'Cluster', {
+      clusterName: `bmscore-${props.config.stage}`,
+      vpc: this.vpc,
+      containerInsightsV2: props.config.isEphemeral
+        ? ecs.ContainerInsights.DISABLED
+        : ecs.ContainerInsights.ENABLED,
+    });
+  }
+}

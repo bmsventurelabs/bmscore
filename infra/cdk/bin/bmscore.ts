@@ -1,0 +1,103 @@
+#!/usr/bin/env tsx
+/**
+ * CDK app entry point.
+ *
+ * Stack set matches plan.md §52 (lines 2016-2032) exactly. Dependencies flow one way:
+ *
+ *   Network ──┬─> TenantProvisioning ──> SharedCompute
+ *   ControlPlane ──┘                  ┌──┘
+ *   Auth ─────────────────────────────┘
+ *
+ * The ECS cluster and security groups live in Network precisely so this graph has no
+ * cycle: TenantProvisioning needs compute primitives to run its one-shot task, and
+ * SharedCompute needs the state machine ARN to hand to the API.
+ */
+import 'source-map-support/register.js';
+import { App, Tags } from 'aws-cdk-lib';
+import * as ecs from 'aws-cdk-lib/aws-ecs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveConfig, stackName } from '../lib/config.js';
+import { NetworkStack } from '../lib/network-stack.js';
+import { ControlPlaneStack } from '../lib/control-plane-stack.js';
+import { AuthStack } from '../lib/auth-stack.js';
+import { MessagingStack } from '../lib/messaging-stack.js';
+import { TenantProvisioningStack } from '../lib/tenant-provisioning-stack.js';
+import { SharedComputeStack } from '../lib/shared-compute-stack.js';
+import { ObservabilityStack } from '../lib/observability-stack.js';
+
+const app = new App();
+const config = resolveConfig(app);
+const env = { account: config.account, region: config.region };
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+
+/**
+ * Images are built from the monorepo root so each Dockerfile can see the workspace
+ * lockfile and the shared packages. CDK builds and pushes them to its own ECR
+ * repository during `cdk deploy` — no separate image pipeline to run first.
+ */
+const image = (app_: string) =>
+  ecs.ContainerImage.fromAsset(repoRoot, {
+    file: path.join('apps', app_, 'Dockerfile'),
+    platform: undefined,
+    exclude: ['**/node_modules', '**/dist', '**/.svelte-kit', 'infra/cdk/cdk.out'],
+  });
+
+const network = new NetworkStack(app, stackName(config.stage, 'network'), { env, config });
+
+const controlPlane = new ControlPlaneStack(app, stackName(config.stage, 'control-plane'), {
+  env,
+  config,
+});
+
+const auth = new AuthStack(app, stackName(config.stage, 'auth'), { env, config });
+
+const messaging = new MessagingStack(app, stackName(config.stage, 'messaging'), { env, config });
+
+const tenantProvisioning = new TenantProvisioningStack(
+  app,
+  stackName(config.stage, 'tenant-provisioning'),
+  {
+    env,
+    config,
+    vpc: network.vpc,
+    cluster: network.ecsCluster,
+    appSecurityGroup: network.appSecurityGroup,
+    tenantDbSecurityGroup: network.tenantDbSecurityGroup,
+    controlPlane,
+    provisioningTaskImage: image('provisioning-task'),
+  },
+);
+
+const sharedCompute = new SharedComputeStack(app, stackName(config.stage, 'shared-compute'), {
+  env,
+  config,
+  vpc: network.vpc,
+  cluster: network.ecsCluster,
+  appSecurityGroup: network.appSecurityGroup,
+  albSecurityGroup: network.albSecurityGroup,
+  controlPlane,
+  auth,
+  provisioningStateMachine: tenantProvisioning.stateMachine,
+  apiImage: image('api'),
+  webImage: image('web'),
+  workerImage: image('worker'),
+});
+
+const observability = new ObservabilityStack(app, stackName(config.stage, 'observability'), {
+  env,
+  config,
+});
+
+// Explicit, so `cdk deploy --all` orders correctly even where CDK cannot infer it
+// from a token reference.
+tenantProvisioning.addStackDependency(network);
+tenantProvisioning.addStackDependency(controlPlane);
+sharedCompute.addStackDependency(tenantProvisioning);
+sharedCompute.addStackDependency(auth);
+observability.addStackDependency(sharedCompute);
+void messaging;
+
+Tags.of(app).add('bmscore:stage', config.stage);
+Tags.of(app).add('bmscore:managed-by', 'cdk');

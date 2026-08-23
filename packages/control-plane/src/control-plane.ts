@@ -1,0 +1,38 @@
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import {
+  createDynamoDocumentClient,
+  resolveTableNames,
+  type ControlPlaneTables,
+} from './client.js';
+import { MembershipsRepository } from './repositories/memberships.repository.js';
+import { OrganisationsRepository } from './repositories/organisations.repository.js';
+import { ProvisioningJobsRepository } from './repositories/provisioning-jobs.repository.js';
+import { TenantRegistryRepository } from './repositories/tenant-registry.repository.js';
+import { TenantUsageDailyRepository } from './repositories/tenant-usage-daily.repository.js';
+
+/**
+ * One handle carrying every control-plane repository, so callers construct the
+ * DynamoDB client once per process instead of per request.
+ */
+export class ControlPlane {
+  readonly organisations: OrganisationsRepository;
+  readonly memberships: MembershipsRepository;
+  readonly tenantRegistry: TenantRegistryRepository;
+  readonly provisioningJobs: ProvisioningJobsRepository;
+  readonly tenantUsageDaily: TenantUsageDailyRepository;
+
+  constructor(
+    readonly client: DynamoDBDocumentClient,
+    readonly tables: ControlPlaneTables,
+  ) {
+    this.organisations = new OrganisationsRepository(client, tables.organisations);
+    this.memberships = new MembershipsRepository(client, tables.memberships);
+    this.tenantRegistry = new TenantRegistryRepository(client, tables.tenantRegistry);
+    this.provisioningJobs = new ProvisioningJobsRepository(client, tables.provisioningJobs);
+    this.tenantUsageDaily = new TenantUsageDailyRepository(client, tables.tenantUsageDaily);
+  }
+
+  static fromEnv(env: NodeJS.ProcessEnv = process.env): ControlPlane {
+    return new ControlPlane(createDynamoDocumentClient(env), resolveTableNames(env));
+  }
+}
