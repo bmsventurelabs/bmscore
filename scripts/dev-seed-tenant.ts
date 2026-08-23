@@ -10,6 +10,8 @@
  * testing — two tenants, two databases, two credentials, resolved through the same
  * TenantRuntime and TenantConnectionManager code that runs in production.
  */
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import {
   CreateTableCommand,
   DescribeTableCommand,
@@ -26,11 +28,56 @@ import {
   type Organisation,
   type TenantRegistryEntry,
 } from '@bmscore/control-plane';
-import { runTenantMigrations, schemaVersionFrom } from '@bmscore/tenant-db';
-import { generateDevKeyPair, DevTokenIssuer } from '@bmscore/auth';
+import {
+  ensureDatabase,
+  ensureLoginRole,
+  executeFormatted,
+  runTenantMigrations,
+  schemaVersionFrom,
+} from '@bmscore/tenant-db';
+import { generateDevKeyPair, DevTokenIssuer, type DevKeyPair } from '@bmscore/auth';
 import { createLogger, newId, tenantDatabaseName } from '@bmscore/shared';
 
 const logger = createLogger({ service: 'dev-seed' });
+
+/**
+ * Development state directory (gitignored). Persisting the signing key means tokens
+ * issued by an earlier run keep working across API restarts and re-seeds — otherwise
+ * every restart would invalidate whatever token you had pasted into a client.
+ */
+const STATE_DIR = path.resolve('.bmscore');
+const KEYS_FILE = path.join(STATE_DIR, 'dev-auth.json');
+const FIXTURES_FILE = path.join(STATE_DIR, 'dev-fixtures.json');
+
+interface SeededTenant {
+  userId: string;
+  organisationId: string;
+  name: string;
+}
+
+/**
+ * Re-uses the organisation ids from a previous run so repeated seeding converges on
+ * the same fixtures instead of accumulating a new pair of organisations each time.
+ */
+function previousFixtures(): SeededTenant[] {
+  try {
+    return (JSON.parse(readFileSync(FIXTURES_FILE, 'utf8')) as { tenants: SeededTenant[] }).tenants;
+  } catch {
+    return [];
+  }
+}
+
+async function loadOrCreateDevKeys(): Promise<DevKeyPair> {
+  try {
+    return JSON.parse(readFileSync(KEYS_FILE, 'utf8')) as DevKeyPair;
+  } catch {
+    const keys = await generateDevKeyPair();
+    mkdirSync(STATE_DIR, { recursive: true });
+    writeFileSync(KEYS_FILE, JSON.stringify(keys, null, 2));
+    logger.info('generated development signing key', { file: KEYS_FILE });
+    return keys;
+  }
+}
 
 const PG_HOST = process.env.DEV_PG_HOST ?? 'localhost';
 const PG_PORT = Number(process.env.DEV_PG_PORT ?? 5432);
@@ -69,7 +116,7 @@ async function ensureControlPlaneTables(): Promise<void> {
   const tables = resolveTableNames();
   const client = new DynamoDBClient({
     region: process.env.AWS_REGION ?? 'af-south-1',
-    endpoint: process.env.DYNAMODB_ENDPOINT ?? 'http://localhost:8000',
+    endpoint: process.env.DYNAMODB_ENDPOINT ?? 'http://127.0.0.1:8000',
     credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
   });
 
@@ -154,10 +201,6 @@ async function ensureControlPlaneTables(): Promise<void> {
 // Postgres: one database and one login role per fixture tenant.
 // ---------------------------------------------------------------------------
 
-function quoteIdent(value: string): string {
-  return `"${value.replace(/"/g, '""')}"`;
-}
-
 async function ensureTenantDatabase(
   databaseName: string,
   roleName: string,
@@ -173,32 +216,16 @@ async function ensureTenantDatabase(
   await admin.connect();
 
   try {
-    await admin.query(
-      `DO $$
-       BEGIN
-         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1) THEN
-           EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L', $1, $2);
-         ELSE
-           EXECUTE format('ALTER ROLE %I LOGIN PASSWORD %L', $1, $2);
-         END IF;
-       END $$;`,
-      [roleName, password],
-    );
+    await ensureLoginRole(admin, roleName, password);
 
-    // CREATE DATABASE cannot run inside a transaction or a DO block.
-    const exists = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [
-      databaseName,
-    ]);
-    if (exists.rowCount === 0) {
-      await admin.query(
-        `CREATE DATABASE ${quoteIdent(databaseName)} OWNER ${quoteIdent(roleName)}`,
-      );
+    if (await ensureDatabase(admin, databaseName, roleName)) {
       logger.info('created tenant database', { database: databaseName });
     }
 
-    await admin.query(
-      `GRANT ALL PRIVILEGES ON DATABASE ${quoteIdent(databaseName)} TO ${quoteIdent(roleName)}`,
-    );
+    await executeFormatted(admin, 'GRANT ALL PRIVILEGES ON DATABASE %I TO %I', [
+      databaseName,
+      roleName,
+    ]);
   } finally {
     await admin.end();
   }
@@ -209,7 +236,7 @@ async function ensureTenantDatabase(
 async function main(): Promise<void> {
   process.env.BMSCORE_RUNTIME_MODE = 'local';
   process.env.BMSCORE_ALLOW_DEV_AUTH = 'true';
-  process.env.DYNAMODB_ENDPOINT ??= 'http://localhost:8000';
+  process.env.DYNAMODB_ENDPOINT ??= 'http://127.0.0.1:8000';
   process.env.AWS_ACCESS_KEY_ID ??= 'local';
   process.env.AWS_SECRET_ACCESS_KEY ??= 'local';
 
@@ -219,12 +246,15 @@ async function main(): Promise<void> {
   const stage = process.env.BMSCORE_STAGE ?? 'dev';
   const now = new Date().toISOString();
 
-  const keys = await generateDevKeyPair();
+  const keys = await loadOrCreateDevKeys();
   const issuer = new DevTokenIssuer(keys);
   const tokens: Record<string, string> = {};
+  const seeded: SeededTenant[] = [];
+  const previous = previousFixtures();
 
   for (const fixture of FIXTURES) {
-    const organisationId = newId();
+    const organisationId =
+      previous.find((entry) => entry.userId === fixture.userId)?.organisationId ?? newId();
     const databaseName = tenantDatabaseName(organisationId);
     const roleName = `app_${organisationId}`.slice(0, 63);
     const password = `pw_${organisationId}`;
@@ -260,7 +290,8 @@ async function main(): Promise<void> {
     };
 
     const tenant: TenantRegistryEntry = {
-      tenant_id: newId(),
+      // Stable across re-seeds so the connection manager's cache key does not churn.
+      tenant_id: organisationId,
       organisation_id: organisationId,
       aws_region: 'local',
       cluster_identifier: `local-${organisationId}`,
@@ -291,6 +322,12 @@ async function main(): Promise<void> {
       email: fixture.email,
     });
 
+    seeded.push({
+      userId: fixture.userId,
+      organisationId,
+      name: fixture.organisationName,
+    });
+
     logger.info('seeded fixture tenant', {
       organisation_id: organisationId,
       name: fixture.organisationName,
@@ -299,6 +336,9 @@ async function main(): Promise<void> {
     });
   }
 
+  mkdirSync(STATE_DIR, { recursive: true });
+  writeFileSync(FIXTURES_FILE, JSON.stringify({ tenants: seeded }, null, 2));
+
   console.log('\n─── local development fixtures ───\n');
   console.log(
     'Add these to apps/api/.env (or export them) before `pnpm --filter @bmscore/api dev`:\n',
@@ -306,7 +346,9 @@ async function main(): Promise<void> {
   console.log(`BMSCORE_RUNTIME_MODE=local`);
   console.log(`BMSCORE_ALLOW_DEV_AUTH=true`);
   console.log(`BMSCORE_STAGE=${stage}`);
-  console.log(`DYNAMODB_ENDPOINT=http://localhost:8000`);
+  // 127.0.0.1 rather than localhost: on hosts that resolve localhost to ::1 first,
+  // the AWS SDK can hang against DynamoDB Local, which binds IPv4 only.
+  console.log(`DYNAMODB_ENDPOINT=http://127.0.0.1:8000`);
   console.log(`AWS_ACCESS_KEY_ID=local`);
   console.log(`AWS_SECRET_ACCESS_KEY=local`);
   console.log(`DEV_AUTH_PUBLIC_JWK='${JSON.stringify(keys.publicJwk)}'`);

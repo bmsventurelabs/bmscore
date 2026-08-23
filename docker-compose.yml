@@ -29,12 +29,17 @@ services:
   dynamodb:
     image: amazon/dynamodb-local:latest
     container_name: bmscore-dynamodb
-    command: ['-jar', 'DynamoDBLocal.jar', '-sharedDb', '-dbPath', '/data']
+    # The image runs as the unprivileged `dynamodblocal` user, which does not own a
+    # freshly created named volume — SQLite then fails to open its database file and
+    # the server accepts connections but never answers. Running as root in a local
+    # development container is the simplest fix and is what AWS's own examples do.
+    user: root
+    working_dir: /home/dynamodblocal
+    command: ['-jar', 'DynamoDBLocal.jar', '-sharedDb', '-dbPath', '/home/dynamodblocal/data']
     ports:
       - '8000:8000'
     volumes:
-      - dynamodb-data:/data
-    working_dir: /home/dynamodblocal
+      - dynamodb-data:/home/dynamodblocal/data
 
 volumes:
   postgres-data:

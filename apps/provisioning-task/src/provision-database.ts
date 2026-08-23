@@ -16,7 +16,12 @@ import {
   type SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
 import { TENANT_APP_ROLE, tenantSecretName, type Logger } from '@bmscore/shared';
-import { runTenantMigrations, schemaVersionFrom } from '@bmscore/tenant-db';
+import {
+  ensureLoginRole,
+  executeFormatted,
+  runTenantMigrations,
+  schemaVersionFrom,
+} from '@bmscore/tenant-db';
 import type { TaskInput } from './config.js';
 
 const { Client } = pg;
@@ -120,9 +125,8 @@ async function readMasterCredentials(
 /**
  * Creates the login role and hands it ownership of the tenant database.
  *
- * Postgres has no `CREATE ROLE IF NOT EXISTS`, hence the DO block. On a retry the
- * role already exists and we reset its password to the stored one, which keeps the
- * secret and the database in agreement.
+ * On a retry the role already exists and `ensureLoginRole` resets its password to the
+ * stored one, keeping the secret and the database in agreement.
  */
 async function ensureAppRole(
   master: pg.Client,
@@ -130,35 +134,20 @@ async function ensureAppRole(
   databaseName: string,
   logger: Logger,
 ): Promise<void> {
-  await master.query(
-    `DO $$
-     BEGIN
-       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1) THEN
-         EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L', $1, $2);
-       ELSE
-         EXECUTE format('ALTER ROLE %I LOGIN PASSWORD %L', $1, $2);
-       END IF;
-     END
-     $$;`,
-    [credentials.username, credentials.password],
-  );
+  const outcome = await ensureLoginRole(master, credentials.username, credentials.password);
 
   // The application owns its own database: Phase 2 creates business tables at
   // runtime, so the role needs CREATE, not just data privileges.
-  await master.query(
-    `GRANT CONNECT, CREATE, TEMPORARY ON DATABASE ${quoteIdent(databaseName)} TO ${quoteIdent(credentials.username)}`,
-  );
+  await executeFormatted(master, 'GRANT CONNECT, CREATE, TEMPORARY ON DATABASE %I TO %I', [
+    databaseName,
+    credentials.username,
+  ]);
 
   // Nothing else should be able to create objects in this database.
-  await master.query(`REVOKE CREATE ON SCHEMA public FROM PUBLIC`);
-  await master.query(`REVOKE ALL ON DATABASE ${quoteIdent(databaseName)} FROM PUBLIC`);
+  await master.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
+  await executeFormatted(master, 'REVOKE ALL ON DATABASE %I FROM PUBLIC', [databaseName]);
 
-  logger.info('tenant application role ensured', { role: credentials.username });
-}
-
-/** Postgres identifier quoting — doubles embedded quotes. */
-function quoteIdent(identifier: string): string {
-  return `"${identifier.replace(/"/g, '""')}"`;
+  logger.info('tenant application role ensured', { role: credentials.username, outcome });
 }
 
 export async function provisionTenantDatabase(

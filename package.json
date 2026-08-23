@@ -2,7 +2,7 @@
   "name": "bmscore",
   "version": "0.1.0",
   "private": true,
-  "description": "Agentic Operations Platform — multi-tenant SaaS with a shared application plane and a siloed tenant data plane",
+  "description": "Agentic Operations Platform \u2014 multi-tenant SaaS with a shared application plane and a siloed tenant data plane",
   "packageManager": "pnpm@10.28.0",
   "engines": {
     "node": ">=24.0.0"
@@ -33,9 +33,19 @@
     ]
   },
   "devDependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1116.0",
+    "@aws-sdk/client-rds": "^3.1116.0",
+    "@aws-sdk/client-s3": "^3.1116.0",
+    "@aws-sdk/client-secrets-manager": "^3.1116.0",
+    "@bmscore/auth": "workspace:*",
+    "@bmscore/control-plane": "workspace:*",
+    "@bmscore/shared": "workspace:*",
+    "@bmscore/tenant-db": "workspace:*",
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.13.3",
+    "@types/pg": "^8.23.1",
     "eslint": "^10.9.0",
+    "pg": "^8.23.0",
     "prettier": "^3.9.6",
     "prettier-plugin-svelte": "^3.4.0",
     "tsx": "^4.23.12",

@@ -81,7 +81,9 @@ pnpm infra:up          # cdk deploy --all
 ```
 
 Requires a bootstrapped account (`cdk bootstrap aws://<account>/af-south-1`) and
-credentials in the environment. The CloudFront URL is printed in the
+credentials with sufficient IAM permissions — see
+[`infra/iam/README.md`](./infra/iam/README.md), which covers exactly what the
+deploying principal needs and why. The CloudFront URL is printed in the
 `bmscore-<stage>-shared-compute` outputs.
 
 ### Taking it down (and bringing it back)
@@ -115,6 +117,24 @@ requirement; OpenRouter arrives in Phase 3 and will need this revisited.
 ```bash
 pnpm typecheck && pnpm lint && pnpm test
 pnpm infra:synth
+```
+
+With the local stack running, verify tenant isolation against a live API:
+
+```bash
+pnpm --filter @bmscore/api dev
+```
+
+```bash
+pnpm verify:isolation
+```
+
+This drives real HTTP against two fixture tenants in two separate Postgres databases
+and asserts that neither can reach the other. Against a deployed environment, point it
+at the distribution and supply two real Cognito sessions:
+
+```bash
+BMSCORE_API_URL=https://<distribution> BMSCORE_TOKEN_A=... BMSCORE_ORG_A=... BMSCORE_TOKEN_B=... BMSCORE_ORG_B=... pnpm verify:isolation
 ```
 
 The acceptance tests in `apps/api/test/acceptance.test.ts` encode Phase 1's criteria,
