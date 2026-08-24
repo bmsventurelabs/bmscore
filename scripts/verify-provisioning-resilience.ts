@@ -36,7 +36,15 @@ import {
 } from '@aws-sdk/client-sfn';
 import { DescribeDBClustersCommand, RDSClient } from '@aws-sdk/client-rds';
 import { ControlPlane } from '@bmscore/control-plane';
-import { createLogger, newId, optionalEnv, tenantWriterIdentifier } from '@bmscore/shared';
+import {
+  createLogger,
+  newId,
+  optionalEnv,
+  tenantBucketName,
+  tenantClusterIdentifier,
+  tenantDatabaseName,
+  tenantWriterIdentifier,
+} from '@bmscore/shared';
 
 const logger = createLogger({ service: 'verify-provisioning' });
 
@@ -88,17 +96,25 @@ async function refusal(fn: () => Promise<unknown>): Promise<{ refused: boolean; 
   }
 }
 
-/** The input shape `startTenantProvisioning` builds, for a dedicated tenant. */
+/**
+ * The input shape `startTenantProvisioning` builds, for a dedicated tenant.
+ *
+ * Every physical name comes from the same helpers the API uses, and that is not
+ * housekeeping: the state machine's role is granted `rds:CreateDBCluster` on
+ * `bms-<stage>-tnt-*` only, so a hand-written identifier is refused by IAM before RDS
+ * ever sees it. The naming module exists precisely because these names must be derived,
+ * not invented — a fixture that invents one tests a tenant that could never exist.
+ */
 function provisioningInput(organisationId: string, jobId: string) {
   return {
     organisationId,
     tenantId: newId(),
     provisioningJobId: jobId,
     stage: STAGE,
-    clusterIdentifier: `bmscore-${STAGE}-tnt-${organisationId.slice(-12)}`,
+    clusterIdentifier: tenantClusterIdentifier(STAGE, organisationId),
     writerIdentifier: tenantWriterIdentifier(STAGE, organisationId),
-    databaseName: `tenant_${organisationId.slice(-12)}`,
-    bucketName: `bmscore-${STAGE}-tnt-${organisationId.slice(-12)}`,
+    databaseName: tenantDatabaseName(organisationId),
+    bucketName: tenantBucketName(STAGE, organisationId),
     capacityPolicy: 'economy',
     infraMode: 'dedicated',
   };
@@ -195,9 +211,9 @@ async function duplicateRegistryWrite(): Promise<void> {
     tenant_id: newId(),
     organisation_id: organisationId,
     aws_region: REGION,
-    cluster_identifier: `bmscore-${STAGE}-tnt-probe`,
-    database_name: 'tenant_probe',
-    s3_bucket: `bmscore-${STAGE}-tnt-probe`,
+    cluster_identifier: tenantClusterIdentifier(STAGE, organisationId),
+    database_name: tenantDatabaseName(organisationId),
+    s3_bucket: tenantBucketName(STAGE, organisationId),
     capacity_policy: 'economy' as const,
     infra_mode: 'dedicated' as const,
     plan_key: 'pro' as const,
