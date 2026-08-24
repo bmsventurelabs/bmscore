@@ -10,10 +10,7 @@
     {
       "Sid": "ReadBootstrapVersion",
       "Effect": "Allow",
-      "Action": [
-        "ssm:GetParameter",
-        "ssm:GetParameters"
-      ],
+      "Action": ["ssm:GetParameter", "ssm:GetParameters"],
       "Resource": "arn:aws:ssm:*:594202645018:parameter/cdk-bootstrap/*"
     },
     {
@@ -43,20 +40,13 @@
     {
       "Sid": "BootstrapStagingResources",
       "Effect": "Allow",
-      "Action": [
-        "s3:*",
-        "ecr:*"
-      ],
+      "Action": ["s3:*", "ecr:*"],
       "Resource": "*"
     },
     {
       "Sid": "BootstrapParameter",
       "Effect": "Allow",
-      "Action": [
-        "ssm:PutParameter",
-        "ssm:DeleteParameter",
-        "ssm:AddTagsToResource"
-      ],
+      "Action": ["ssm:PutParameter", "ssm:DeleteParameter", "ssm:AddTagsToResource"],
       "Resource": "arn:aws:ssm:*:594202645018:parameter/cdk-bootstrap/*"
     },
     {
@@ -83,11 +73,7 @@
     {
       "Sid": "ReadOwnIdentity",
       "Effect": "Allow",
-      "Action": [
-        "sts:GetCallerIdentity",
-        "iam:ListAttachedUserPolicies",
-        "iam:ListUserPolicies"
-      ],
+      "Action": ["sts:GetCallerIdentity", "iam:ListAttachedUserPolicies", "iam:ListUserPolicies"],
       "Resource": "*"
     },
     {

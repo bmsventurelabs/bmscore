@@ -1,8 +1,11 @@
 import { sveltekit } from '@sveltejs/kit/vite';
+import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  plugins: [sveltekit()],
+  // Tailwind's Vite plugin must come before SvelteKit's so the CSS transform sees the
+  // `@import 'tailwindcss'` in app.css before Svelte processes component styles.
+  plugins: [tailwindcss(), sveltekit()],
   server: {
     port: 5173,
     proxy: {

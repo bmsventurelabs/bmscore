@@ -12,12 +12,14 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@aws-sdk/client-sfn": "^3.1116.0",
     "@bmscore/auth": "workspace:*",
     "@bmscore/control-plane": "workspace:*",
+    "@bmscore/files": "workspace:*",
+    "@bmscore/records": "workspace:*",
     "@bmscore/shared": "workspace:*",
     "@bmscore/tenant-db": "workspace:*",
     "@bmscore/tenant-runtime": "workspace:*",
-    "@aws-sdk/client-sfn": "^3.1116.0",
     "@fastify/cors": "^11.3.0",
     "fastify": "^5.12.1",
     "fastify-plugin": "^6.0.0",

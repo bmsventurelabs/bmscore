@@ -9,8 +9,11 @@ import { optionalEnv } from '@bmscore/shared';
 import type { AppContext } from './context.js';
 import { authPlugin } from './plugins/auth.js';
 import { errorHandlerPlugin } from './plugins/error-handler.js';
+import { collectionRoutes } from './routes/collections.js';
 import { dashboardRoutes } from './routes/dashboard.js';
+import { fileRoutes } from './routes/files.js';
 import { organisationRoutes } from './routes/organisations.js';
+import { recordRoutes } from './routes/records.js';
 
 export async function buildApp(context: AppContext): Promise<FastifyInstance> {
   const fastify = Fastify({
@@ -54,6 +57,9 @@ export async function buildApp(context: AppContext): Promise<FastifyInstance> {
 
   await fastify.register(organisationRoutes(context), { prefix: '/api' });
   await fastify.register(dashboardRoutes(context), { prefix: '/api' });
+  await fastify.register(collectionRoutes(context), { prefix: '/api' });
+  await fastify.register(recordRoutes(context), { prefix: '/api' });
+  await fastify.register(fileRoutes(context), { prefix: '/api' });
 
   return fastify;
 }

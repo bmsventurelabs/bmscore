@@ -18,6 +18,8 @@ import { TenantConnectionManager, type CredentialsProvider } from '@bmscore/tena
 import type { AuthenticatedUser, TokenVerifier } from '@bmscore/auth';
 import type { ControlPlane, Membership, Organisation } from '@bmscore/control-plane';
 import { UnauthorizedError } from '@bmscore/shared';
+import { MetadataCache, RecordEngine, SchemaManager } from '@bmscore/records';
+import { FileService } from '@bmscore/files';
 import { buildApp } from '../src/app.js';
 import type { AppContext } from '../src/context.js';
 
@@ -139,6 +141,10 @@ beforeAll(async () => {
     createPool: fakePool,
   });
 
+  // Phase 2's services are constructed but never reached by these Phase 1 tests; they
+  // are here so the context is complete rather than partially typed.
+  const metadata = new MetadataCache();
+
   const context: AppContext = {
     logger: { debug() {}, info() {}, warn() {}, error() {}, child: () => context.logger },
     controlPlane,
@@ -148,6 +154,10 @@ beforeAll(async () => {
       { runtime: RUNTIME_B, members: { [USER_B]: 'owner' } },
     ]),
     connections,
+    metadata,
+    schemaManager: new SchemaManager({ connections, metadata }),
+    recordEngine: new RecordEngine({ connections, metadata }),
+    files: new FileService({ connections, metadata }),
     stage: 'test',
     region: 'af-south-1',
     shutdown: async () => connections.drain(),

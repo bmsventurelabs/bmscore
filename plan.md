@@ -2757,13 +2757,13 @@ Do not insert into the body — add here instead, or those citations silently ro
 
 Everything in §1–§12 and §52–§55 was implemented as specified. Verified on live AWS:
 
-* Shared stateless application plane, siloed tenant data plane (§1)
-* `1 organisation = 1 isolated Aurora PostgreSQL cluster` (§2) — two tenants
+- Shared stateless application plane, siloed tenant data plane (§1)
+- `1 organisation = 1 isolated Aurora PostgreSQL cluster` (§2) — two tenants
   provisioned, each with its own cluster, database, credentials and S3 bucket
-* One shared VPC, no per-tenant VPC (§52, line 2036-2038)
-* Tenant infrastructure created by the provisioning system, not CDK (line 2034)
-* All seven logical stacks exist (§52, lines 2016-2032)
-* Every launch-blocking security rule in §54 verified by an executable check
+- One shared VPC, no per-tenant VPC (§52, line 2036-2038)
+- Tenant infrastructure created by the provisioning system, not CDK (line 2034)
+- All seven logical stacks exist (§52, lines 2016-2032)
+- Every launch-blocking security rule in §54 verified by an executable check
   (`scripts/verify-tenant-isolation.ts`, 9/9 against two live tenants)
 
 No architectural decision in the original plan needed revisiting.
@@ -2870,23 +2870,23 @@ into the stack by hand would already have been wrong. Keep the discovery Lambda.
 
 ## A5. Still open — carried into later phases
 
-* **ACU values are placeholders.** `infra/cdk/lib/capacity-policies.ts` holds
+- **ACU values are placeholders.** `infra/cdk/lib/capacity-policies.ts` holds
   economy/standard/enterprise ranges that have **not** been load tested, exactly as
   line 455 requires. Phase 6 sets real numbers.
-* **Connection pool sizes are placeholders** (line 529). Env-driven so tuning needs no
+- **Connection pool sizes are placeholders** (line 529). Env-driven so tuning needs no
   rebuild.
-* **TLS terminates at CloudFront**, ALB listens on plain HTTP. No custom domain or ACM
+- **TLS terminates at CloudFront**, ALB listens on plain HTTP. No custom domain or ACM
   certificate yet. When one is added, move TLS to the ALB and restrict its security
   group to CloudFront's managed prefix list.
-* **Cognito uses its built-in email sender** — rate limited, development only. Wire SES
+- **Cognito uses its built-in email sender** — rate limited, development only. Wire SES
   before real users.
-* **The `dev` stage loses all state on teardown** (`DESTROY` removal policies). That is
+- **The `dev` stage loses all state on teardown** (`DESTROY` removal policies). That is
   the deliberate trade for cheap down/up cycles. Any shared or production stage must
   use `RETAIN`.
-* **TypeScript is pinned to 5.9.3**, not 7.x: `typescript-eslint` declares
+- **TypeScript is pinned to 5.9.3**, not 7.x: `typescript-eslint` declares
   `>=4.8.4 <6.1.0`, and adopting 7 would silently disable type-aware linting. Revisit
   when it supports 7.
-* **The deployer policy can delete tenant databases.** Correct for a dev sandbox,
+- **The deployer policy can delete tenant databases.** Correct for a dev sandbox,
   must be tightened before the account holds customer data.
 
 ---
@@ -2905,3 +2905,151 @@ dashboard: database_name=tenant_01m0r9vqj6tebcm3mjtd9sdwde
 
 Isolation between two separately provisioned tenants: **9/9 checks passed**.
 Reproduce with `pnpm verify:isolation` (see README).
+
+---
+
+# APPENDIX B — Phase 2 Implementation Record
+
+Added after Phase 2 was built and verified against local PostgreSQL and a running API.
+
+**Append-only, like Appendix A.** Line numbers in the body above are cited throughout
+the source; inserting into it would silently rot those citations.
+
+---
+
+## B1. The specification held
+
+§13–§19 and §44 were implemented as written. Verified end to end:
+
+- Collections are **real PostgreSQL tables** with **real typed columns** (§13,
+  lines 606-612). `Vehicles` → `data.collection_1`; `Registration`/`Mileage`/`Status`
+  → `field_1 text` / `field_2 numeric` / `field_3 text`. No EAV, no JSONB blob.
+- Customer names are never SQL identifiers (line 642). A collection literally named
+  `"; DROP TABLE data.collection_1; --` was created; every table survived.
+- DDL and metadata commit together (line 713) — a failed field addition rolls the
+  `core.collections` row back with it.
+- Agents cannot reach SchemaManager (line 723) and no caller can supply SQL (line 758).
+- Field-type changes are refused outright, which line 687 explicitly permits.
+
+---
+
+## B2. Decisions the specification left open
+
+### B2.1 Relationships are many-to-many
+
+§14 lists `relationship` without fixing cardinality. Each relationship field owns a
+junction table `data.rel_<fieldId>` with both sides `ON DELETE CASCADE`. Chosen over a
+nullable FK column because tenants link many machines to many technicians; a single-link
+column would have needed replacing later.
+
+A relationship is **directed**. An inverse-navigable field on the target is a second,
+independently created field — consistent with §55's exclusion of multi-level
+relationships.
+
+`deleteCollection` **blocks** when another collection still links to the target, rather
+than cascading. The links are data the user cannot see from where they are standing.
+
+### B2.2 Two storage kinds, one `physical_column`
+
+`core.fields.physical_column` is `NOT NULL UNIQUE`, but `relationship` and `file` fields
+have no column. They record `rel_<id>` / `file_<id>` as a self-describing placeholder.
+Reach for `storageOf(fieldType)`, never assume `physicalColumn` names something
+selectable.
+
+### B2.3 Ids are reserved before the row exists
+
+`physical_table` derives from the id, and the id must therefore be known at INSERT time.
+`SELECT nextval(pg_get_serial_sequence('core.collections','id'))` reserves it inside the
+transaction. Sequence gaps on rollback are expected and harmless.
+
+---
+
+## B3. Environment facts discovered by building
+
+### B3.1 `CREATE INDEX CONCURRENTLY` cannot run in a transaction
+
+A unique field added to an **empty** collection gets its index inside the metadata
+transaction. On a **populated** one it cannot: `SchemaManager.addField` commits the
+column first, then builds the index concurrently, and drops the `INVALID` index
+PostgreSQL leaves behind if that build fails. Without that cleanup a retry collides on
+the index name, and the catalogue holds an index that does not work.
+
+### B3.2 node-postgres parses `DATE` at _local_ midnight
+
+A date written as `2025-03-01` reads back as 28 February anywhere west of UTC. The
+projection casts `DATE` columns to text in SQL, sidestepping the parser. `TIMESTAMPTZ`
+is unaffected — it names an absolute instant, so the round trip through `Date` is exact.
+This is why `projectionFor` builds an explicit select list instead of `t.*`.
+
+### B3.3 Uniqueness violations must be translated, not propagated
+
+Only the database can enforce uniqueness without losing a race, so the rejection arrives
+as SQLSTATE `23505`. Untranslated it surfaced as a 500 "internal error" for ordinary
+user input. `translateDatabaseError` maps it to a 409 naming the field, recovering the
+field from the index name `uq_c<collectionId>_f<fieldId>`.
+
+### B3.4 Keyset pagination needs explicit NULL handling
+
+Row comparison `(a, b) > (c, d)` has no useful NULL semantics, and sort columns are
+usually nullable. Ordering pins `NULLS LAST` in both directions so NULL rows form one
+trailing block, and the predicate handles exactly two cases: inside the non-null block,
+or already past it.
+
+### B3.5 `TenantRegistryRepository.patch` could be handed the partition key
+
+Its `Omit<...>` does not protect it — TypeScript only excess-property-checks object
+literals, so a caller passing a whole registry entry as a variable slipped through and
+DynamoDB rejected the update. Re-running `pnpm dev:seed-tenant` hit this. The immutable
+attributes are now skipped inside `patch`.
+
+### B3.6 shadcn-svelte's init needs checking, not trusting
+
+Run against this repo it produced a `prefers-color-scheme: dark` block containing the
+**light** values, omitted `@import 'tailwindcss'`, omitted the `@theme inline` mapping
+that makes the tokens available as utilities, and merged its `--muted`/`--accent` into
+Phase 1's identically-named variables, which meant something different. `src/app.css`
+is hand-written for this reason. Theme resolution is class-based via `mode-watcher`
+and defaults to the system preference; there is deliberately no media query as a second
+source of truth.
+
+---
+
+## B4. Still open — carried into later phases
+
+- **File storage is never reclaimed.** Deleting a collection or field cascades the
+  `core.file_objects` rows but leaves the S3 objects. A sweep needs a job runner —
+  Phase 4 has one.
+- **Usage-driven indexing is not built** (§18, lines 804-810). Filter and sort frequency
+  is not tracked, and workflow conditions do not exist until Phase 4.
+- **The relationship picker loads up to 200 candidates.** Fine for a picker, wrong for a
+  collection with thousands of rows; it needs server-side search.
+- **`apps/web` has no component or end-to-end tests.** Only the pure form/query logic is
+  covered. Adding jsdom or a browser driver is its own piece of work.
+- **Local development cannot exercise the web login flow** — Cognito is not emulated, so
+  the browser walkthrough sets the session cookie directly with a `dev:seed-tenant`
+  token.
+
+---
+
+## B5. Phase 2 acceptance evidence
+
+Read from the tenant's own database after driving the running API and the browser UI:
+
+```text
+data.collection_1   id bigint, created_at/updated_at timestamptz, created_by/updated_by text,
+                    field_1 text, field_2 numeric, field_3 text, field_7 date
+indexes             collection_1_pkey; uq_c1_f1 UNIQUE (field_1) WHERE field_1 IS NOT NULL
+data.rel_5          source→collection_1, target→collection_2, both ON DELETE CASCADE,
+                    PK (source, target), ix_rel_5_target
+core.managed_indexes  uq_c1_f1 reason=unique_field status=active
+                      ix_rel_5_target reason=relationship_target status=active
+```
+
+Exercised: create/read/update/delete; filter (`eq`, `gte`, `contains`, `links_to`,
+`is_empty`); sort with NULLS LAST; cursor pagination across pages; many-to-many links in
+both directions; audit rows for every mutation; and `field_7 date` added to a **populated**
+table from the browser with no redeployment.
+
+Isolation re-checked on the new routes: organisation B receives an identical
+`tenant_access_denied` for organisation A's collections, fields and records, whether or
+not the organisation exists.

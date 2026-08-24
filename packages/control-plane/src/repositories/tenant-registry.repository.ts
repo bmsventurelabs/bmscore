@@ -13,6 +13,12 @@ import {
 } from '../types.js';
 
 /**
+ * Attributes `patch` will never write: the partition key, and the two values that
+ * describe when and as what the tenant came into existence.
+ */
+const IMMUTABLE_ATTRIBUTES = new Set(['organisation_id', 'tenant_id', 'created_at']);
+
+/**
  * Table `tenant_registry`: PK `organisation_id`.
  *
  * One organisation maps to exactly one tenant data plane (plan.md §2, "1 organisation
@@ -79,6 +85,12 @@ export class TenantRegistryRepository {
 
     for (const [key, value] of Object.entries(fields)) {
       if (value === undefined) continue;
+      // The `Omit` in the signature does not stop a caller passing a whole registry
+      // entry — TypeScript only excess-property-checks object literals, so a variable
+      // slips through. DynamoDB then rejects the update for touching the key, which
+      // reads as a validation error about an attribute the caller never meant to set.
+      // Dropping the immutable attributes here keeps that a no-op instead.
+      if (IMMUTABLE_ATTRIBUTES.has(key)) continue;
       names[`#${key}`] = key;
       values[`:${key}`] = value;
       assignments.push(`#${key} = :${key}`);

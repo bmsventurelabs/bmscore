@@ -16,6 +16,8 @@ import {
   auroraTlsOptions,
   type CredentialsProvider,
 } from '@bmscore/tenant-db';
+import { MetadataCache, RecordEngine, SchemaManager } from '@bmscore/records';
+import { FileService } from '@bmscore/files';
 import { createLogger, isLocalMode, optionalEnv, type Logger } from '@bmscore/shared';
 
 export interface AppContext {
@@ -24,6 +26,11 @@ export interface AppContext {
   tokenVerifier: TokenVerifier;
   tenantResolver: TenantRuntimeResolver;
   connections: TenantConnectionManager;
+  /** Shared by SchemaManager, RecordEngine and FileService so invalidation reaches all three. */
+  metadata: MetadataCache;
+  schemaManager: SchemaManager;
+  recordEngine: RecordEngine;
+  files: FileService;
   stage: string;
   region: string;
   /** ARN of the tenant provisioning state machine; absent in local mode. */
@@ -40,6 +47,10 @@ export interface BuildContextOptions {
   tenantResolver?: TenantRuntimeResolver;
   connections?: TenantConnectionManager;
   credentialsProvider?: CredentialsProvider;
+  metadata?: MetadataCache;
+  schemaManager?: SchemaManager;
+  recordEngine?: RecordEngine;
+  files?: FileService;
 }
 
 export async function buildContext(options: BuildContextOptions = {}): Promise<AppContext> {
@@ -68,12 +79,24 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
       ssl: local ? undefined : auroraTlsOptions(),
     });
 
+  // One metadata cache behind all three services: a schema change invalidates it once
+  // and every reader sees the new shape (plan.md line 776).
+  const metadata = options.metadata ?? new MetadataCache();
+  const schemaManager =
+    options.schemaManager ?? new SchemaManager({ connections, metadata, logger });
+  const recordEngine = options.recordEngine ?? new RecordEngine({ connections, metadata, logger });
+  const files = options.files ?? new FileService({ connections, metadata, logger });
+
   return {
     logger,
     controlPlane,
     tokenVerifier,
     tenantResolver,
     connections,
+    metadata,
+    schemaManager,
+    recordEngine,
+    files,
     stage: optionalEnv('BMSCORE_STAGE', 'dev', env),
     region: optionalEnv('AWS_REGION', 'af-south-1', env),
     provisioningStateMachineArn: env.TENANT_PROVISIONING_STATE_MACHINE_ARN,

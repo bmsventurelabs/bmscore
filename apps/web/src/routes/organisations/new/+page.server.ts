@@ -15,7 +15,9 @@ export const actions: Actions = {
     const form = await request.formData();
     const name = String(form.get('name') ?? '').trim();
 
-    if (!name) return fail(400, { error: 'Give your organisation a name.' });
+    // Both failure paths carry the same shape so the page can read `form.name`
+    // whichever one it got.
+    if (!name) return fail(400, { name, error: 'Give your organisation a name.' });
 
     let organisationId: string;
     try {

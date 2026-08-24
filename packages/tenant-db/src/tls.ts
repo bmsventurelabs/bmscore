@@ -29,7 +29,12 @@ export function rdsCaBundle(): string {
   const override = process.env.TENANT_DB_CA_BUNDLE_PATH;
   const bundlePath =
     override ??
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'certs', 'rds-global-bundle.pem');
+    path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '..',
+      'certs',
+      'rds-global-bundle.pem',
+    );
 
   cached = readFileSync(bundlePath, 'utf8');
   return cached;

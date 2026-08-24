@@ -1,13 +1,32 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "rootDir": "./src", "outDir": "./dist" },
+  "compilerOptions": {
+    "rootDir": "./src",
+    "outDir": "./dist"
+  },
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.test.ts"],
   "references": [
-    { "path": "../../packages/shared" },
-    { "path": "../../packages/control-plane" },
-    { "path": "../../packages/tenant-runtime" },
-    { "path": "../../packages/tenant-db" },
-    { "path": "../../packages/auth" }
+    {
+      "path": "../../packages/shared"
+    },
+    {
+      "path": "../../packages/control-plane"
+    },
+    {
+      "path": "../../packages/tenant-runtime"
+    },
+    {
+      "path": "../../packages/tenant-db"
+    },
+    {
+      "path": "../../packages/auth"
+    },
+    {
+      "path": "../../packages/records"
+    },
+    {
+      "path": "../../packages/files"
+    }
   ]
 }

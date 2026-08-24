@@ -95,6 +95,7 @@ export class SharedComputeStack extends Stack {
     });
 
     this.grantControlPlaneAccess(apiTaskDef.taskRole, props);
+    this.grantTenantBucketAccess(apiTaskDef.taskRole, props);
     props.provisioningStateMachine.grantStartExecution(apiTaskDef.taskRole);
 
     const apiService = new ecs.FargateService(this, 'ApiService', {
@@ -300,6 +301,27 @@ export class SharedComputeStack extends Stack {
         resources: [
           `arn:aws:secretsmanager:${props.config.region}:${this.account}:secret:bmscore/${props.config.stage}/tenant/*`,
         ],
+      }),
+    );
+  }
+
+  /**
+   * Object access to the per-tenant file buckets (plan.md §19).
+   *
+   * Scoped by the `bms-<stage>-tnt-*` prefix that `tenantBucketName()` produces, so a
+   * task can reach the tenant buckets of its own stage and nothing else — not another
+   * stage's, and not any other bucket in the account.
+   *
+   * The API only ever signs URLs and reads metadata; the bytes travel directly between
+   * the browser and S3. `s3:ListBucket` is deliberately absent — nothing in the file
+   * service enumerates a bucket, and withholding it means a bug cannot turn into a
+   * listing of every file a tenant owns.
+   */
+  private grantTenantBucketAccess(role: iam.IRole, props: SharedComputeStackProps): void {
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:PutObject', 's3:GetObject', 's3:DeleteObject'],
+        resources: [`arn:aws:s3:::bms-${props.config.stage}-tnt-*/*`],
       }),
     );
   }
