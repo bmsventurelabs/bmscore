@@ -3364,3 +3364,265 @@ not what an account may invoke**, and the two must be reconciled per deployment.
 `BEDROCK_ALLOWED_MODELS` (now plumbed through CDK context) is that reconciliation. The
 default model moved to `claude-sonnet-4-6`; a default nobody can invoke is worse than no
 default.
+
+---
+
+# APPENDIX D — Phase 4 Implementation Record
+
+Added after Phase 4 was built and the acceptance scenario ran end to end against the
+local stack: real Postgres, real SQS semantics, real LangGraph checkpoints, and a worker
+killed and replaced mid-run.
+
+**Append-only, like Appendices A, B and C.** Line numbers in the body above are cited
+throughout the source; inserting into it would silently rot those citations.
+
+---
+
+## D1. The specification held
+
+§§20-22, §§30-38 and §§46-47 were implemented as written:
+
+- Record mutations and their outbox events commit atomically (line 898), and publishing
+  happens after commit and is allowed to fail (line 906).
+- One shared FIFO queue with a DLQ (§21), one shared worker service (line 1537).
+- Users never edit raw JSON (line 1299); the builder is a vertical step list with no
+  canvas (line 1804-1806).
+- The eight step types are exactly §31's, and there is no interpreter anywhere in
+  `packages/workflows` — line 1327's prohibition on raw SQL, JavaScript and arbitrary
+  code holds by construction rather than by review.
+- Approval uses LangGraph interrupts, and a resumed node's pre-`interrupt()` work is
+  safe to repeat (line 1457).
+- Waits keep no process in memory (line 1509).
+
+§21 asked the coding agent to **validate** the FIFO ordering scope rather than assume it.
+Validated against §§31-36: the only order-sensitive consumers are wait evaluation, which
+cares about a record's _latest_ state, and trigger matching, where events for different
+records are wholly independent. Ordering is needed within one record's history and
+nowhere wider. plan.md's own suggested candidate — `tenant + record` — is therefore
+correct, and is what `messageGroupId` implements. Grouping by tenant alone would
+serialise unrelated records behind one hot group for no correctness gain.
+
+---
+
+## D2. LangGraph's `interrupt()` does not throw — the plan assumed it did
+
+This is the most important finding in the phase, and the design was built on the
+opposite assumption until it was probed.
+
+`interrupt.d.ts` says an interrupt "propagates by throwing a special `GraphInterrupt`
+error", and `isGraphInterrupt` is exported, which together make a `try`/`catch` around
+every invocation look obviously right. Probed against `@langchain/langgraph@1.4.12`, it
+is wrong:
+
+```text
+graph.invoke({}, config)     → returns normally
+returned state               → { ..., __interrupt__: [{ id, value }] }
+graph.getState(config).next  → ["approval"]        (parked)
+                             → []                  (finished)
+graph.stream(...)            → also returns normally, final chunk is
+                               { __interrupt__: [...] }
+```
+
+So `WorkflowRunner` never catches `GraphInterrupt`. It runs the graph and then **asks**
+whether the thread is parked, using `getState().next.length > 0` as the authority and
+the returned `__interrupt__` as the corroborating source. A catch-based implementation
+would have treated every pause as a completion and marked waiting runs `succeeded` — a
+silent, data-losing failure rather than a visible one.
+
+The same probe confirmed line 1457 empirically. A counter incremented before
+`interrupt()` read 1 after the first invoke and 2 after resuming: **the node really does
+rerun from its beginning.** That is why `core.approvals` and `core.workflow_waits` are
+written with `ON CONFLICT (workflow_run_id, step_id) DO NOTHING`, and why migration 0005
+adds `step_id` at all — without it, every resume would file a second approval.
+
+The lesson generalises A3.2 and C2: **verify the runtime behaviour, not the type
+declarations.** Types described a shape the library does not use.
+
+---
+
+## D3. Environment facts discovered by building
+
+### D3.1 aws-cdk-lib has no EventBridge Scheduler endpoint constant
+
+`InterfaceVpcEndpointAwsService.SCHEDULER` does not exist in `aws-cdk-lib@2.266.0`,
+though AWS documents `com.amazonaws.<region>.scheduler` as a PrivateLink service and
+`describe-vpc-endpoint-services` confirms it in all three `af-south-1` AZs. The
+constructor form `new ec2.InterfaceVpcEndpointAwsService('scheduler')` is the fix.
+
+The absence is in the CDK, not the service — the same shape of gap as C2's Bedrock
+region table, and worth the same reflex: **query the API, not the library's convenience
+list.** Without the endpoint the API has no route to `CreateSchedule`, because there is
+still no NAT gateway (A3.1, C3).
+
+### D3.2 Bedrock has a fourth gate, and C9's table is incomplete
+
+C9 documented three gates: IAM, account entitlement, and the Anthropic use-case form.
+Probing the catalogue on 2026-08-24 produced a fourth:
+
+```text
+AccessDeniedException — Model access is denied due to IAM user or service role is
+not authorized to perform the required AWS Marketplace actions
+(aws-marketplace:ViewSubscriptions ...)
+```
+
+This is **not** the `bedrock:InvokeModel` denial C4 describes, and editing the Bedrock
+policy will not fix it. It is a separate Marketplace subscription permission. It shares
+`AccessDeniedException` with two unrelated causes, which is exactly the ambiguity C9
+warned about — now three-way rather than two-way.
+
+**Consequence for this phase:** the `agent.run` step could not be exercised against a
+live model. It is covered by tests against a stub `AgentRunner`, and the acceptance
+scenario was run with a condition step in place of the agent step. Everything either
+side of the model call — the trigger, the park, the restart, the resume, the record
+write — is proven live.
+
+### D3.3 `tsx watch` does not follow workspace packages
+
+The worker imports `@bmscore/workflows` by its package `main`, which is `dist/`. Editing
+`packages/workflows/src` therefore changes nothing the running worker can see: `tsx
+watch` reloads on `apps/worker/src` changes only, and the stale `dist` is what is
+actually executing. This cost two confusing acceptance runs where a fixed bug kept
+reproducing.
+
+**When changing a package while a dev app is running, rebuild (`pnpm exec tsc -b`) and
+restart the app.** Test runs are unaffected — vitest resolves the workspace source.
+
+### D3.4 A joined query needs a qualified column list
+
+`findMatchingTriggers` joins `core.workflows`, which also has `id`, `created_at` and
+`updated_at`. The shared `TRIGGER_COLUMNS` list was unqualified, which is valid against
+the single table and fails only on the joined query — as `column reference "id" is
+ambiguous`, at run time, inside the worker, where it surfaced as a message redelivering
+forever rather than as a test failure.
+
+Every shared column list in `repository.ts` is now table-qualified. The general rule:
+**a column list shared between a single-table query and a joined one must be qualified,
+or the join is untested by construction.**
+
+---
+
+## D4. Decisions the specification left open
+
+### D4.1 Agents get a real workflow permission table
+
+§28 requires every tool invocation to verify "tenant, user, agent, collection,
+permission" — but `startWorkflow` has no collection to verify against, and
+`core.agent_collection_permissions` cannot express "this agent may start that workflow".
+
+Migration 0005 adds `core.agent_workflow_permissions`, mirroring the collection grants
+including deny-by-default. The reason it is a real grant rather than a documented gap:
+**a workflow writes wherever its own steps reach.** An agent granted read-only on Work
+Orders could otherwise start a workflow that closes them, laundering a write it was
+never given. Gating on "the workflow is enabled" would have left that hole open.
+
+Requesting a human approval is gated differently — by `agent_versions.config`, beside
+`memoryEnabled`. It creates no data and escalates nothing; it asks a person to decide.
+Treating it as a resource grant would have implied a privilege it does not carry.
+
+### D4.2 Resuming happens in the worker, never in the API
+
+§47 line 1844 says the approval action "resumes the stored LangGraph thread". It does
+not say where. The API route records the decision and enqueues a `workflow_resume`
+message; the worker performs the resume.
+
+If the resume ran inside the HTTP request, an API task exiting between the decision and
+the resume — a deployment, a scale-in, a crash — would leave a run approved but never
+resumed, with nothing left to retry it. Handing it to the queue makes retry SQS's job,
+and makes the acceptance scenario's "worker may restart" (line 2478) a property rather
+than a hope. §37 already lists processing approvals as a worker responsibility.
+
+### D4.3 `workflow.start` does not wait for its child
+
+§31 lists `Start Workflow` and never specifies wait-for-child semantics. The step starts
+the child and moves on. Blocking would put a long-running process back in memory, which
+is the thing §36 exists to avoid. The child's run id is recorded in the parent's step
+output, so the relationship is still inspectable.
+
+### D4.4 A successful publish clears the outbox row
+
+Not stated in §20-§22, and load-bearing. `RecordEngine` marks the row `published` after
+a successful send. Without it every row stays `pending`, the reconciler republishes each
+event forever, and `core.outbox` grows without bound; SQS deduplication would mask it
+only inside its five-minute window, which the slow sweep is deliberately outside of.
+
+### D4.5 Local development runs a real queue
+
+§53 asks for the simplest dev strategy that preserves meaningful integration testing, and
+names LocalStack, real dev AWS resources and local adapters as candidates — pick one.
+
+ElasticMQ was chosen, on the DynamoDB Local precedent already set in Phase 1: real SDK,
+real FIFO queues with message groups and deduplication, only `SQS_ENDPOINT` differs.
+There is **no local branch in application code**. An in-process publish-to-handler
+shortcut would have been less configuration and would have left the queue's actual
+behaviour — visibility timeouts, redelivery, ordering, the DLQ — untested until
+deployment, and the queue is most of what Phase 4 is.
+
+---
+
+## D5. Still open — carried into later phases
+
+- **`agent.run` has never run against a live model** (D3.2). Unblock the Marketplace and
+  use-case gates, then re-run the acceptance scenario with the agent step restored.
+- **`record.find` filters cannot reference earlier steps.** `FilterSchema` values are
+  literals, so "find records related to the thing that triggered this" is not
+  expressible. `record.update` takes a `$ref` for its record id, which covers the common
+  case; the general one needs `$ref` support inside filters.
+- **DLQ `maxReceiveCount: 5` and the reconciler intervals (45s / 20min) are
+  placeholders**, exactly as the ACU ranges in A5 and the pool sizes in §11 are. Phase 6
+  sets real numbers.
+- **The queue's visibility timeout (5 min) is a guess about agent latency.** Too low and
+  a slow run is redelivered while the first attempt is still working — safe, because of
+  the idempotency key, but wasteful.
+- **`TenantExecutionPolicy` (§38) is still not implemented** (carried from C7). The
+  worker will now run agents and workflows for any tenant without a concurrency cap, so
+  one tenant can monopolise the fleet. §38 allows this for MVP; it is a real gap before
+  launch and Phase 4 has made it larger.
+- **Nothing prunes LangGraph checkpoints** (carried from C7). Workflow threads now
+  accumulate alongside agent threads. The worker has a job runner; the sweep still needs
+  writing.
+- **S3 objects are still never reclaimed** (carried from B4). Same job runner, same
+  unwritten sweep.
+- **Usage is recorded but not aggregated** (carried from C7). `core.agent_runs` now
+  carries `workflow_run_id`, so the attribution Phase 5's rollup needs is in place.
+- **`apps/web` still has no component or end-to-end tests** (carried from B4, C7). The
+  workflow builder is now the largest piece of untested browser logic.
+- **The scheduled trigger path has not run on real AWS.** `CreateSchedule` and the
+  Scheduler VPC endpoint are exercised only by synth and by the endpoint existing;
+  ElasticMQ has no scheduler. Verify on the live stack before launch.
+
+---
+
+## D6. Phase 4 acceptance evidence
+
+The Phase 4 criterion (lines 2461-2489) was driven over the running API against the
+local stack, with the agent step replaced by a condition (D3.2):
+
+```text
+ 1  collection created                work_orders_ih5ae
+ 2  workflow published                condition → approval → record.update, v1
+ 3  trigger created                   record.created on the collection
+ 4  work order created                status=Open        ← the only user action
+ 5  outbox → SQS → worker → run       run 5 status=waiting, trigger=record.created
+ 6  approval raised                   step ask_manager, run still parked
+    work order untouched              status=Open
+ 7  worker killed, replaced           run still waiting across the restart
+ 8  manager approves                  decision recorded, resume enqueued
+ 9  same thread resumes               run 5 → succeeded
+    work order updated                status=Closed
+10  no duplicate run                  1 run for this workflow
+11  run detail                        approvals=1, completed=[is_critical,
+                                      ask_manager, close_it]
+```
+
+Idempotency is additionally proven directly in `packages/workflows/test`: the same
+`idempotencyKey` submitted twice yields one `core.workflow_runs` row and
+`started: false` on the second call, and a resumed approval node leaves exactly one
+`core.approvals` row.
+
+Tenant isolation re-verified on the new surfaces — `pnpm verify:isolation` now runs
+**15/15**, six of them Phase 4: organisation B is refused A's workflows, runs and
+approvals with an identical `tenant_access_denied`, and B's own views contain none of
+A's rows despite one shared queue carrying both tenants' work.
+
+Workspace gates: `tsc -b` clean, `eslint` clean, `svelte-check` 0 errors 0 warnings,
+**201 tests across 18 files** passing.

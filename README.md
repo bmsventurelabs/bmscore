@@ -44,7 +44,7 @@ per request by `getTenantRuntime`, never by routing or by separate deployments.
 apps/
   web/                 SvelteKit (adapter-node), backend-for-frontend for Cognito
   api/                 Fastify API
-  worker/              Background worker skeleton (real workload lands in Phase 4)
+  worker/              SQS consumer: workflows, waits, approvals, outbox recovery
   provisioning-task/   One-shot Fargate task: tenant DB role + migrations
 packages/
   shared/              Errors, logging, ids, deterministic AWS resource naming, retry
@@ -55,7 +55,9 @@ packages/
   records/             SchemaManager, RecordEngine, IndexManager (Phase 2)
   agents/              ModelFactory, AgentFactory, ToolRegistry, permissions (Phase 3)
   files/               S3 tenant storage, presigned uploads
-  workflows/ events/ templates/    Phase 4–5 stubs
+  events/              Transactional outbox, SQS publisher, reconciler (Phase 4)
+  workflows/           WorkflowCompiler, WorkflowRunner, approvals (Phase 4)
+  templates/           Phase 5 stub
 infra/cdk/             AWS CDK v2 — seven stacks per plan.md §52
 scripts/               Local seeding, tenant teardown, infra up/down
 ```
@@ -66,7 +68,7 @@ Requires Docker, Node 24+ and pnpm 10+.
 
 ```bash
 pnpm install
-pnpm dev:up            # Postgres + DynamoDB Local
+pnpm dev:up            # Postgres + DynamoDB Local + ElasticMQ (SQS)
 pnpm dev:seed-tenant   # creates fixture orgs, tenant DBs, runs migrations, prints tokens
 ```
 
@@ -76,11 +78,21 @@ The seeder prints environment variables and two bearer tokens. Put the variables
 ```bash
 pnpm --filter @bmscore/api dev
 pnpm --filter @bmscore/web dev
+pnpm --filter @bmscore/worker dev   # required for workflows to run
 ```
 
-Local mode substitutes exactly three things: DynamoDB Local for DynamoDB, Docker
-Postgres for the per-tenant Aurora clusters, and a locally-signed JWT for a Cognito
-token. Every other code path — membership checks, tenant resolution, connection
+Without the worker, records still save and workflows still publish — but nothing
+consumes the queue, so no workflow ever starts.
+
+> **Changing a package while a dev app is running?** Rebuild and restart it.
+> `tsx watch` reloads on `apps/*/src` changes only, and apps import workspace packages
+> from their built `dist/` — so an edit to `packages/*/src` is invisible to a running
+> app until `pnpm exec tsc -b` and a restart. Tests are unaffected; vitest resolves the
+> source directly.
+
+Local mode substitutes exactly four things: DynamoDB Local for DynamoDB, ElasticMQ for
+SQS, Docker Postgres for the per-tenant Aurora clusters, and a locally-signed JWT for a
+Cognito token. Every other code path — membership checks, tenant resolution, connection
 pooling, migrations — is the production one. Step Functions and Aurora creation are
 not emulated; `dev:seed-tenant` does that work directly, which is why local org
 creation leaves a tenant in `provisioning`.
@@ -119,9 +131,12 @@ Any other stage uses `RETAIN` and enables deletion protection.
 
 ALB (hourly + LCU), CloudFront (per request), three Fargate services, and one Aurora
 Serverless v2 cluster **per organisation**. There is deliberately **no NAT Gateway** —
-VPC interface endpoints cover ECR, Secrets Manager, CloudWatch Logs, Step Functions
-and RDS, and gateway endpoints cover S3 and DynamoDB. Phase 1 has no outbound-internet
-requirement; OpenRouter arrives in Phase 3 and will need this revisited.
+ten VPC interface endpoints cover ECR (×2), Secrets Manager, CloudWatch Logs, Step
+Functions, RDS, SQS, Cognito, Bedrock Runtime and EventBridge Scheduler, and gateway
+endpoints cover S3 and DynamoDB. Phase 3 chose Bedrock partly to keep it that way
+(see the deviations table), and Phase 4's queue and scheduler both have endpoints —
+so **nothing in the platform needs outbound internet.** Phase 4 also adds SQS
+(per-request, negligible) and one EventBridge schedule per scheduled trigger.
 
 ## Verification
 
@@ -186,6 +201,13 @@ Recorded per `plan.md` line 213.
 | **Phase 3** — The LangGraph checkpointer is constructed from the tenant's existing pool | `PostgresSaver.fromConnString` would open a second, unmanaged pool per tenant, outside every limit `plan.md` §11 establishes. The `constructor(pool, …)` overload reuses `TenantConnectionManager`'s bounded pool, so checkpoint traffic obeys the same eviction and drain rules as everything else.                                                                                                                                                      |
 | **Phase 3** — Editing an agent writes a draft; only publishing changes what runs        | `plan.md` §25 versions agents without saying what an edit does. Mutating the published version in place would change a live agent's behaviour the moment someone typed into a form, and would make the Publish button meaningless.                                                                                                                                                                                                                        |
 | **Phase 3** — `ToolRegistry` ships six record tools; no delete, no workflow tools       | `plan.md` §28 lists exactly six record tools and no delete, which is followed literally — `can_delete` is honoured by the permission model but no tool consumes it. The workflow and approval tools it also lists need `WorkflowCompiler`, which is Phase 4.                                                                                                                                                                                              |
+| **Phase 4** — `WorkflowRunner` inspects for interrupts rather than catching them        | `@langchain/langgraph` documents `interrupt()` as propagating a `GraphInterrupt`, and exports `isGraphInterrupt`. Probed against 1.4.12, `invoke()`/`stream()` **return normally**, exposing pending interrupts as `__interrupt__` on the result and `getState().next`. A catch-based implementation would have marked every parked run `succeeded`. See `plan.md` D2.                                                                                    |
+| **Phase 4** — Workflows are built on `StateGraph`, not `createAgent`                    | `createAgent` is a model-and-tools harness; most workflow steps are not model calls. A workflow needs a general graph of typed nodes.                                                                                                                                                                                                                                                                                                                     |
+| **Phase 4** — Approvals resume in the worker, never in the API request                  | `plan.md` §47 says the action resumes the thread but not where. An API task exiting between recording the decision and resuming would strand an approved run with nothing to retry it; the queue makes retry SQS's job and "worker may restart" a property rather than a hope.                                                                                                                                                                            |
+| **Phase 4** — Agents get `core.agent_workflow_permissions`, a second grant axis         | `plan.md` §28 requires every tool call to verify a permission, but `startWorkflow` has no collection to check. A workflow writes wherever its own steps reach, so gating only on "the workflow is enabled" would let a read-only agent launder a write by starting a workflow. `request_approval` is a config flag instead — it creates nothing and escalates nothing.                                                                                    |
+| **Phase 4** — The EventBridge Scheduler VPC endpoint is constructed by name             | `aws-cdk-lib@2.266.0` has no `InterfaceVpcEndpointAwsService.SCHEDULER`, though `describe-vpc-endpoint-services` confirms `com.amazonaws.af-south-1.scheduler` in all three AZs. `new ec2.InterfaceVpcEndpointAwsService('scheduler')` until a later CDK adds the constant. Without it the API has no route to `CreateSchedule` — there is still no NAT gateway.                                                                                          |
+| **Phase 4** — ElasticMQ joins `docker-compose` as the local SQS                         | `plan.md` §53 asks for one dev strategy. This follows the DynamoDB Local precedent: real SDK, real FIFO queues with message groups and deduplication, only `SQS_ENDPOINT` differs, and **no local branch in application code**. An in-process shortcut would have left visibility timeouts, redelivery, ordering and the DLQ untested until deployment.                                                                                                   |
+| **Phase 4** — FIFO message groups are scoped to tenant + record                         | `plan.md` §21 asks for this to be validated rather than assumed. Ordering matters only within one record's history: wait evaluation reads the record's latest state and trigger matching treats different records independently. Grouping per tenant would serialise unrelated records for no correctness gain. See `plan.md` D1.                                                                                                                         |
 
 ## Phase 1 scope notes
 
@@ -271,3 +293,46 @@ inference profile requires.
 
 Note that `apps/api` has no dotenv loader despite the instructions above implying one —
 export the variables into your shell (`set -a; . ./apps/api/.env; set +a`).
+
+## Phase 4 scope notes
+
+Events, workflows, runs and approvals. `plan.md` Appendix D is the full record.
+
+- **The worker is required for anything to run.** Records save and workflows publish
+  without it, but nothing consumes the queue, so no workflow ever starts. Run
+  `pnpm --filter @bmscore/worker dev` alongside the API.
+- **`agent.run` has never run against a live model.** Bedrock is gated on this account
+  by a _fourth_ mechanism beyond the three in `plan.md` C9 — an AWS Marketplace
+  subscription permission (`aws-marketplace:ViewSubscriptions`), which arrives as an
+  `AccessDeniedException` that looks like an IAM problem but is not fixed by the Bedrock
+  policy. The step is covered by tests against a stub runner; the acceptance scenario ran
+  with a condition step in its place.
+- **`record.find` filters cannot reference earlier steps.** Filter values are literals,
+  so "find records related to what triggered this" is not expressible yet.
+  `record.update` does take a `$ref` for its record id, which covers the common case.
+- **The scheduled trigger path has not run on real AWS.** `CreateSchedule` and the
+  Scheduler endpoint are exercised by synth and by the endpoint existing; ElasticMQ has
+  no scheduler. Verify on the live stack before launch.
+- **Queue and reconciler numbers are placeholders** — DLQ `maxReceiveCount: 5`, a 5
+  minute visibility timeout, 45 second and 20 minute reconciler sweeps. Same status as
+  the ACU ranges: Phase 6 sets real values from load testing.
+- **`TenantExecutionPolicy` (§38) is still not implemented,** and Phase 4 made the gap
+  larger — the worker now runs agents and workflows for any tenant with no concurrency
+  cap.
+- **Nothing prunes LangGraph checkpoints or orphaned S3 objects.** The worker now has a
+  job runner; both sweeps still need writing.
+
+### Watching a workflow run locally
+
+```bash
+pnpm dev:up && pnpm dev:seed-tenant
+pnpm --filter @bmscore/api dev
+pnpm --filter @bmscore/worker dev
+pnpm --filter @bmscore/web dev
+```
+
+Create a collection under **Data**, then a workflow under **Workflows** with a
+`record.created` trigger on it. Publish it, create a record, and the run appears under
+**Runs**. A workflow containing an approval step parks there until someone decides it in
+**Approvals** — the worker may be restarted while it waits, and the run resumes on the
+same thread when it comes back.
