@@ -3626,3 +3626,318 @@ A's rows despite one shared queue carrying both tenants' work.
 
 Workspace gates: `tsc -b` clean, `eslint` clean, `svelte-check` 0 errors 0 warnings,
 **201 tests across 18 files** passing.
+
+---
+
+# APPENDIX E — Phase 5 Implementation Record
+
+Added after Phase 5 was built and the acceptance scenario ran end to end against the
+local stack: real Postgres, real DDL, a real workflow run driven by an installed
+template, and both installs performed through the browser.
+
+**Append-only, like Appendices A–D.** Line numbers in the body above are cited
+throughout the source; inserting into it would silently rot those citations.
+
+---
+
+## E1. Templates install on demand, not during provisioning
+
+This is the largest deviation in the phase, and it was directed rather than discovered.
+
+§9 line 401 places "Install selected starter template" inside the provisioning
+sequence, between initialising file storage and storing the Tenant Registry — so the
+template would be chosen when the organisation is created, once, permanently. §55 line
+2126 also lists "plugin marketplace" among the things not to build.
+
+Phase 5 does neither. **Organisation creation is untouched**: no `templateKey` reaches
+`CreateOrganisationBody`, `createOrganisationWithTenant`, `ProvisioningInput` or the
+provisioning state machine, and a new tenant comes up empty. An owner or admin then
+installs a template — later, repeatedly, or never — from a catalog screen, into an
+already-active tenant.
+
+The reasoning:
+
+- **A choice made at creation time cannot be revisited.** Provisioning runs once. An
+  owner who picks the wrong template, or wants Maintenance _and_ Dispatch, or wants to
+  look before committing, has no path back through a one-shot workflow.
+- **It decouples two failure domains.** A template install that fails no longer fails
+  tenant creation. The tenant is already up and usable; the install is retryable on its
+  own, and its status lives in its own table rather than in a provisioning job.
+- **It is the mechanism tenant-authored templates need anyway.** "Install this
+  definition into a live tenant through the public services" is exactly the operation a
+  private, customer-authored template would perform. Building it into provisioning
+  would have meant building it twice.
+
+The `InstallStarterTemplate` `sfn.Pass` state remains in the provisioning chain as a
+no-op marker of where the plan expected this, with a comment pointing at where it
+actually happens. Nothing about the provisioning path changed.
+
+What this does **not** become: a marketplace in the §55 sense. There is no third-party
+publishing, no revenue share, no plugin runtime. The catalog is
+`packages/templates/src/definitions/` — three code-defined templates, reviewed and
+shipped like any other change.
+
+---
+
+## E2. The specification held everywhere else
+
+§§39-42 and §49 were implemented as written:
+
+- Templates install through **the same dynamic APIs customers use** (line 1581), with
+  no industry-specific backend tables (line 1583). `TemplateInstaller` calls
+  `SchemaManager.createCollection`, `AgentService.createAgent`/`setPermissions`/
+  `publishAgent`, and the workflow repository's `createWorkflow`/`saveDraft`/
+  `publishVersion`/`createTrigger` — the identical methods the HTTP routes call.
+- Each template ships the collections, agent and workflow §§40-42 name.
+- Usage is metered from day one though billing is out of scope (line 1889), and
+  operational data stays out of the shared usage table (line 1915).
+- Capacity policy is configurable per tenant without pretending employee count
+  determines it (line 2531).
+
+---
+
+## E3. Nothing underneath was upsert-shaped
+
+The single most consequential finding, because the whole retry design rests on it.
+
+`SchemaManager.createCollection` and `addField` allocate their key with
+`uniqueKey(slugify(name), takenKeys)`. Called twice with the same name they do **not**
+error and do **not** no-op — they produce `work_orders` and then `work_orders_2`. Only
+`createWorkflow` has `ON CONFLICT (key) DO NOTHING`; `createTrigger` has nothing at all
+and would simply insert a second trigger.
+
+So a naive installer, retried after a partial failure — a retried ECS task, a
+double-clicked button — would silently double a tenant's schema. `TemplateInstaller` is
+therefore **check-then-create at every step**, matching on the template's declared
+display names, and the executable proof is in
+`packages/templates/test/template-installer.test.ts`: installing twice leaves every row
+count unchanged and produces no `work_orders_2`.
+
+Two related details:
+
+- **Duplicate display names are possible.** Only `key` is unique, so a tenant can hold
+  two collections both named "Technicians" — this repository's own dev tenant does,
+  from earlier phases' test runs. Building the name→collection map naively lets
+  whichever row came last win, making the choice depend on row order. The map keeps the
+  **first** match, so the oldest collection of that name is the one a template adopts.
+- **`publishAgent` refuses without an unpublished draft**, throwing `ConflictError`. A
+  second install would therefore fail at the very last step, having already converged
+  everything else. The installer checks `status === 'published'` and skips.
+
+---
+
+## E4. Decisions the specification left open
+
+### E4.1 Reconciling adds, and never removes
+
+Installing a template over collections that already exist brings them **up to** the
+template's field list and stops there. A field the tenant added is left alone; a field
+the tenant deleted is restored. Nothing is retyped or dropped.
+
+The alternative — making the tenant's schema match the template exactly — would delete
+columns holding customer data because a template did not mention them. Proven live: the
+dev tenant's pre-existing `Work Orders` kept its own `Notes` field through an install
+that added seven others.
+
+### E4.2 Two small service methods, rather than reaching around them
+
+Two tables had been created in earlier migrations with nothing ever writing to them,
+and the installer needed both:
+
+- `core.views` (migration `0001`) gained `SchemaManager.createDefaultView`. §13 line 603
+  lists views as a first-class concept and the Phase 5 acceptance criterion (line 2542)
+  names them among what an install produces. One grid view per collection, no view
+  editor — `ON CONFLICT (collection_id, key) DO NOTHING` makes it repeatable.
+- `core.agent_workflow_permissions` (migration `0005`) gained
+  `AgentService.setWorkflowPermissions`. Appendix D4.1 created the table and its reader;
+  without a writer, `startWorkflow` was permanently denied to every agent.
+
+Both are ordinary public methods, not installer-private helpers: raw SQL from the
+installer would have left the same gap open for every other caller. **No new migration
+was needed in this phase** — both tables already existed.
+
+### E4.3 Full recompute, not incremental counters
+
+`UsageAggregator` re-reads the whole of today from the tenant's own tables on every
+sweep and overwrites the daily row. An `ADD`-style increment would be cheaper and would
+need a durable watermark; a watermark that is wrong — an overlapping sweep, a crash
+between read and write, a re-run — produces a number nobody can audit afterwards.
+Recomputing is idempotent by construction, the same trade the outbox and the approval
+upserts already make.
+
+`input_tokens`/`output_tokens` were added to `TenantUsageDailySchema` because
+`core.agent_runs` has captured them per run since Phase 3 and migration `0004`'s
+`agent_runs_started_idx` was written anticipating exactly this rollup. §49's `record
+reads` and `API requests` were **not** added: `core.audit_events` records mutations
+only and nothing counts requests, so there is no source to aggregate — instrumenting
+for them is separate work, recorded in E6 below.
+
+### E4.4 A second entrypoint in the provisioning image, not a fourth app
+
+Template installation on AWS runs as `apps/provisioning-task/src/install-template.ts`,
+selected by a container `command` override from its own state machine. It needs exactly
+what the migration task needs — a native PostgreSQL connection inside the VPC, no
+execution ceiling — and nothing it does not, so a separate image would have duplicated
+the Dockerfile, the build and the task definition to run different code with identical
+dependencies. The image's default `CMD` is unchanged.
+
+It connects as the tenant's **application** role, not the master role: the installer
+only calls services the API also calls, so it needs no more privilege than the API has.
+
+### E4.5 Local installs run in-process
+
+`startTenantProvisioning` already branches on whether a state machine ARN is configured,
+doing nothing locally because Step Functions is not emulated.
+`startTemplateInstallation` uses the same check with the opposite fallback: with no ARN
+it runs `TemplateInstaller.install` synchronously inside the request. Acceptable only
+because there is nothing to hand the work to, and it keeps a single code path — the
+same installer, the same services, no local branch inside the installer itself
+(Appendix D4.5's principle).
+
+---
+
+## E5. Environment facts discovered by building
+
+### E5.1 A SvelteKit form action drops the query string
+
+`action="?/install"` resolves relative to the current URL and **replaces** the whole
+query string, so `?org=…` is lost and the action sees no organisation. The established
+convention in this app is `action="?/install&org={org}"`, which `data/` and `agents/`
+already use.
+
+Found by clicking the button in a browser, not by any test: the load function still
+worked, `svelte-check` was clean, and the failure appeared only as "No organisation
+selected" at submit time. `workflows/+page.svelte` still uses the bare form and looks to
+have the same latent defect.
+
+### E5.2 `apiFetch` cannot send a bodyless POST
+
+The web tier's shared client always sets `content-type: application/json`, and Fastify
+rejects that header with an empty body — `Body cannot be empty when content-type is set
+to 'application/json'`. The install route takes its template key from the path and has
+nothing to send, so the client sends `'{}'`.
+
+Invisible to `curl` testing, which sends no content-type at all. Both E5.1 and E5.2
+passed every automated gate and were caught only by driving the real UI, which is the
+argument for doing that before calling a phase done.
+
+### E5.3 `TenantConnectionManager.drain()` closes every pool twice
+
+`drain()` snapshots the resident pools, then calls `cache.clear()` — which fires the
+LRU `dispose` hook, which calls `pool.end()` — and then calls `pool.end()` again on its
+snapshot. Every graceful shutdown logs one `Called end on pool more than once` warning
+per resident tenant.
+
+Pre-existing since Phase 1, caught and warned so nothing breaks, and **not fixed here**
+because it is unrelated to this phase and sits in load-bearing connection code: the
+eviction-time close is what lets an `economy` tenant reach zero ACUs (line 467). Left as
+a tracked follow-up.
+
+---
+
+## E6. Still open — carried into Phase 6
+
+- **`agent.run` has still never run against a live model** (carried from D5). Every
+  template's workflow opens with an `agent.run` step, so this now gates the templates
+  too. The Bedrock account gates in C9 and D3.2 remain the blocker.
+- **Nothing prunes LangGraph checkpoints or orphaned S3 objects** (carried from B4,
+  C7, D5). The worker's job runner now has a second occupant, `UsageAggregator`, which
+  is the pattern both sweeps should follow.
+- **`TenantExecutionPolicy` (§38) is still not implemented** (carried from C7, D5).
+- **`record reads` and `API requests` are not metered** (E4.3). No source table exists
+  for either.
+- **`UsageAggregator`'s interval (1 hour) is a placeholder**, like the DLQ counts, pool
+  sizes and ACU ranges. Every sweep connects to every active tenant, which wakes paused
+  clusters, so this number has a real cost and belongs to Phase 6's load testing.
+- **The usage sweep has no fast path.** Unlike `OutboxReconciler` there is no
+  resident-tenants-only tier; a tenant with no traffic is still woken to be told it did
+  nothing.
+- **Capacity policy cannot be changed after creation.** It is chosen once on the
+  organisation form and written to the registry. Changing it means modifying a live
+  Aurora cluster's scaling configuration, which nothing implements.
+- **Templates cannot be uninstalled.** Removing one would mean deleting collections a
+  tenant may have put data in; there is no safe automatic answer, so there is no button.
+- **Tenant-authored templates are not built.** The catalog is code. E1's mechanism is
+  what they would use.
+- **`apps/web` still has no component or end-to-end tests** (carried from B4, C7, D5).
+  E5.1 and E5.2 are both defects such tests would have caught.
+- **The template-install state machine has not run on real AWS.** It is exercised by
+  synth and by the local in-process path; the ECS task override, its IAM grants and the
+  registry read are unproven against live infrastructure. Verify before launch, in the
+  same breath as D5's scheduled-trigger gap.
+
+---
+
+## E7. Phase 5 acceptance evidence
+
+The Phase 5 criterion (lines 2534-2549) was driven over the running API and through the
+browser against the local stack.
+
+**A template installs into a live tenant with no deployment:**
+
+```text
+POST /organisations/{B}/templates/dispatch/install   → 202 {status: installed}
+core.collections (tenant B, previously empty)        → drivers, vehicles, locations,
+                                                       evidence, jobs
+core.views                                           → one per collection
+agent   dispatch_coordinator                         → status=published
+        grants  jobs r/w · drivers r · vehicles r · locations r
+        core.agent_workflow_permissions              → job_dispatch can_start=t
+workflow job_dispatch                                → current_version=1
+        trigger record.created on jobs, enabled
+```
+
+**Installing over an existing schema reconciles rather than duplicates.** Tenant A
+already held `Work Orders`, `Assets` and `Technicians` from earlier phases' testing:
+
+```text
+maintenance install  → reused ids 4, 5, 2; created only contractors, parts, evidence
+Work Orders fields   → Title, Status, Priority, Notes  (untouched, incl. tenant's own Notes)
+                     + Description, Reported On, Asset, Technician, Contractor,
+                       Parts Used, Evidence            (added)
+construction install → reused Contractors and Evidence from the maintenance install;
+                       created projects, crews, sites, inspections, site_issues
+```
+
+**Everything can then be edited** — proven in `packages/templates/test` by calling the
+ordinary public APIs against installed objects: a new field added to a populated
+installed collection, the installed agent edited as a normal draft, and a record created
+in an installed collection firing the installed workflow through `agent.run` →
+`condition` → `approval.request` → park → approve → resume → `record.update`, ending
+`succeeded` with the work order `Closed`.
+
+**Guard rails:**
+
+```text
+install twice            → 409, collection count unchanged
+cross-tenant install     → 403 tenant_access_denied
+cross-tenant read        → 403 tenant_access_denied
+unknown template key     → 400
+unauthenticated          → 401
+```
+
+**A second organisation on a different capacity policy** (line 2549):
+
+```text
+POST /organisations {name, capacityPolicy: "economy"}
+tenant_registry → capacity_policy = economy
+```
+
+The same shared API, RecordEngine, AgentFactory and WorkflowCompiler serve it; only the
+Aurora scaling configuration the provisioner reads differs.
+
+**Usage metering**, swept against both live tenants:
+
+```text
+tenant A  agent_runs=2  workflow_runs=5  records_written=28  tokens 0/0  storage 0 B
+tenant B  all zero (freshly installed, no activity)
+```
+
+Rendered on **Settings** beside the tenant's capacity policy.
+
+Tenant isolation re-verified on the new surfaces — `pnpm verify:isolation` now runs
+**17/17**, the two new checks being that organisation B can neither read A's template
+state nor install a template into A.
+
+Workspace gates: `tsc -b` clean, `eslint` clean, `svelte-check` 0 errors 0 warnings,
+**212 tests across 19 files** passing.
