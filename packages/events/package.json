@@ -13,6 +13,19 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc -b --force"
+    "typecheck": "tsc -b --force",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aws-sdk/client-sqs": "^3.1116.0",
+    "@bmscore/control-plane": "workspace:*",
+    "@bmscore/shared": "workspace:*",
+    "@bmscore/tenant-db": "workspace:*",
+    "@bmscore/tenant-runtime": "workspace:*",
+    "pg": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1",
+    "vitest": "^4.1.11"
   }
 }

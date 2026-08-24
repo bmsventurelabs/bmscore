@@ -14,6 +14,12 @@ import type { PoolClient } from 'pg';
 import type { Logger } from '@bmscore/shared';
 import type { TenantRuntime } from '@bmscore/tenant-runtime';
 import type { TenantConnectionManager } from '@bmscore/tenant-db';
+import {
+  insertOutboxEvent,
+  type EventPublisher,
+  type RecordEventPayload,
+  type RecordEventType,
+} from '@bmscore/events';
 import { InvalidFieldValueError, RecordNotFoundError, translateDatabaseError } from './errors.js';
 import {
   DATA_SCHEMA,
@@ -44,6 +50,22 @@ export interface RecordEngineOptions {
   connections: TenantConnectionManager;
   metadata: MetadataCache;
   logger?: Logger;
+  /**
+   * Where committed record events are relayed (plan.md §20 lines 900-906).
+   *
+   * Optional: the outbox row is written either way, so a RecordEngine built without a
+   * publisher is still correct — its events simply wait for the reconciler instead of
+   * being relayed immediately. That is what lets tests and one-shot scripts construct
+   * one without standing up a queue.
+   */
+  eventPublisher?: EventPublisher;
+}
+
+/** An outbox row that has committed and is now safe to announce. */
+interface CommittedEvent {
+  id: number;
+  eventType: RecordEventType;
+  payload: RecordEventPayload;
 }
 
 /** One row as it comes back from Postgres, keyed by physical column name. */
@@ -53,11 +75,13 @@ export class RecordEngine {
   private readonly connections: TenantConnectionManager;
   private readonly metadata: MetadataCache;
   private readonly logger?: Logger;
+  private readonly eventPublisher?: EventPublisher;
 
   constructor(options: RecordEngineOptions) {
     this.connections = options.connections;
     this.metadata = options.metadata;
     this.logger = options.logger;
+    this.eventPublisher = options.eventPublisher;
   }
 
   // -------------------------------------------------------------------------
@@ -144,6 +168,8 @@ export class RecordEngine {
     );
     const plan = this.planWrite(collection, values, { requireAllRequired: true });
 
+    let event: CommittedEvent | undefined;
+
     const view = await this.withTranslatedErrors(collection, () =>
       withTransaction(this.connections, runtime, async (client) => {
         const params = new Params();
@@ -183,9 +209,18 @@ export class RecordEngine {
           metadata: { collection: collectionKey, fields: Object.keys(values) },
         });
 
+        event = await this.stageEvent(client, 'record.created', {
+          collection: collectionKey,
+          record_id: recordId,
+          actor: context.actor,
+          fields: Object.keys(values),
+        });
+
         return row;
       }),
     );
+
+    await this.publishEvent(runtime, event);
 
     const db = boundQueryable(this.connections, runtime);
     const [hydrated] = await this.hydrate(runtime, db, collection, [view]);
@@ -207,6 +242,8 @@ export class RecordEngine {
       collectionKey,
     );
     const plan = this.planWrite(collection, values, { requireAllRequired: false });
+
+    let event: CommittedEvent | undefined;
 
     const row = await this.withTranslatedErrors(collection, () =>
       withTransaction(this.connections, runtime, async (client) => {
@@ -244,9 +281,18 @@ export class RecordEngine {
           metadata: { collection: collectionKey, fields: Object.keys(values) },
         });
 
+        event = await this.stageEvent(client, 'record.updated', {
+          collection: collectionKey,
+          record_id: recordId,
+          actor: context.actor,
+          fields: Object.keys(values),
+        });
+
         return result;
       }),
     );
+
+    await this.publishEvent(runtime, event);
 
     const db = boundQueryable(this.connections, runtime);
     const [hydrated] = await this.hydrate(runtime, db, collection, [row]);
@@ -267,6 +313,8 @@ export class RecordEngine {
       collectionKey,
     );
 
+    let event: CommittedEvent | undefined;
+
     await withTransaction(this.connections, runtime, async (client) => {
       // Links in either direction cascade from the junction tables' foreign keys.
       const deleted = await client.query(
@@ -285,7 +333,15 @@ export class RecordEngine {
         requestId: context.requestId,
         metadata: { collection: collectionKey },
       });
+
+      event = await this.stageEvent(client, 'record.deleted', {
+        collection: collectionKey,
+        record_id: recordId,
+        actor: context.actor,
+      });
     });
+
+    await this.publishEvent(runtime, event);
 
     this.logger?.debug('record deleted', {
       tenant_id: runtime.tenantId,
@@ -297,6 +353,87 @@ export class RecordEngine {
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------
+
+  /**
+   * Writes the event to `core.outbox` on the caller's open transaction.
+   *
+   * This is the atomic half of plan.md line 898: the row and the event commit together
+   * or neither does. Calling it anywhere other than inside the mutation's own
+   * transaction would reintroduce exactly the failure the outbox exists to prevent —
+   * a record that changed with no event, or an event for a change that rolled back.
+   */
+  private async stageEvent(
+    client: PoolClient,
+    eventType: RecordEventType,
+    payload: RecordEventPayload,
+  ): Promise<CommittedEvent> {
+    const id = await insertOutboxEvent(client, { eventType, payload });
+    return { id, eventType, payload };
+  }
+
+  /**
+   * Relays a committed event to the queue. Never throws.
+   *
+   * Failure here is not an error the caller should see: the mutation already succeeded,
+   * and the outbox row is still `pending`, so the reconciler will publish it (plan.md
+   * §22). Rethrowing would turn a delivery hiccup into a failed write and invite the
+   * caller to retry a mutation that already happened.
+   *
+   * It is awaited rather than left detached. The send is a few milliseconds in-region,
+   * and awaiting means "the event reached the queue" is a fact by the time the API
+   * responds instead of a race — which matters both for the acceptance scenario and for
+   * a process that may be shut down immediately after replying.
+   *
+   * A successful send is then marked in the outbox. That second statement is not
+   * bookkeeping for its own sake: without it every row stays `pending`, so the
+   * reconciler republishes each event forever and `core.outbox` grows without bound.
+   * SQS deduplication would hide the duplicates only inside its five-minute window,
+   * which the slow sweep is deliberately outside of.
+   */
+  private async publishEvent(
+    runtime: TenantRuntime,
+    event: CommittedEvent | undefined,
+  ): Promise<void> {
+    if (!event || !this.eventPublisher) return;
+
+    try {
+      await this.eventPublisher.publish({
+        type: 'record_event',
+        tenantId: runtime.tenantId,
+        organisationId: runtime.organisationId,
+        eventId: event.id,
+        eventType: event.eventType,
+        payload: event.payload,
+      });
+    } catch (error) {
+      this.logger?.warn('could not publish record event; left pending for the reconciler', {
+        tenant_id: runtime.tenantId,
+        outbox_id: event.id,
+        event_type: event.eventType,
+        error,
+      });
+      return;
+    }
+
+    try {
+      await this.connections.query(
+        runtime,
+        `UPDATE core.outbox
+            SET status = 'published', published_at = now()
+          WHERE id = $1`,
+        [event.id],
+      );
+    } catch (error) {
+      // The event is already on the queue; failing to record that is recoverable on its
+      // own, because the reconciler republishing it is safe — every consumer is
+      // idempotent (plan.md line 936).
+      this.logger?.warn('published record event but could not mark it published', {
+        tenant_id: runtime.tenantId,
+        outbox_id: event.id,
+        error,
+      });
+    }
+  }
 
   /**
    * Validates a write and splits it into column assignments and link replacements.

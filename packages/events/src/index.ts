@@ -1,2 +1,4 @@
-// Phase 4 — Messaging / outbox / SQS fan-out (plan.md §37). Intentionally empty in Phase 1.
-export {};
+export * from './types.js';
+export * from './outbox.js';
+export * from './event-publisher.js';
+export * from './outbox-reconciler.js';

@@ -45,6 +45,15 @@ export interface TenantConnectionManagerOptions {
 interface CachedPool {
   pool: pg.Pool;
   secretRef: string;
+  /**
+   * The runtime this pool was built from.
+   *
+   * Held so `residentRuntimes()` can hand a caller everything it needs to query the
+   * tenant without a control-plane round trip. It is a snapshot, but no more stale than
+   * the pool beside it — both were built from the same registry read, and a rotated
+   * secret evicts the entry above.
+   */
+  runtime: TenantRuntime;
 }
 
 export class TenantConnectionManager {
@@ -128,7 +137,7 @@ export class TenantConnectionManager {
 
     const creation = this.createTenantPool(runtime)
       .then((pool) => {
-        this.cache.set(key, { pool, secretRef: runtime.secretArn });
+        this.cache.set(key, { pool, secretRef: runtime.secretArn, runtime });
         return pool;
       })
       .finally(() => {
@@ -214,6 +223,23 @@ export class TenantConnectionManager {
       ssl: this.ssl,
       application_name: `bmscore-${runtime.tenantId}`,
     });
+  }
+
+  /**
+   * The tenants this process currently holds an open pool for.
+   *
+   * This is the platform's cheapest "recently active" signal, and it exists already:
+   * the bounded LRU cache is populated by real traffic and evicted by idleness, so its
+   * contents are exactly the tenants worth sweeping often. plan.md lines 964-966 warn
+   * against continuously waking every scale-to-zero tenant for outbox reconciliation —
+   * iterating this set costs nothing and wakes nobody, because every tenant in it is
+   * already awake.
+   *
+   * A snapshot, not a live view: the caller is about to do async work, and iterating
+   * the cache directly while it evicts would be a bug waiting to happen.
+   */
+  residentRuntimes(): TenantRuntime[] {
+    return [...this.cache.values()].map((entry) => entry.runtime);
   }
 
   /** Number of tenant pools currently resident — used by tests and health output. */
