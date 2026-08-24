@@ -13,6 +13,21 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc -b --force"
+    "typecheck": "tsc -b --force",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@bmscore/records": "workspace:*",
+    "@bmscore/shared": "workspace:*",
+    "@bmscore/tenant-db": "workspace:*",
+    "@bmscore/tenant-runtime": "workspace:*",
+    "@langchain/langgraph": "^1.4.12",
+    "@langchain/langgraph-checkpoint-postgres": "^1.0.5",
+    "pg": "^8.23.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1",
+    "vitest": "^4.1.11"
   }
 }

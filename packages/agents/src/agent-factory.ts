@@ -20,12 +20,11 @@
  * the same graceful shutdown as everything else.
  */
 import { createAgent } from 'langchain';
-import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 import { HumanMessage } from '@langchain/core/messages';
 import type { Logger } from '@bmscore/shared';
 import { ConflictError, NotFoundError } from '@bmscore/shared';
 import type { TenantRuntime } from '@bmscore/tenant-runtime';
-import { LANGGRAPH_SCHEMA, type TenantConnectionManager } from '@bmscore/tenant-db';
+import { createLangGraphCheckpointer, type TenantConnectionManager } from '@bmscore/tenant-db';
 import {
   boundQueryable,
   type Actor,
@@ -98,8 +97,7 @@ export class AgentFactory {
     const usage: AgentRunUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
 
     try {
-      const pool = await this.connections.getPool(runtime);
-      const checkpointer = new PostgresSaver(pool, undefined, { schema: LANGGRAPH_SCHEMA });
+      const checkpointer = await createLangGraphCheckpointer(this.connections, runtime);
 
       const tools = buildTools({
         runtime,

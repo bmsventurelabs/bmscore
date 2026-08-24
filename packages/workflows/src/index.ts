@@ -1,2 +1,9 @@
-// Phase 4 — Events + Dynamic Workflows (plan.md §§28-36). Intentionally empty in Phase 1.
-export {};
+export * from './definition.js';
+export * from './refs.js';
+export * from './state.js';
+export * from './types.js';
+export * from './node-registry.js';
+export * from './compiler.js';
+export * from './repository.js';
+export * from './workflow-runner.js';
+export * from './approval-service.js';

@@ -15,6 +15,8 @@
 import pg from 'pg';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 import type { Logger } from '@bmscore/shared';
+import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { TenantConnectionManager } from './tenant-connection-manager.js';
 
 /** The schema `0001_core_schema.sql` reserves for LangGraph's own tables. */
 export const LANGGRAPH_SCHEMA = 'langgraph';
@@ -50,4 +52,25 @@ export async function setupLangGraphPersistence(options: SetupLangGraphOptions):
   } finally {
     await pool.end();
   }
+}
+
+/**
+ * A checkpointer on the tenant's existing pooled connection.
+ *
+ * `PostgresSaver` also offers `fromConnString`, which every tutorial reaches for. Taking
+ * it would open a second, unmanaged pool per tenant — invisible to
+ * `TenantConnectionManager` and therefore outside every limit plan.md §11 (lines
+ * 499-529) establishes: bounded size, LRU eviction, idle timeout, graceful drain. The
+ * `constructor(pool, serde, options)` overload borrows the pool we already own, so
+ * checkpoint traffic obeys the same limits as everything else.
+ *
+ * Both the agent runtime and the workflow engine checkpoint into the same tenant schema,
+ * so this exists once here rather than twice in the packages above it.
+ */
+export async function createLangGraphCheckpointer(
+  connections: TenantConnectionManager,
+  runtime: TenantRuntime,
+): Promise<PostgresSaver> {
+  const pool = await connections.getPool(runtime);
+  return new PostgresSaver(pool, undefined, { schema: LANGGRAPH_SCHEMA });
 }
