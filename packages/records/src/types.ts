@@ -63,6 +63,24 @@ export interface CollectionMetadata {
   fields: FieldMetadata[];
 }
 
+/**
+ * A saved way of looking at a collection (plan.md §13, line 603). MVP creates exactly
+ * one per collection — the grid every collection opens in — so `definition` stays
+ * empty and there is no view editor. `core.views` has carried the shape since the
+ * first migration; this is what finally writes to it.
+ */
+export interface ViewMetadata {
+  id: number;
+  collectionId: number;
+  key: string;
+  name: string;
+  viewType: string;
+}
+
+/** The one view `createDefaultView` writes. `UNIQUE (collection_id, key)` keys off it. */
+export const DEFAULT_VIEW_KEY = 'default';
+export const DEFAULT_VIEW_NAME = 'All records';
+
 /** Who performed a mutation — recorded on the row and in `core.audit_events` (§48). */
 export interface Actor {
   type: 'user' | 'agent' | 'workflow' | 'system';

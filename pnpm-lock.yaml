@@ -98,6 +98,9 @@ importers:
       '@bmscore/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@bmscore/templates':
+        specifier: workspace:*
+        version: link:../../packages/templates
       '@bmscore/tenant-db':
         specifier: workspace:*
         version: link:../../packages/tenant-db
@@ -132,15 +135,30 @@ importers:
       '@aws-sdk/client-secrets-manager':
         specifier: ^3.1116.0
         version: 3.1116.0
+      '@bmscore/agents':
+        specifier: workspace:*
+        version: link:../../packages/agents
       '@bmscore/control-plane':
         specifier: workspace:*
         version: link:../../packages/control-plane
+      '@bmscore/records':
+        specifier: workspace:*
+        version: link:../../packages/records
       '@bmscore/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@bmscore/templates':
+        specifier: workspace:*
+        version: link:../../packages/templates
       '@bmscore/tenant-db':
         specifier: workspace:*
         version: link:../../packages/tenant-db
+      '@bmscore/tenant-runtime':
+        specifier: workspace:*
+        version: link:../../packages/tenant-runtime
+      '@bmscore/workflows':
+        specifier: workspace:*
+        version: link:../../packages/workflows
       pg:
         specifier: ^8.23.0
         version: 8.23.0
@@ -465,7 +483,36 @@ importers:
         specifier: ^4.1.11
         version: 4.1.11(@types/node@24.13.3)(vite@8.2.2(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12))
 
-  packages/templates: {}
+  packages/templates:
+    dependencies:
+      '@bmscore/agents':
+        specifier: workspace:*
+        version: link:../agents
+      '@bmscore/records':
+        specifier: workspace:*
+        version: link:../records
+      '@bmscore/shared':
+        specifier: workspace:*
+        version: link:../shared
+      '@bmscore/tenant-db':
+        specifier: workspace:*
+        version: link:../tenant-db
+      '@bmscore/tenant-runtime':
+        specifier: workspace:*
+        version: link:../tenant-runtime
+      '@bmscore/workflows':
+        specifier: workspace:*
+        version: link:../workflows
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      pg:
+        specifier: ^8.23.0
+        version: 8.23.0
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@types/node@24.13.3)(vite@8.2.2(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12))
 
   packages/tenant-db:
     dependencies:

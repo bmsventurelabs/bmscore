@@ -17,6 +17,7 @@ export type AuditAction =
   | 'field.created'
   | 'field.renamed'
   | 'field.deleted'
+  | 'view.created'
   | 'index.created'
   | 'index.dropped'
   | 'record.created'
@@ -26,7 +27,7 @@ export type AuditAction =
 export interface AuditEvent {
   actor: Actor;
   action: AuditAction;
-  resourceType: 'collection' | 'field' | 'record' | 'index';
+  resourceType: 'collection' | 'field' | 'record' | 'index' | 'view';
   resourceId: string;
   metadata?: Record<string, unknown>;
   requestId?: string;

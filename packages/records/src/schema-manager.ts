@@ -45,12 +45,15 @@ import { allowsUniqueIndex, columnTypeFor, storageOf } from './field-types.js';
 import { type MetadataCache, fieldByKey, loadCollections } from './metadata.js';
 import { writeAuditEvent, type MutationContext } from './audit.js';
 import { boundQueryable, withTransaction } from './transaction.js';
-import type {
-  CollectionMetadata,
-  CreateCollectionInput,
-  FieldMetadata,
-  NewFieldInput,
-  RenameInput,
+import {
+  DEFAULT_VIEW_KEY,
+  DEFAULT_VIEW_NAME,
+  type CollectionMetadata,
+  type CreateCollectionInput,
+  type FieldMetadata,
+  type NewFieldInput,
+  type RenameInput,
+  type ViewMetadata,
 } from './types.js';
 
 export interface SchemaManagerOptions {
@@ -265,6 +268,62 @@ export class SchemaManager {
       tenant_id: runtime.tenantId,
       organisation_id: runtime.organisationId,
       collection_key: collectionKey,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Views
+  // -------------------------------------------------------------------------
+
+  /**
+   * Creates the default grid view for a collection (plan.md §13, line 603).
+   *
+   * `core.views` has existed since migration 0001 with nothing writing to it. MVP has
+   * no view editor, so exactly one view per collection is all that is needed — but the
+   * row has to exist for a collection to be describable as "collections, fields, views"
+   * the way plan.md line 2542 requires of an installed template.
+   *
+   * Repeatable by construction: `UNIQUE (collection_id, key)` turns a second call into
+   * a read of the row the first call wrote, which is what lets a retried template
+   * install pass back over it harmlessly.
+   */
+  async createDefaultView(
+    runtime: TenantRuntime,
+    collectionKey: string,
+    context: MutationContext,
+  ): Promise<ViewMetadata> {
+    return withTransaction(this.connections, runtime, async (client) => {
+      const collection = await this.requireCollection(client, collectionKey);
+
+      const inserted = await client.query<ViewRow>(
+        `INSERT INTO core.views (collection_id, key, name, view_type, definition)
+         VALUES ($1, $2, $3, 'grid', '{}'::jsonb)
+         ON CONFLICT (collection_id, key) DO NOTHING
+         RETURNING id, collection_id, key, name, view_type`,
+        [collection.id, DEFAULT_VIEW_KEY, DEFAULT_VIEW_NAME],
+      );
+
+      // `DO NOTHING` returns no rows on conflict, so an existing view reads back here.
+      if (inserted.rowCount === 0) {
+        const existing = await client.query<ViewRow>(
+          `SELECT id, collection_id, key, name, view_type
+             FROM core.views
+            WHERE collection_id = $1 AND key = $2`,
+          [collection.id, DEFAULT_VIEW_KEY],
+        );
+        return toViewMetadata(existing.rows[0]);
+      }
+
+      await writeAuditEvent(client, {
+        actor: context.actor,
+        action: 'view.created',
+        resourceType: 'view',
+        resourceId: `${collectionKey}.${DEFAULT_VIEW_KEY}`,
+        requestId: context.requestId,
+        metadata: { name: DEFAULT_VIEW_NAME, view_type: 'grid' },
+      });
+
+      return toViewMetadata(inserted.rows[0]);
     });
   }
 
@@ -693,6 +752,26 @@ async function nextId(
     throw new Error(`Unusable id reserved for ${table}: ${raw}`);
   }
   return id;
+}
+
+/** Raw `core.views` shape, before the camelCase mapping every caller sees. */
+interface ViewRow {
+  id: string;
+  collection_id: string;
+  key: string;
+  name: string;
+  view_type: string;
+}
+
+function toViewMetadata(row: ViewRow | undefined): ViewMetadata {
+  if (!row) throw new Error('core.views row disappeared between insert and read');
+  return {
+    id: Number(row.id),
+    collectionId: Number(row.collection_id),
+    key: row.key,
+    name: row.name,
+    viewType: row.view_type,
+  };
 }
 
 async function tableHasRows(client: PoolClient, physicalTable: string): Promise<boolean> {

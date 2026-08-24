@@ -13,6 +13,20 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc -b --force"
+    "typecheck": "tsc -b --force",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@bmscore/agents": "workspace:*",
+    "@bmscore/records": "workspace:*",
+    "@bmscore/shared": "workspace:*",
+    "@bmscore/tenant-db": "workspace:*",
+    "@bmscore/tenant-runtime": "workspace:*",
+    "@bmscore/workflows": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.0",
+    "vitest": "^4.1.11"
   }
 }

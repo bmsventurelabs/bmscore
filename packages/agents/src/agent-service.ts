@@ -29,8 +29,10 @@ import type {
   AgentDetail,
   AgentSummary,
   AgentVersion,
+  AgentWorkflowPermission,
   CreateAgentInput,
   SetPermissionsInput,
+  SetWorkflowPermissionsInput,
   UpdateAgentInput,
 } from './types.js';
 import type { ModelFactory } from './model-factory.js';
@@ -406,9 +408,98 @@ export class AgentService {
     return this.loadPermissions(db, Number(row.id));
   }
 
+  /**
+   * Grants an agent the right to start named workflows (migration 0005, Appendix D4.1).
+   *
+   * `core.agent_workflow_permissions` has had a reader since Phase 4 — `loadPermissions`
+   * in permissions.ts — and no writer, which left `startWorkflow` permanently denied for
+   * every agent. This is that writer.
+   *
+   * Wholesale replacement, exactly like `setPermissions`: what is not in `grants` is
+   * revoked, so the table always reflects the caller's complete intent rather than an
+   * accumulation of past ones.
+   */
+  async setWorkflowPermissions(
+    runtime: TenantRuntime,
+    agentKey: string,
+    input: SetWorkflowPermissionsInput,
+    context: MutationContext,
+  ): Promise<AgentWorkflowPermission[]> {
+    await withTransaction(this.connections, runtime, async (client) => {
+      const row = await this.requireAgentRow(client, agentKey);
+      const agentId = Number(row.id);
+
+      const resolved = [];
+      for (const grant of input.grants) {
+        const found = await client.query<{ id: string }>(
+          `SELECT id FROM core.workflows WHERE key = $1`,
+          [grant.workflow],
+        );
+        const workflowId = found.rows[0]?.id;
+        if (!workflowId) throw new NotFoundError(`No such workflow: "${grant.workflow}"`);
+        resolved.push({ ...grant, workflowId: Number(workflowId) });
+      }
+
+      const keep = resolved.filter((grant) => grant.start);
+
+      await client.query(
+        `DELETE FROM core.agent_workflow_permissions
+          WHERE agent_id = $1 AND NOT (workflow_id = ANY($2::bigint[]))`,
+        [agentId, keep.map((grant) => grant.workflowId)],
+      );
+
+      for (const grant of keep) {
+        await client.query(
+          `INSERT INTO core.agent_workflow_permissions (agent_id, workflow_id, can_start)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (agent_id, workflow_id) DO UPDATE
+             SET can_start = EXCLUDED.can_start, updated_at = now()`,
+          [agentId, grant.workflowId, grant.start],
+        );
+      }
+
+      await writeAgentAudit(client, context, 'agent.workflow_permissions_changed', agentKey, {
+        workflows: keep.map((grant) => grant.workflow),
+      });
+    });
+
+    const db = this.db(runtime);
+    const row = await this.requireAgentRow(db, agentKey);
+    return this.loadWorkflowPermissions(db, Number(row.id));
+  }
+
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------
+
+  private async loadWorkflowPermissions(
+    db: Queryable,
+    agentId: number,
+  ): Promise<AgentWorkflowPermission[]> {
+    const result = await db.query<{
+      workflow_id: string;
+      workflow_key: string;
+      workflow_name: string;
+      can_start: boolean;
+    }>(
+      `SELECT p.workflow_id::text AS workflow_id,
+              w.key               AS workflow_key,
+              w.name              AS workflow_name,
+              p.can_start
+         FROM core.agent_workflow_permissions p
+         JOIN core.workflows w ON w.id = p.workflow_id
+        WHERE p.agent_id = $1
+        ORDER BY w.name`,
+      [agentId],
+    );
+
+    return result.rows.map((row) => ({
+      workflowId: Number(row.workflow_id),
+      workflowKey: row.workflow_key,
+      workflowName: row.workflow_name,
+      canStart: row.can_start,
+    }));
+  }
 
   private async requireAgentRow(db: Queryable, agentKey: string): Promise<AgentRow> {
     const result = await db.query<AgentRow>(`${SELECT_AGENTS} WHERE a.key = $1`, [agentKey]);

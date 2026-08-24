@@ -73,6 +73,13 @@ export interface AgentCollectionPermission {
   canDelete: boolean;
 }
 
+export interface AgentWorkflowPermission {
+  workflowId: number;
+  workflowKey: string;
+  workflowName: string;
+  canStart: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // Inputs
 // ---------------------------------------------------------------------------
@@ -131,6 +138,26 @@ export const SetPermissionsSchema = z
   })
   .strict();
 export type SetPermissionsInput = z.infer<typeof SetPermissionsSchema>;
+
+/**
+ * The second grant axis (migration 0005, plan.md Appendix D4.1). A workflow writes
+ * wherever its own steps reach, so "may this agent start that workflow" cannot be
+ * expressed as a collection grant and needs its own table.
+ */
+export const WorkflowPermissionGrantSchema = z
+  .object({
+    workflow: z.string().min(1),
+    start: z.boolean().default(false),
+  })
+  .strict();
+export type WorkflowPermissionGrantInput = z.infer<typeof WorkflowPermissionGrantSchema>;
+
+export const SetWorkflowPermissionsSchema = z
+  .object({
+    grants: z.array(WorkflowPermissionGrantSchema).max(200),
+  })
+  .strict();
+export type SetWorkflowPermissionsInput = z.infer<typeof SetWorkflowPermissionsSchema>;
 
 // ---------------------------------------------------------------------------
 // Threads and runs
