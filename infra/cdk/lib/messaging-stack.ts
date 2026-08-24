@@ -1,12 +1,21 @@
 /**
- * Messaging — SQS queues and EventBridge Scheduler (plan.md §52).
+ * Messaging — the workflow queue and the schedule group (plan.md §21, §32, §52).
  *
- * Intentionally a shell in Phase 1. The queues, dead-letter queues and schedule
- * groups belong to Phase 4 (Events + Dynamic Workflows). The stack exists now so
- * Phase 4 adds resources to an already-deployed stack rather than introducing a new
- * one late, and so the stack list matches plan.md line 2025 from the start.
+ * One shared FIFO queue, as line 912 directs, carrying three kinds of work: record
+ * events relayed from tenant outboxes, schedule fires from EventBridge Scheduler, and
+ * resume signals raised when a human decides an approval. A discriminated `type` field
+ * on the message body tells them apart; the worker dispatches on it.
+ *
+ * FIFO rather than standard because ordering *within one record's history* matters —
+ * see `messageGroupId` in `@bmscore/events`, which validates that grouping choice
+ * against the workflow semantics rather than assuming it. Deduplication is explicit
+ * (`MessageDeduplicationId`), not content-based, because the natural key is the outbox
+ * row id and two genuinely distinct events can carry identical bodies.
  */
-import { Stack, type StackProps } from 'aws-cdk-lib';
+import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import * as scheduler from 'aws-cdk-lib/aws-scheduler';
 import type { Construct } from 'constructs';
 import type { BmsCoreConfig } from './config.js';
 
@@ -14,10 +23,86 @@ export interface MessagingStackProps extends StackProps {
   config: BmsCoreConfig;
 }
 
+/**
+ * Deliveries before a message is parked in the DLQ.
+ *
+ * A placeholder, in the same sense as the pool sizes in §11 and the ACU ranges in §10:
+ * the right number depends on how often a transient failure resolves within a visibility
+ * timeout, which is a Phase 6 load-testing question. Five is chosen only to be clearly
+ * more than a blip and clearly less than a loop.
+ */
+const MAX_RECEIVE_COUNT = 5;
+
+/**
+ * How long a worker has to finish handling a message before it is redelivered.
+ *
+ * This is the one queue setting that is not arbitrary: a workflow step can run an agent,
+ * and a model call is slow. Set too low, a long run is redelivered while the first
+ * attempt is still working — which the idempotency key makes safe but wasteful. Also a
+ * placeholder pending measurement of real agent latency.
+ */
+const VISIBILITY_TIMEOUT = Duration.minutes(5);
+
 export class MessagingStack extends Stack {
+  readonly workflowQueue: sqs.Queue;
+  readonly workflowDlq: sqs.Queue;
+  readonly scheduleGroup: scheduler.CfnScheduleGroup;
+  readonly scheduleGroupName: string;
+  /** The role EventBridge Scheduler assumes to put a message on the queue. */
+  readonly schedulerExecutionRole: iam.Role;
+
   constructor(scope: Construct, id: string, props: MessagingStackProps) {
     super(scope, id, props);
-    // Phase 4: agent/workflow queues, DLQs, EventBridge Scheduler group.
-    void props.config;
+    const { config } = props;
+
+    this.workflowDlq = new sqs.Queue(this, 'WorkflowDlq', {
+      queueName: `bmscore-${config.stage}-workflow-events-dlq.fifo`,
+      fifo: true,
+      contentBasedDeduplication: false,
+      // Long enough to notice and investigate before the evidence expires.
+      retentionPeriod: Duration.days(14),
+      enforceSSL: true,
+      removalPolicy: config.removalPolicy,
+    });
+
+    this.workflowQueue = new sqs.Queue(this, 'WorkflowQueue', {
+      queueName: `bmscore-${config.stage}-workflow-events.fifo`,
+      fifo: true,
+      contentBasedDeduplication: false,
+      visibilityTimeout: VISIBILITY_TIMEOUT,
+      retentionPeriod: Duration.days(4),
+      enforceSSL: true,
+      deadLetterQueue: { queue: this.workflowDlq, maxReceiveCount: MAX_RECEIVE_COUNT },
+      removalPolicy: config.removalPolicy,
+    });
+
+    // A group per stage keeps dev schedules from being listed, or deleted, alongside
+    // any other stage's.
+    this.scheduleGroupName = `bmscore-${config.stage}-workflows`;
+    this.scheduleGroup = new scheduler.CfnScheduleGroup(this, 'WorkflowScheduleGroup', {
+      name: this.scheduleGroupName,
+    });
+
+    // Distinct from any task role: this is the identity Scheduler itself assumes when a
+    // schedule fires, and it can do exactly one thing.
+    this.schedulerExecutionRole = new iam.Role(this, 'SchedulerExecutionRole', {
+      roleName: `bmscore-${config.stage}-scheduler-execution`,
+      assumedBy: new iam.ServicePrincipal('scheduler.amazonaws.com', {
+        conditions: {
+          // Without this any schedule in the account could assume the role. Scoping it
+          // to this account is the documented confused-deputy guard.
+          StringEquals: { 'aws:SourceAccount': this.account },
+        },
+      }),
+      description: 'Lets EventBridge Scheduler enqueue bmscore workflow schedule fires',
+    });
+    this.workflowQueue.grantSendMessages(this.schedulerExecutionRole);
+
+    new CfnOutput(this, 'WorkflowQueueUrl', { value: this.workflowQueue.queueUrl });
+    new CfnOutput(this, 'WorkflowDlqUrl', { value: this.workflowDlq.queueUrl });
+    new CfnOutput(this, 'ScheduleGroupName', { value: this.scheduleGroupName });
+    new CfnOutput(this, 'SchedulerExecutionRoleArn', {
+      value: this.schedulerExecutionRole.roleArn,
+    });
   }
 }

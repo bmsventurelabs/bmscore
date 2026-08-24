@@ -18,6 +18,7 @@ import * as servicediscovery from 'aws-cdk-lib/aws-servicediscovery';
 import type * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import type { Construct } from 'constructs';
 import type { BmsCoreConfig } from './config.js';
+import type { MessagingStack } from './messaging-stack.js';
 import type { AuthStack } from './auth-stack.js';
 import type { ControlPlaneStack } from './control-plane-stack.js';
 
@@ -29,6 +30,7 @@ export interface SharedComputeStackProps extends StackProps {
   albSecurityGroup: ec2.ISecurityGroup;
   controlPlane: ControlPlaneStack;
   auth: AuthStack;
+  messaging: MessagingStack;
   provisioningStateMachine: sfn.IStateMachine;
   apiImage: ecs.ContainerImage;
   webImage: ecs.ContainerImage;
@@ -81,6 +83,9 @@ export class SharedComputeStack extends Stack {
         PORT: '3000',
         ...props.auth.authEnvironment,
         TENANT_PROVISIONING_STATE_MACHINE_ARN: props.provisioningStateMachine.stateMachineArn,
+        WORKFLOW_QUEUE_URL: props.messaging.workflowQueue.queueUrl,
+        SCHEDULER_GROUP_NAME: props.messaging.scheduleGroupName,
+        SCHEDULER_EXECUTION_ROLE_ARN: props.messaging.schedulerExecutionRole.roleArn,
         // Empty values are omitted so the application falls back to its own defaults
         // rather than being handed an empty string to parse.
         ...(config.bedrockAllowedModels
@@ -106,6 +111,10 @@ export class SharedComputeStack extends Stack {
     this.grantTenantBucketAccess(apiTaskDef.taskRole, props);
     // Agent runs stream from the API in Phase 3; the worker takes over in Phase 4.
     this.grantBedrockAccess(apiTaskDef.taskRole, props);
+    // The API publishes record events (RecordEngine runs in this process) and creates
+    // the EventBridge schedules behind scheduled triggers.
+    props.messaging.workflowQueue.grantSendMessages(apiTaskDef.taskRole);
+    this.grantSchedulerAccess(apiTaskDef.taskRole, props);
     props.provisioningStateMachine.grantStartExecution(apiTaskDef.taskRole);
 
     const apiService = new ecs.FargateService(this, 'ApiService', {
@@ -189,10 +198,22 @@ export class SharedComputeStack extends Stack {
     workerTaskDef.addContainer('worker', {
       image: props.workerImage,
       logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'worker', logGroup: logGroup('Worker') }),
-      environment: { ...baseEnvironment, PORT: '3001' },
+      environment: {
+        ...baseEnvironment,
+        PORT: '3001',
+        WORKFLOW_QUEUE_URL: props.messaging.workflowQueue.queueUrl,
+      },
     });
 
     this.grantControlPlaneAccess(workerTaskDef.taskRole, props);
+    this.grantTenantBucketAccess(workerTaskDef.taskRole, props);
+    // The worker consumes the queue, and republishes from tenant outboxes during
+    // reconciliation — so it both receives and sends.
+    props.messaging.workflowQueue.grantConsumeMessages(workerTaskDef.taskRole);
+    props.messaging.workflowQueue.grantSendMessages(workerTaskDef.taskRole);
+    // Phase 3 left agent runs in the API process (Appendix C7). Workflows run them from
+    // here now, so the worker needs the same model access the API has.
+    this.grantBedrockAccess(workerTaskDef.taskRole, props);
 
     new ecs.FargateService(this, 'WorkerService', {
       serviceName: `bmscore-${config.stage}-worker`,
@@ -332,6 +353,42 @@ export class SharedComputeStack extends Stack {
       new iam.PolicyStatement({
         actions: ['s3:PutObject', 's3:GetObject', 's3:DeleteObject'],
         resources: [`arn:aws:s3:::bms-${props.config.stage}-tnt-*/*`],
+      }),
+    );
+  }
+
+  /**
+   * EventBridge Scheduler management for scheduled workflow triggers (plan.md §32).
+   *
+   * Two grants, and the second is the one that is easy to miss. Creating a schedule
+   * means handing Scheduler a role to assume when it fires, so the caller needs
+   * `iam:PassRole` on that execution role as well as the `scheduler:*` actions. Without
+   * it `CreateSchedule` fails with an AccessDenied naming the *execution* role rather
+   * than the caller — the same misleading shape as the Bedrock grant below.
+   *
+   * `PassRole` is scoped to the single role MessagingStack created. A wildcard here
+   * would let the API hand Scheduler any role in the account.
+   */
+  private grantSchedulerAccess(role: iam.IRole, props: SharedComputeStackProps): void {
+    const group = props.messaging.scheduleGroupName;
+
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: [
+          'scheduler:CreateSchedule',
+          'scheduler:UpdateSchedule',
+          'scheduler:DeleteSchedule',
+          'scheduler:GetSchedule',
+        ],
+        resources: [`arn:aws:scheduler:${props.config.region}:${this.account}:schedule/${group}/*`],
+      }),
+    );
+
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ['iam:PassRole'],
+        resources: [props.messaging.schedulerExecutionRole.roleArn],
+        conditions: { StringEquals: { 'iam:PassedToService': 'scheduler.amazonaws.com' } },
       }),
     );
   }

@@ -113,6 +113,17 @@ export class NetworkStack extends Stack {
       // cross-region routing on its own side of the connection, so no client-side
       // egress is involved. Verified present in all three af-south-1 AZs.
       BedrockRuntime: ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME,
+      // Phase 4's scheduled workflow triggers (§32). The API calls CreateSchedule when
+      // a schedule trigger is published, and with no NAT gateway that call has no route
+      // out without this endpoint.
+      //
+      // Constructed by name rather than taken from the static list: aws-cdk-lib 2.266.0
+      // has no `InterfaceVpcEndpointAwsService.SCHEDULER` constant, even though AWS
+      // documents `com.amazonaws.<region>.scheduler` as a supported PrivateLink service.
+      // The absence is in the CDK, not in the service — the same shape of gap Appendix
+      // C2 records for Bedrock's region table. Replace this with the constant when a
+      // later CDK adds one.
+      Scheduler: new ec2.InterfaceVpcEndpointAwsService('scheduler'),
     };
 
     for (const [id_, service] of Object.entries(interfaceEndpoints)) {

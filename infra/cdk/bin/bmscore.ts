@@ -95,6 +95,7 @@ const sharedCompute = new SharedComputeStack(app, stackName(config.stage, 'share
   albSecurityGroup: network.albSecurityGroup,
   controlPlane,
   auth,
+  messaging,
   provisioningStateMachine: tenantProvisioning.stateMachine,
   apiImage: image('api'),
   webImage: image('web'),
@@ -112,8 +113,8 @@ tenantProvisioning.addStackDependency(network);
 tenantProvisioning.addStackDependency(controlPlane);
 sharedCompute.addStackDependency(tenantProvisioning);
 sharedCompute.addStackDependency(auth);
+sharedCompute.addStackDependency(messaging);
 observability.addStackDependency(sharedCompute);
-void messaging;
 
 Tags.of(app).add('bmscore:stage', config.stage);
 Tags.of(app).add('bmscore:managed-by', 'cdk');

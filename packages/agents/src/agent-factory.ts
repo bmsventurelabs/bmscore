@@ -51,6 +51,14 @@ export interface CreateAgentRunOptions {
   threadId: string;
   actor: Actor;
   requestId?: string;
+  /**
+   * The workflow run that caused this agent to run, when there is one.
+   *
+   * Recorded on `core.agent_runs` (migration 0005) so an `agent.run` step's token spend
+   * is attributable to the workflow that incurred it, which §49's per-tenant metering
+   * needs and a thread id alone cannot supply.
+   */
+  workflowRunId?: number;
 }
 
 interface ResolvedAgent {
@@ -93,7 +101,7 @@ export class AgentFactory {
     const { runtime, threadId, actor } = options;
     const resolved = await this.resolve(runtime, options.agentKey);
 
-    const runId = await this.startRun(runtime, resolved, threadId, actor);
+    const runId = await this.startRun(runtime, resolved, threadId, actor, options.workflowRunId);
     const usage: AgentRunUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
 
     try {
@@ -162,6 +170,47 @@ export class AgentFactory {
     }
   }
 
+  /**
+   * Runs one turn to completion and returns what the agent said.
+   *
+   * Drains `stream()` rather than reimplementing it, so version resolution, permission
+   * loading, tool construction, checkpointing and usage capture all stay in one place —
+   * plan.md line 1411's "nodes call normal domain services" applied to the agent runtime
+   * itself.
+   *
+   * The difference from `stream()` is the error contract, and it is deliberate. A stream
+   * ends with an `error` event because the SSE response has already committed to 200 and
+   * the browser needs to be *told*. A workflow node has no such constraint: it must fail
+   * loudly so `WorkflowRunner` marks the run failed instead of carrying an empty string
+   * into the next step as though the agent had answered.
+   */
+  async run(
+    options: CreateAgentRunOptions,
+    message: string,
+  ): Promise<{ text: string; usage: AgentRunUsage; runId: number }> {
+    let text = '';
+    let usage: AgentRunUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    let runId = 0;
+
+    for await (const event of this.stream(options, message)) {
+      switch (event.type) {
+        case 'token':
+          text += event.text;
+          break;
+        case 'done':
+          usage = event.usage;
+          runId = event.runId;
+          break;
+        case 'error':
+          throw new Error(event.message);
+        default:
+          break;
+      }
+    }
+
+    return { text, usage, runId };
+  }
+
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------
@@ -226,15 +275,23 @@ export class AgentFactory {
     resolved: ResolvedAgent,
     threadId: string,
     actor: Actor,
+    workflowRunId?: number,
   ): Promise<number> {
     const result = await this.connections.query<{ id: string }>(
       runtime,
       `INSERT INTO core.agent_runs
-         (thread_id, agent_id, agent_version_id, model, status, actor_id)
+         (thread_id, agent_id, agent_version_id, model, status, actor_id, workflow_run_id)
        VALUES ((SELECT id FROM core.agent_threads WHERE external_thread_id = $1),
-               $2, $3, $4, 'running', $5)
+               $2, $3, $4, 'running', $5, $6)
        RETURNING id::text AS id`,
-      [threadId, resolved.agentId, resolved.versionId, resolved.modelKey, actor.id],
+      [
+        threadId,
+        resolved.agentId,
+        resolved.versionId,
+        resolved.modelKey,
+        actor.id,
+        workflowRunId ?? null,
+      ],
     );
 
     const id = result.rows[0]?.id;
