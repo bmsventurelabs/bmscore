@@ -11,10 +11,15 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
+    "@aws-sdk/client-sqs": "^3.1116.0",
+    "@bmscore/agents": "workspace:*",
     "@bmscore/control-plane": "workspace:*",
+    "@bmscore/events": "workspace:*",
+    "@bmscore/records": "workspace:*",
     "@bmscore/shared": "workspace:*",
     "@bmscore/tenant-db": "workspace:*",
-    "@bmscore/tenant-runtime": "workspace:*"
+    "@bmscore/tenant-runtime": "workspace:*",
+    "@bmscore/workflows": "workspace:*"
   },
   "devDependencies": {
     "tsx": "^4.23.12"

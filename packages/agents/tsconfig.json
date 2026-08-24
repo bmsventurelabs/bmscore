@@ -4,12 +4,27 @@
     "rootDir": "./src",
     "outDir": "./dist"
   },
-  "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts"],
+  "include": [
+    "src/**/*.ts"
+  ],
+  "exclude": [
+    "src/**/*.test.ts"
+  ],
   "references": [
-    { "path": "../shared" },
-    { "path": "../tenant-db" },
-    { "path": "../tenant-runtime" },
-    { "path": "../records" }
+    {
+      "path": "../shared"
+    },
+    {
+      "path": "../tenant-db"
+    },
+    {
+      "path": "../tenant-runtime"
+    },
+    {
+      "path": "../records"
+    },
+    {
+      "path": "../workflows"
+    }
   ]
 }

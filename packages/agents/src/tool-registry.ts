@@ -16,9 +16,14 @@
  * honoured by `PermissionSet`, so granting it is harmless and a delete tool can be
  * added later without a migration — but an agent cannot destroy a record in this MVP.
  *
- * The workflow and approval tools in §28 (`startWorkflow`, `getWorkflowRun`,
- * `requestApproval`) are deliberately absent: `packages/workflows` is a Phase 4 stub,
- * and building them now would mean building Phase 4 early.
+ * §28's workflow and approval tools (`startWorkflow`, `getWorkflowRun`,
+ * `requestApproval`) are present as of Phase 4. They are gated on their own axis rather
+ * than on a collection: see `permissions.ts` for why starting a workflow needs a real
+ * grant of its own, and why asking a human for a decision does not.
+ *
+ * They are only built when the runtime supplies a workflow service. An agent in a
+ * deployment without one sees six tools rather than nine, which is the honest outcome —
+ * better than offering a tool that fails when the model reaches for it.
  */
 import { z } from 'zod';
 import { tool } from '@langchain/core/tools';
@@ -34,6 +39,7 @@ import {
   type Queryable,
   type RecordEngine,
 } from '@bmscore/records';
+import type { ApprovalService, WorkflowRunner } from '@bmscore/workflows';
 import type { PermissionSet } from './permissions.js';
 
 export interface ToolContext {
@@ -46,6 +52,9 @@ export interface ToolContext {
   actor: Actor;
   requestId?: string;
   logger?: Logger;
+  /** Phase 4 — absent in a deployment with no workflow engine wired in. */
+  workflows?: WorkflowRunner;
+  approvals?: ApprovalService;
 }
 
 /** Cap on rows an agent may pull in one call. Far below the API's 200. */
@@ -206,7 +215,130 @@ export function buildTools(context: ToolContext) {
     },
   );
 
-  return [listCollections, describeCollection, findRecords, getRecord, createRecord, updateRecord];
+  // -------------------------------------------------------------------------
+  // Workflow and approval tools (plan.md §28 lines 1223-1234)
+  // -------------------------------------------------------------------------
+
+  const workflows = context.workflows;
+  const approvals = context.approvals;
+
+  const startWorkflow = tool(
+    async ({ workflow_key }: { workflow_key: string }) => {
+      if (!workflows) throw new Error('no workflow engine is configured');
+
+      // Grant first, before anything is read or started. The refusal is identical
+      // whether the workflow is ungranted or absent.
+      context.permissions.assertCanStartWorkflow(workflow_key);
+
+      const result = await workflows.startRun({
+        runtime: context.runtime,
+        workflowKey: workflow_key,
+        trigger: { type: 'agent', actor: context.actor },
+        actor: context.actor,
+        ...(context.requestId ? { requestId: context.requestId } : {}),
+      });
+
+      return JSON.stringify({
+        workflow_run_id: result.runId,
+        status: result.status,
+        started: result.started,
+      });
+    },
+    {
+      name: 'start_workflow',
+      description:
+        'Start a published workflow. Returns the run id, which you can check with ' +
+        'get_workflow_run. You can only start workflows you have been granted.',
+      schema: z.object({
+        workflow_key: z
+          .string()
+          .min(1)
+          .describe('The workflow key. You may only start workflows granted to you.'),
+      }),
+    },
+  );
+
+  const getWorkflowRun = tool(
+    async ({ workflow_run_id }: { workflow_run_id: number }) => {
+      if (!workflows) throw new Error('no workflow engine is configured');
+
+      const run = await workflows.getRun(context.runtime, workflow_run_id);
+
+      // Reading a run is gated by the same grant as starting one: a run's status and
+      // output describe a workflow, and an agent with no claim on the workflow has no
+      // claim on what it did.
+      context.permissions.assertCanStartWorkflow(run.workflowKey);
+
+      return JSON.stringify({
+        workflow_run_id: run.id,
+        workflow: run.workflowKey,
+        status: run.status,
+        error: run.error,
+        started_at: run.startedAt,
+        finished_at: run.finishedAt,
+      });
+    },
+    {
+      name: 'get_workflow_run',
+      description:
+        'Check the status of a workflow run you started. A run may be running, waiting ' +
+        '(for an approval or a record change), succeeded or failed.',
+      schema: z.object({
+        workflow_run_id: z.number().int().describe('The run id returned by start_workflow.'),
+      }),
+    },
+  );
+
+  const requestApproval = tool(
+    async ({ title, description }: { title: string; description?: string }) => {
+      if (!approvals) throw new Error('no approval service is configured');
+
+      context.permissions.assertCanRequestApproval();
+
+      const approval = await approvals.requestAdHoc(context.db, {
+        title,
+        description: description ?? null,
+        requestedBy: context.actor.id,
+      });
+
+      return JSON.stringify({
+        approval_id: approval.id,
+        status: approval.status,
+        // Said plainly so the model does not tell the user it is waiting for an answer
+        // it will never receive in this conversation.
+        note: 'A person will see this in their approvals inbox. You will not receive their decision in this conversation.',
+      });
+    },
+    {
+      name: 'request_approval',
+      description:
+        'Ask a person to approve something. Use this when a decision needs human ' +
+        'judgement. The request appears in the approvals inbox; you will not see the ' +
+        'answer during this conversation, so tell the user you have raised it.',
+      schema: z.object({
+        title: z.string().min(1).max(200).describe('A short summary of what needs deciding.'),
+        description: z
+          .string()
+          .max(2000)
+          .optional()
+          .describe('The context a person needs to decide.'),
+      }),
+    },
+  );
+
+  return [
+    listCollections,
+    describeCollection,
+    findRecords,
+    getRecord,
+    createRecord,
+    updateRecord,
+    // Only offered when the runtime can actually serve them. An agent in a deployment
+    // with no workflow engine sees six tools rather than nine, which is the honest
+    // outcome — better than a tool that fails when the model reaches for it.
+    ...(workflows ? [startWorkflow, getWorkflowRun] : []),
+    ...(approvals ? [requestApproval] : []),
+  ];
 }
 
 /**

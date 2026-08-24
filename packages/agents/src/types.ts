@@ -30,6 +30,14 @@ export interface AgentVersion {
 export interface AgentConfig {
   /** Whether the thread's checkpointed history is replayed into each run. */
   memoryEnabled?: boolean;
+  /**
+   * Whether the agent may raise a human approval (plan.md §28 line 1233).
+   *
+   * A config flag rather than a grant row: asking a person to decide creates no data
+   * and escalates nothing. See `permissions.ts` for why starting a workflow is treated
+   * differently.
+   */
+  canRequestApproval?: boolean;
   temperature?: number;
   [key: string]: unknown;
 }
@@ -72,6 +80,7 @@ export interface AgentCollectionPermission {
 export const AgentConfigSchema = z
   .object({
     memoryEnabled: z.boolean().optional(),
+    canRequestApproval: z.boolean().optional(),
     temperature: z.number().min(0).max(1).optional(),
   })
   .catchall(z.unknown());

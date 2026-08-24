@@ -31,6 +31,7 @@ import {
   type MetadataCache,
   type RecordEngine,
 } from '@bmscore/records';
+import type { ApprovalService, WorkflowRunner } from '@bmscore/workflows';
 import { normaliseModelError, type ModelFactory } from './model-factory.js';
 import { loadPermissions, type PermissionSet } from './permissions.js';
 import { buildTools, summariseToolCall } from './tool-registry.js';
@@ -42,6 +43,14 @@ export interface AgentFactoryOptions {
   metadata: MetadataCache;
   models: ModelFactory;
   logger?: Logger;
+  /**
+   * The workflow engine, when the deployment has one.
+   *
+   * Optional so `@bmscore/agents` stays usable without it — and so the workflow tools
+   * are simply absent rather than present-and-broken where nothing can serve them.
+   */
+  workflows?: WorkflowRunner;
+  approvals?: ApprovalService;
 }
 
 export interface CreateAgentRunOptions {
@@ -78,6 +87,8 @@ export class AgentFactory {
   private readonly metadata: MetadataCache;
   private readonly models: ModelFactory;
   private readonly logger?: Logger;
+  private readonly workflows?: WorkflowRunner;
+  private readonly approvals?: ApprovalService;
 
   constructor(options: AgentFactoryOptions) {
     this.connections = options.connections;
@@ -85,6 +96,8 @@ export class AgentFactory {
     this.metadata = options.metadata;
     this.models = options.models;
     this.logger = options.logger;
+    this.workflows = options.workflows;
+    this.approvals = options.approvals;
   }
 
   /**
@@ -118,6 +131,8 @@ export class AgentFactory {
         actor: { type: 'agent', id: resolved.agentKey },
         requestId: options.requestId,
         logger: this.logger,
+        workflows: this.workflows,
+        approvals: this.approvals,
       });
 
       const agent = createAgent({
@@ -257,6 +272,7 @@ export class AgentFactory {
     }
 
     const agentId = Number(row.agent_id);
+    const config = (row.config ?? {}) as AgentConfig;
 
     return {
       agentId,
@@ -265,8 +281,10 @@ export class AgentFactory {
       version: row.version,
       instructions: row.instructions ?? '',
       modelKey: row.model ?? this.models.defaultModelKey,
-      config: (row.config ?? {}) as AgentConfig,
-      permissions: await loadPermissions(db, agentId),
+      config,
+      permissions: await loadPermissions(db, agentId, {
+        canRequestApproval: config.canRequestApproval === true,
+      }),
     };
   }
 

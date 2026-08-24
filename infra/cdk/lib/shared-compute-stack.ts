@@ -84,6 +84,7 @@ export class SharedComputeStack extends Stack {
         ...props.auth.authEnvironment,
         TENANT_PROVISIONING_STATE_MACHINE_ARN: props.provisioningStateMachine.stateMachineArn,
         WORKFLOW_QUEUE_URL: props.messaging.workflowQueue.queueUrl,
+        WORKFLOW_QUEUE_ARN: props.messaging.workflowQueue.queueArn,
         SCHEDULER_GROUP_NAME: props.messaging.scheduleGroupName,
         SCHEDULER_EXECUTION_ROLE_ARN: props.messaging.schedulerExecutionRole.roleArn,
         // Empty values are omitted so the application falls back to its own defaults

@@ -1,5 +1,5 @@
 /**
- * Agent collection permissions (plan.md §25 lines 1087-1097, §28 lines 1236-1249).
+ * Agent permissions (plan.md §25 lines 1087-1097, §28 lines 1236-1249).
  *
  * The launch-blocking rule this enforces is line 2087: "Agent cannot access collections
  * outside permission grants."
@@ -11,6 +11,19 @@
  *   2. **Prompt instructions are never authorization** (line 1249). The permission set
  *      is resolved from the database before the model is ever constructed, and every
  *      tool re-checks it. Nothing the model emits can influence it.
+ *
+ * There are two axes, because §28 asks a question the collection grants cannot answer.
+ * `startWorkflow` has no collection to check against — and starting a workflow is not a
+ * small privilege, because a workflow writes wherever *its* steps reach, which may be
+ * well outside the agent's own grants. Without a second axis, any published agent could
+ * launder a write it was never given by starting a workflow that performs it. So
+ * `core.agent_workflow_permissions` (migration 0005) grants workflows the same way
+ * collections are granted, and with the same deny-by-default rule.
+ *
+ * Requesting a human approval is gated differently, by `agent_versions.config`, because
+ * it is not a resource grant: it creates no data and escalates nothing — it asks a
+ * person to decide. That is a property of how the agent was configured, and it lives
+ * beside `memoryEnabled` where the other such properties are.
  *
  * The set is loaded once per agent run rather than per tool call. That is a deliberate
  * trade: a tool call costs no extra round trip, and a permission edit takes effect on
@@ -25,6 +38,12 @@ import type { Queryable } from '@bmscore/records';
 export const AGENT_ACTIONS = ['read', 'create', 'update', 'delete'] as const;
 export type AgentAction = (typeof AGENT_ACTIONS)[number];
 
+export interface WorkflowGrant {
+  workflowId: number;
+  workflowKey: string;
+  canStart: boolean;
+}
+
 export interface CollectionGrant {
   collectionId: number;
   collectionKey: string;
@@ -33,6 +52,16 @@ export interface CollectionGrant {
   canUpdate: boolean;
   canDelete: boolean;
 }
+
+const LOAD_WORKFLOW_SQL = `
+  SELECT p.workflow_id::text AS workflow_id,
+         w.key               AS workflow_key,
+         p.can_start
+    FROM core.agent_workflow_permissions p
+    JOIN core.workflows w ON w.id = p.workflow_id
+   WHERE p.agent_id = $1
+   ORDER BY w.key
+`;
 
 const LOAD_SQL = `
   SELECT p.collection_id::text AS collection_id,
@@ -55,9 +84,49 @@ const LOAD_SQL = `
  */
 export class PermissionSet {
   private readonly byKey: Map<string, CollectionGrant>;
+  private readonly workflowsByKey: Map<string, WorkflowGrant>;
+  private readonly mayRequestApproval: boolean;
 
-  constructor(grants: readonly CollectionGrant[]) {
+  constructor(
+    grants: readonly CollectionGrant[],
+    workflowGrants: readonly WorkflowGrant[] = [],
+    mayRequestApproval = false,
+  ) {
     this.byKey = new Map(grants.map((grant) => [grant.collectionKey, grant]));
+    this.workflowsByKey = new Map(workflowGrants.map((grant) => [grant.workflowKey, grant]));
+    this.mayRequestApproval = mayRequestApproval;
+  }
+
+  /** Workflows the agent may start — what `start_workflow` will offer it. */
+  startableWorkflows(): string[] {
+    return [...this.workflowsByKey.values()].filter((g) => g.canStart).map((g) => g.workflowKey);
+  }
+
+  canStartWorkflow(workflowKey: string): boolean {
+    return this.workflowsByKey.get(workflowKey)?.canStart ?? false;
+  }
+
+  /**
+   * The enforcement point for workflow tools.
+   *
+   * Refuses identically whether the workflow is ungranted or does not exist, for the
+   * same reason `ControlPlaneTenantRuntimeResolver` does: distinguishing them would let
+   * an agent enumerate a tenant's workflows by asking for them one at a time.
+   */
+  assertCanStartWorkflow(workflowKey: string): void {
+    if (this.canStartWorkflow(workflowKey)) return;
+    throw new ForbiddenError(
+      `This agent does not have permission to start the workflow "${workflowKey}".`,
+    );
+  }
+
+  canRequestApproval(): boolean {
+    return this.mayRequestApproval;
+  }
+
+  assertCanRequestApproval(): void {
+    if (this.mayRequestApproval) return;
+    throw new ForbiddenError('This agent is not configured to request human approvals.');
   }
 
   /** Collections the agent may at least read — what it is allowed to know exists. */
@@ -105,7 +174,11 @@ export class PermissionSet {
   }
 }
 
-export async function loadPermissions(db: Queryable, agentId: number): Promise<PermissionSet> {
+export async function loadPermissions(
+  db: Queryable,
+  agentId: number,
+  options: { canRequestApproval?: boolean } = {},
+): Promise<PermissionSet> {
   const result = await db.query<{
     collection_id: string;
     collection_key: string;
@@ -114,6 +187,12 @@ export async function loadPermissions(db: Queryable, agentId: number): Promise<P
     can_update: boolean;
     can_delete: boolean;
   }>(LOAD_SQL, [agentId]);
+
+  const workflows = await db.query<{
+    workflow_id: string;
+    workflow_key: string;
+    can_start: boolean;
+  }>(LOAD_WORKFLOW_SQL, [agentId]);
 
   return new PermissionSet(
     result.rows.map((row) => ({
@@ -124,5 +203,11 @@ export async function loadPermissions(db: Queryable, agentId: number): Promise<P
       canUpdate: row.can_update,
       canDelete: row.can_delete,
     })),
+    workflows.rows.map((row) => ({
+      workflowId: Number(row.workflow_id),
+      workflowKey: row.workflow_key,
+      canStart: row.can_start,
+    })),
+    options.canRequestApproval ?? false,
   );
 }

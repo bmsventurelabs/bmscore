@@ -10,6 +10,9 @@ import type { AppContext } from './context.js';
 import { authPlugin } from './plugins/auth.js';
 import { errorHandlerPlugin } from './plugins/error-handler.js';
 import { agentRoutes } from './routes/agents.js';
+import { workflowRoutes } from './routes/workflows.js';
+import { workflowRunRoutes } from './routes/workflow-runs.js';
+import { approvalRoutes } from './routes/approvals.js';
 import { collectionRoutes } from './routes/collections.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { fileRoutes } from './routes/files.js';
@@ -62,6 +65,9 @@ export async function buildApp(context: AppContext): Promise<FastifyInstance> {
   await fastify.register(recordRoutes(context), { prefix: '/api' });
   await fastify.register(fileRoutes(context), { prefix: '/api' });
   await fastify.register(agentRoutes(context), { prefix: '/api' });
+  await fastify.register(workflowRoutes(context), { prefix: '/api' });
+  await fastify.register(workflowRunRoutes(context), { prefix: '/api' });
+  await fastify.register(approvalRoutes(context), { prefix: '/api' });
 
   return fastify;
 }
