@@ -1,0 +1,37 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateSharedCluster",
+      "Effect": "Allow",
+      "Action": ["rds:CreateDBCluster", "rds:CreateDBInstance", "rds:AddTagsToResource"],
+      "Resource": [
+        "arn:aws:rds:*:594202645018:cluster:bms-*-shr-*",
+        "arn:aws:rds:*:594202645018:db:bms-*-shr-*",
+        "arn:aws:rds:*:594202645018:subgrp:bmscore-*-tenant",
+        "arn:aws:rds:*:594202645018:pg:*",
+        "arn:aws:rds:*:594202645018:cluster-pg:*"
+      ]
+    },
+    {
+      "Sid": "RdsManagedEncryptionAndMasterSecret",
+      "Effect": "Allow",
+      "Action": ["kms:DescribeKey", "kms:CreateGrant", "kms:GenerateDataKey", "kms:Decrypt"],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": [
+            "rds.af-south-1.amazonaws.com",
+            "secretsmanager.af-south-1.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RdsCreatesTheMasterSecret",
+      "Effect": "Allow",
+      "Action": ["secretsmanager:CreateSecret", "secretsmanager:TagResource"],
+      "Resource": "*"
+    }
+  ]
+}

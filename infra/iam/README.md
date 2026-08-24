@@ -235,3 +235,41 @@ stack is recycled. That inline policy can be deleted; this one supersedes it.
 This is a real widening of scope, so it is worth being explicit: the grant is
 account-wide across user pools, and the account currently holds exactly one. Pin it to
 a specific pool id for a stage that is not torn down, where the id is stable.
+
+## Shared-cluster bootstrap permissions
+
+`pnpm shared-cluster:up` is the one piece of tenant infrastructure created by an
+**operator** rather than by CDK or by the provisioning state machine — deliberately, so
+that `cdk destroy` cannot take it and every trial tenant's data with it (`plan.md` F3).
+The consequence is that it runs under the operator's own identity, and
+`bmscore-deployer` cannot create an RDS cluster:
+
+```
+User: arn:aws:iam::594202645018:user/bmscore-deployer is not authorized to perform:
+rds:CreateDBCluster on resource: .../cluster:bms-dev-shr-default
+```
+
+Apply [`bmscore-shared-cluster-bootstrap-policy.json`](./bmscore-shared-cluster-bootstrap-policy.json)
+with **admin credentials**:
+
+```bash
+aws iam create-policy --policy-name BmscoreSharedClusterBootstrap --policy-document file://infra/iam/bmscore-shared-cluster-bootstrap-policy.json
+```
+
+```bash
+aws iam attach-user-policy --user-name bmscore-deployer --policy-arn arn:aws:iam::594202645018:policy/BmscoreSharedClusterBootstrap
+```
+
+It mirrors what `TenantProvisioningStack` already grants its state machine for the
+dedicated path — cluster and instance creation, the KMS grants RDS needs for
+`StorageEncrypted`, and the Secrets Manager calls RDS makes on our behalf for
+`ManageMasterUserPassword` — scoped to `bms-*-shr-*` so it cannot touch a tenant's
+dedicated cluster.
+
+### Why this is a launch-checklist item, not just a permissions note
+
+Until the shared cluster exists, **every `trial`, `free` and `starter` signup fails.**
+Placement refuses rather than writing a tenant that points nowhere, which is the right
+behaviour, but it means `pnpm infra:up` alone does not yield a working platform: three of
+the five plans in `packages/control-plane/src/plans.ts` are non-functional until
+`shared-cluster:up` has been run once per stage.
