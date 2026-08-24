@@ -37,6 +37,33 @@
       <Label for="name">Organisation name</Label>
       <Input id="name" name="name" type="text" required maxlength={200} value={form?.name ?? ''} />
     </div>
+
+    <div class="space-y-2">
+      <Label for="capacityPolicy">Database capacity</Label>
+      <select
+        id="capacityPolicy"
+        name="capacityPolicy"
+        class="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+      >
+        <option value="economy" selected={form?.capacityPolicy === 'economy'}>
+          Economy — scales to zero when idle
+        </option>
+        <option
+          value="standard"
+          selected={form?.capacityPolicy === undefined || form?.capacityPolicy === 'standard'}
+        >
+          Standard — kept warm
+        </option>
+        <option value="enterprise" selected={form?.capacityPolicy === 'enterprise'}>
+          Enterprise — higher sustained capacity
+        </option>
+      </select>
+      <p class="text-muted-foreground text-xs">
+        Sets how much capacity this organisation's database can use. You can change it
+        later.
+      </p>
+    </div>
+
     <Button type="submit" class="w-full" disabled={submitting}>
       {submitting ? 'Creating…' : 'Create organisation'}
     </Button>

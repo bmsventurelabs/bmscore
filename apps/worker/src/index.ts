@@ -22,6 +22,10 @@ async function main(): Promise<void> {
   // outbox a guarantee rather than a best effort (plan.md §22).
   context.reconciler.start();
 
+  // Usage metering (plan.md §49). Independent of the queue for the same reason: it
+  // reads what already happened, so it has work to do even with nothing to consume.
+  context.usageAggregator.start();
+
   const consumer = context.queueUrl
     ? new QueueConsumer({ context, queueUrl: context.queueUrl })
     : undefined;

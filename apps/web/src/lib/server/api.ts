@@ -74,6 +74,31 @@ export interface OrganisationDetail {
   };
 }
 
+export interface TemplateView {
+  key: string;
+  name: string;
+  description: string;
+  collectionNames: string[];
+  agentName: string;
+  workflowName: string;
+  /** null when this organisation has never installed it. */
+  status: 'installing' | 'installed' | 'failed' | null;
+  installed_at: string | null;
+  error: string | null;
+}
+
+export interface UsageView {
+  organisation_id: string;
+  usage_date: string;
+  agent_runs: number;
+  workflow_runs: number;
+  records_written: number;
+  storage_bytes: number;
+  input_tokens: number;
+  output_tokens: number;
+  updated_at: string;
+}
+
 export interface DashboardView {
   organisation_id: string;
   role: string;
@@ -350,11 +375,42 @@ export const api = {
   getOrganisation: (session: Session, organisationId: string) =>
     apiFetch<OrganisationDetail>(session, `/api/organisations/${organisationId}`),
 
-  createOrganisation: (session: Session, name: string) =>
+  createOrganisation: (
+    session: Session,
+    name: string,
+    options: { capacityPolicy?: string } = {},
+  ) =>
     apiFetch<{ organisation: { organisation_id: string; name: string } }>(
       session,
       '/api/organisations',
-      { method: 'POST', body: JSON.stringify({ name }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          ...(options.capacityPolicy ? { capacityPolicy: options.capacityPolicy } : {}),
+        }),
+      },
+    ),
+
+  getUsage: (session: Session, organisationId: string) =>
+    apiFetch<{ usage_date: string; usage: UsageView | null }>(
+      session,
+      `/api/organisations/${organisationId}/usage`,
+    ),
+
+  // --- templates -----------------------------------------------------------
+
+  listTemplates: (session: Session, org: string) =>
+    apiFetch<{ templates: TemplateView[] }>(session, `/api/organisations/${org}/templates`),
+
+  installTemplate: (session: Session, org: string, templateKey: string) =>
+    apiFetch<{ template_key: string; status: string; mode: string }>(
+      session,
+      `/api/organisations/${org}/templates/${templateKey}/install`,
+      // `apiFetch` always sends `content-type: application/json`, and Fastify refuses
+      // that header with an empty body. The template key is in the path, so there is
+      // nothing to send — an empty object is the smallest valid body.
+      { method: 'POST', body: '{}' },
     ),
 
   getDashboard: (session: Session, organisationId: string) =>

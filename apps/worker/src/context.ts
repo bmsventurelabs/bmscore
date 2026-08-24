@@ -21,6 +21,7 @@ import { ApprovalService, WorkflowRunner } from '@bmscore/workflows';
 import {
   InMemoryEventPublisher,
   OutboxReconciler,
+  UsageAggregator,
   SqsEventPublisher,
   type EventPublisher,
 } from '@bmscore/events';
@@ -35,6 +36,7 @@ export interface WorkerContext {
   approvals: ApprovalService;
   publisher: EventPublisher;
   reconciler: OutboxReconciler;
+  usageAggregator: UsageAggregator;
   queueUrl?: string;
   region: string;
   stage: string;
@@ -106,6 +108,7 @@ export function buildWorkerContext(env: NodeJS.ProcessEnv = process.env): Worker
   agentRunnerRef.current = agentFactory;
 
   const reconciler = new OutboxReconciler({ connections, controlPlane, publisher, logger });
+  const usageAggregator = new UsageAggregator({ connections, controlPlane, logger });
 
   return {
     logger,
@@ -116,11 +119,13 @@ export function buildWorkerContext(env: NodeJS.ProcessEnv = process.env): Worker
     approvals,
     publisher,
     reconciler,
+    usageAggregator,
     ...(queueUrl ? { queueUrl } : {}),
     region,
     stage,
     async shutdown() {
       reconciler.stop();
+      usageAggregator.stop();
       await connections.drain();
     },
   };
