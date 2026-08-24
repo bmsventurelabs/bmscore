@@ -1,0 +1,34 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StartVerificationExecutions",
+      "Effect": "Allow",
+      "Action": ["states:StartExecution", "states:StopExecution"],
+      "Resource": "arn:aws:states:*:594202645018:stateMachine:bmscore-*"
+    },
+    {
+      "Sid": "WriteControlPlaneFixtures",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem"
+      ],
+      "Resource": "arn:aws:dynamodb:*:594202645018:table/bmscore-*"
+    },
+    {
+      "Sid": "IssueFixtureCognitoSessions",
+      "Effect": "Allow",
+      "Action": [
+        "cognito-idp:AdminCreateUser",
+        "cognito-idp:AdminSetUserPassword",
+        "cognito-idp:AdminInitiateAuth",
+        "cognito-idp:AdminConfirmSignUp",
+        "cognito-idp:AdminDeleteUser"
+      ],
+      "Resource": "arn:aws:cognito-idp:*:594202645018:userpool/*"
+    }
+  ]
+}

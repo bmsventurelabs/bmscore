@@ -191,3 +191,47 @@ shape of error as the `rds:CreateDBCluster` subnet-group case in `plan.md` A3.4.
 Bedrock also requires model access to be granted per account, under Bedrock → Model
 access in the console. `aws bedrock list-foundation-models --region af-south-1` shows
 what exists; it does not tell you what this account may invoke.
+
+## Phase 6 verification permissions
+
+`ReadOnlyAccess` plus `BmscoreCdkDeployer` is enough to **build** the platform and to
+read anything back. It is not enough to **drive** it, which is what the Phase 6
+verification scripts do — and the gap is not obvious, because the deployer can create a
+state machine it cannot start:
+
+```
+User: arn:aws:iam::594202645018:user/bmscore-deployer is not authorized to perform:
+states:StartExecution on resource: .../bmscore-dev-tenant-provisioning
+```
+
+That is `pnpm verify:provisioning-resilience` failing on its first call. Apply
+[`bmscore-phase6-verification-policy.json`](./bmscore-phase6-verification-policy.json)
+with **admin credentials**:
+
+```bash
+aws iam create-policy --policy-name BmscorePhase6Verification --policy-document file://infra/iam/bmscore-phase6-verification-policy.json
+```
+
+```bash
+aws iam attach-user-policy --user-name bmscore-deployer --policy-arn arn:aws:iam::594202645018:policy/BmscorePhase6Verification
+```
+
+Three grants, each tied to a script:
+
+| Grant                                | Needed by                                       | Why                                                                                                       |
+| ------------------------------------ | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `states:StartExecution` on `bmscore-*` | `verify:provisioning-resilience`                | Duplicate prevention is a Step Functions behaviour; proving it means starting an execution and being refused a second time. |
+| DynamoDB writes on `bmscore-*`         | `verify:provisioning-resilience`                | The conditional Tenant Registry write is the second idempotency layer, and it can only be tested by attempting it.          |
+| `cognito-idp:Admin*` on any pool       | `verify:cognito`, `verify:isolation` (live mode) | Both need real access tokens for fixture users, which means creating them and signing them in.                              |
+
+### Why the Cognito grant is not pinned to one pool
+
+The existing `CognitoAdminConfirm` inline policy names
+`af-south-1_ddorvvhOx` — a pool that no longer exists. The `dev` stage deploys with
+`DESTROY` removal policies, so every `infra:down` / `infra:up` cycle produces a **new**
+user pool with a new id, and any policy naming one by hand goes stale the first time the
+stack is recycled. That inline policy can be deleted; this one supersedes it.
+
+This is a real widening of scope, so it is worth being explicit: the grant is
+account-wide across user pools, and the account currently holds exactly one. Pin it to
+a specific pool id for a stage that is not torn down, where the id is stable.
