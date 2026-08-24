@@ -6,7 +6,7 @@
  * SQS, local development has no SQS, and tests want to assert on what was sent.
  */
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
-import type { Logger } from '@bmscore/shared';
+import { optionalEnv, type Logger } from '@bmscore/shared';
 import { messageDeduplicationId, messageGroupId, type QueueMessage } from './types.js';
 
 export interface EventPublisher {
@@ -20,13 +20,40 @@ export interface SqsEventPublisherOptions {
   logger?: Logger;
 }
 
+/**
+ * An SQS client, pointed at a local emulator when one is configured.
+ *
+ * Exactly the shape `createDynamoDocumentClient` already uses for DynamoDB Local: the
+ * SDK, the commands and the code paths are the production ones, and only the endpoint
+ * differs. That is what keeps local development meaningful (plan.md §53) without a
+ * second implementation of the messaging layer to keep in step.
+ */
+export function createSqsClient(env: NodeJS.ProcessEnv = process.env, region?: string): SQSClient {
+  /** Set to `http://localhost:9324` by docker-compose to target ElasticMQ. */
+  const endpoint = env.SQS_ENDPOINT;
+
+  return new SQSClient({
+    region: region ?? optionalEnv('AWS_REGION', 'af-south-1', env),
+    ...(endpoint
+      ? {
+          endpoint,
+          // ElasticMQ ignores these, but the SDK still requires a credential chain.
+          credentials: {
+            accessKeyId: optionalEnv('AWS_ACCESS_KEY_ID', 'local', env),
+            secretAccessKey: optionalEnv('AWS_SECRET_ACCESS_KEY', 'local', env),
+          },
+        }
+      : {}),
+  });
+}
+
 export class SqsEventPublisher implements EventPublisher {
   private readonly client: SQSClient;
   private readonly queueUrl: string;
   private readonly logger?: Logger;
 
   constructor(options: SqsEventPublisherOptions) {
-    this.client = options.client ?? new SQSClient(options.region ? { region: options.region } : {});
+    this.client = options.client ?? createSqsClient(process.env, options.region);
     this.queueUrl = options.queueUrl;
     this.logger = options.logger;
   }

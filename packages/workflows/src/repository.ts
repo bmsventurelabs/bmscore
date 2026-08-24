@@ -268,8 +268,18 @@ function toTrigger(row: RawTrigger): WorkflowTriggerRow {
   };
 }
 
+/**
+ * Always table-qualified.
+ *
+ * `findMatchingTriggers` joins `core.workflows`, which also has `id`, `created_at` and
+ * `updated_at`. An unqualified select list works fine against the single table and then
+ * fails only on the joined query — as `column reference "id" is ambiguous`, at run time,
+ * inside the worker. Qualifying everything means there is one column list and it is
+ * correct in both places.
+ */
 const TRIGGER_COLUMNS = `
-  id::text AS id, workflow_id::text AS workflow_id, trigger_type, config, is_enabled, external_id
+  t.id::text AS id, t.workflow_id::text AS workflow_id, t.trigger_type, t.config,
+  t.is_enabled, t.external_id
 `;
 
 export async function listTriggers(
@@ -277,7 +287,8 @@ export async function listTriggers(
   workflowId: number,
 ): Promise<WorkflowTriggerRow[]> {
   const result = await db.query<RawTrigger>(
-    `SELECT ${TRIGGER_COLUMNS} FROM core.workflow_triggers WHERE workflow_id = $1 ORDER BY id`,
+    `SELECT ${TRIGGER_COLUMNS} FROM core.workflow_triggers t
+      WHERE t.workflow_id = $1 ORDER BY t.id`,
     [workflowId],
   );
   return result.rows.map(toTrigger);
@@ -293,9 +304,12 @@ export async function createTrigger(
   },
 ): Promise<WorkflowTriggerRow> {
   const result = await db.query<RawTrigger>(
-    `INSERT INTO core.workflow_triggers (workflow_id, trigger_type, config, is_enabled)
-     VALUES ($1, $2, $3::jsonb, $4)
-     RETURNING ${TRIGGER_COLUMNS}`,
+    `WITH t AS (
+       INSERT INTO core.workflow_triggers (workflow_id, trigger_type, config, is_enabled)
+       VALUES ($1, $2, $3::jsonb, $4)
+       RETURNING *
+     )
+     SELECT ${TRIGGER_COLUMNS} FROM t`,
     [
       input.workflowId,
       input.triggerType,

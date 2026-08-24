@@ -14,7 +14,12 @@
  *   4. a redelivered trigger event does not start a second run.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { MetadataCache, RecordEngine, SchemaManager, CreateCollectionSchema } from '@bmscore/records';
+import {
+  MetadataCache,
+  RecordEngine,
+  SchemaManager,
+  CreateCollectionSchema,
+} from '@bmscore/records';
 import type { Actor, CollectionMetadata } from '@bmscore/records';
 import { boundQueryable } from '@bmscore/records';
 import { WorkflowRunner } from '../src/workflow-runner.js';

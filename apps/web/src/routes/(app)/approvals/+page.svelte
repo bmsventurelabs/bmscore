@@ -27,7 +27,9 @@
 </p>
 
 {#if form?.error}
-  <p class="border-destructive/40 bg-destructive/10 text-destructive mt-4 rounded-md border px-3 py-2 text-sm">
+  <p
+    class="border-destructive/40 bg-destructive/10 text-destructive mt-4 rounded-md border px-3 py-2 text-sm"
+  >
     {form.error}
   </p>
 {:else if form && 'decided' in form && form.decided}
@@ -61,7 +63,12 @@
           </div>
         </div>
 
-        <form method="POST" action="?/decide" use:enhance class="mt-3 flex flex-wrap items-end gap-2">
+        <form
+          method="POST"
+          action="?/decide"
+          use:enhance
+          class="mt-3 flex flex-wrap items-end gap-2"
+        >
           <input type="hidden" name="id" value={approval.id} />
           <label class="min-w-48 flex-1 text-sm">
             <span class="sr-only">Note</span>

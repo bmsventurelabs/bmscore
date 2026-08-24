@@ -14,10 +14,10 @@
 import {
   DeleteMessageCommand,
   ReceiveMessageCommand,
-  SQSClient,
   type Message,
+  type SQSClient,
 } from '@aws-sdk/client-sqs';
-import type { QueueMessage } from '@bmscore/events';
+import { createSqsClient, type QueueMessage } from '@bmscore/events';
 import type { WorkerContext } from './context.js';
 import { handleMessage } from './handlers.js';
 
@@ -42,7 +42,7 @@ export class QueueConsumer {
   constructor(options: QueueConsumerOptions) {
     this.context = options.context;
     this.queueUrl = options.queueUrl;
-    this.client = options.client ?? new SQSClient({ region: options.context.region });
+    this.client = options.client ?? createSqsClient(process.env, options.context.region);
     this.batchSize = options.batchSize ?? 10;
     this.waitTimeSeconds = options.waitTimeSeconds ?? 20;
   }

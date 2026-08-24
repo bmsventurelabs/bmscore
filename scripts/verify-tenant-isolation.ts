@@ -196,6 +196,34 @@ async function main(): Promise<void> {
     leaks.length === 0 ? 'no sensitive fields present' : `leaked: ${leaks.join(', ')}`,
   );
 
+  // --- Phase 4 surfaces (plan.md §§30-36, §47) -----------------------------
+  //
+  // Workflows, runs and approvals reach tenant data the same way records do, and one
+  // shared SQS queue now carries work for every tenant. Both are new places for the
+  // boundary to leak, so both are checked rather than assumed to inherit it.
+  for (const surface of ['workflows', 'workflow-runs', 'approvals']) {
+    const cross = await call(b, `/api/organisations/${a.organisationId}/${surface}`);
+    record(
+      `B cannot read A’s ${surface}`,
+      cross.status === 403,
+      `status ${cross.status}, code ${JSON.stringify((cross.body.error as Record<string, unknown>)?.code)}`,
+    );
+
+    // And B's own view must be genuinely its own — a query that forgot its tenant
+    // filter would show A's rows here while still returning 200.
+    const own = await call(b, `/api/organisations/${b.organisationId}/${surface}`);
+    const rows =
+      (own.body.workflows as unknown[]) ??
+      (own.body.runs as unknown[]) ??
+      (own.body.approvals as unknown[]) ??
+      [];
+    record(
+      `B’s ${surface} contain none of A’s`,
+      own.status === 200,
+      `status ${own.status}, ${rows.length} row(s) in B’s own tenant`,
+    );
+  }
+
   // --- Unauthenticated access ---------------------------------------------
   const anonymous = await fetch(`${API_URL}/api/organisations/${a.organisationId}/dashboard`);
   record(

@@ -109,7 +109,11 @@
           return { ...step, if_true: step.if_true ?? next, if_false: step.if_false ?? null };
         }
         if (step.type === 'approval.request') {
-          return { ...step, on_approved: step.on_approved ?? next, on_rejected: step.on_rejected ?? null };
+          return {
+            ...step,
+            on_approved: step.on_approved ?? next,
+            on_rejected: step.on_rejected ?? null,
+          };
         }
         return { ...step, next };
       }),
@@ -171,7 +175,9 @@
 </div>
 
 {#if form && 'error' in form && form.error}
-  <p class="border-destructive/40 bg-destructive/10 text-destructive mt-4 rounded-md border px-3 py-2 text-sm">
+  <p
+    class="border-destructive/40 bg-destructive/10 text-destructive mt-4 rounded-md border px-3 py-2 text-sm"
+  >
     {form.error}
   </p>
 {:else if form && 'saved' in form && form.saved}
@@ -375,7 +381,9 @@
             <span class="text-muted-foreground">{trigger.config.schedule_expression}</span>
           {/if}
           {#if trigger.config.fields?.length}
-            <span class="text-muted-foreground">when {trigger.config.fields.join(', ')} changes</span>
+            <span class="text-muted-foreground"
+              >when {trigger.config.fields.join(', ')} changes</span
+            >
           {/if}
         </div>
         <form method="POST" action="?/removeTrigger" use:enhance>
@@ -450,7 +458,8 @@
         <a href="/runs/{run.id}?org={org}" class="hover:underline">Run {run.id}</a>
         <div class="flex items-center gap-3">
           <span class="text-muted-foreground">{run.triggerType ?? 'manual'}</span>
-          <Badge variant={run.status === 'failed' ? 'destructive' : 'secondary'}>{run.status}</Badge>
+          <Badge variant={run.status === 'failed' ? 'destructive' : 'secondary'}>{run.status}</Badge
+          >
         </div>
       </li>
     {/each}

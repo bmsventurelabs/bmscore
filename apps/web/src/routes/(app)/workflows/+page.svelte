@@ -26,7 +26,9 @@
 </div>
 
 {#if form?.error}
-  <p class="border-destructive/40 bg-destructive/10 text-destructive mt-4 rounded-md border px-3 py-2 text-sm">
+  <p
+    class="border-destructive/40 bg-destructive/10 text-destructive mt-4 rounded-md border px-3 py-2 text-sm"
+  >
     {form.error}
   </p>
 {/if}
@@ -66,10 +68,7 @@
     {#each data.workflows as workflow (workflow.key)}
       <li class="flex items-center justify-between gap-4 px-4 py-3">
         <div class="min-w-0">
-          <a
-            href="/workflows/{workflow.key}?org={org}"
-            class="font-medium hover:underline"
-          >
+          <a href="/workflows/{workflow.key}?org={org}" class="font-medium hover:underline">
             {workflow.name}
           </a>
           {#if workflow.description}

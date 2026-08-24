@@ -66,7 +66,12 @@ export function buildWorkerContext(env: NodeJS.ProcessEnv = process.env): Worker
   }
 
   const metadata = new MetadataCache();
-  const recordEngine = new RecordEngine({ connections, metadata, logger, eventPublisher: publisher });
+  const recordEngine = new RecordEngine({
+    connections,
+    metadata,
+    logger,
+    eventPublisher: publisher,
+  });
 
   // The worker runs agents inside workflow steps, which is what Appendix C7 flagged as
   // missing: an HTTP request is the wrong place for work that must survive a restart.

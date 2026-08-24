@@ -17,7 +17,12 @@ import { resolveSystemTenantRuntime } from '@bmscore/tenant-runtime';
 import type { Actor } from '@bmscore/records';
 import { boundQueryable } from '@bmscore/records';
 import { findMatchingTriggers } from '@bmscore/workflows';
-import type { QueueMessage, RecordEventMessage, ScheduleFireMessage, WorkflowResumeMessage } from '@bmscore/events';
+import type {
+  QueueMessage,
+  RecordEventMessage,
+  ScheduleFireMessage,
+  WorkflowResumeMessage,
+} from '@bmscore/events';
 import type { WorkerContext } from './context.js';
 
 /** Work the platform initiates on its own behalf (plan.md §48 lists it as an actor). */

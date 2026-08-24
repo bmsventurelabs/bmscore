@@ -18,7 +18,9 @@
   const tone = (status: string) =>
     status === 'failed' ? 'destructive' : status === 'succeeded' ? 'default' : 'secondary';
 
-  const output = $derived(data.run.output as { completed?: string[]; results?: Record<string, unknown> } | null);
+  const output = $derived(
+    data.run.output as { completed?: string[]; results?: Record<string, unknown> } | null,
+  );
   const completed = $derived(output?.completed ?? []);
   const totalTokens = $derived(data.agent_runs.reduce((sum, r) => sum + r.total_tokens, 0));
 </script>

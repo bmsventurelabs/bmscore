@@ -1,9 +1,12 @@
 # Local development stack (plan.md §53).
 #
-# Two containers only. Postgres stands in for the per-tenant Aurora clusters —
+# Three containers. Postgres stands in for the per-tenant Aurora clusters —
 # `pnpm dev:seed-tenant` creates one database per fixture organisation, which is
 # enough to exercise the isolation rules locally. DynamoDB Local backs the control
 # plane through the identical SDK calls used in production; only the endpoint differs.
+# ElasticMQ does the same for SQS, including FIFO queues with message groups and
+# deduplication — so the local event path is the production one rather than an
+# in-process shortcut that would leave the queue's behaviour untested until deployment.
 #
 # Cognito is not emulated. The dev JWT shim in @bmscore/auth issues tokens with the
 # same claim shape, so the verification code path under test is the real one.
@@ -40,6 +43,14 @@ services:
       - '8000:8000'
     volumes:
       - dynamodb-data:/home/dynamodblocal/data
+
+  sqs:
+    image: softwaremill/elasticmq-native:latest
+    container_name: bmscore-sqs
+    ports:
+      - '9324:9324'
+    volumes:
+      - ./scripts/elasticmq.conf:/opt/elasticmq.conf:ro
 
 volumes:
   postgres-data:

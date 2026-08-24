@@ -43,7 +43,8 @@ export const actions: Actions = {
       });
       redirect(303, `/workflows/${workflow.key}?org=${org}`);
     } catch (error) {
-      if (error instanceof ApiRequestError) return fail(error.status, { error: error.message, name });
+      if (error instanceof ApiRequestError)
+        return fail(error.status, { error: error.message, name });
       throw error;
     }
   },
