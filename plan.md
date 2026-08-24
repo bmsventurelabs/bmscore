@@ -3053,3 +3053,267 @@ table from the browser with no redeployment.
 Isolation re-checked on the new routes: organisation B receives an identical
 `tenant_access_denied` for organisation A's collections, fields and records, whether or
 not the organisation exists.
+
+---
+
+# APPENDIX C — Phase 3 Implementation Record
+
+Added after Phase 3 was built and verified against local PostgreSQL, a running API and
+live AWS discovery calls.
+
+**Append-only, like Appendices A and B.** Line numbers in the body above are cited
+throughout the source; inserting into it would silently rot those citations.
+
+---
+
+## C1. The provider changed: Bedrock, not OpenRouter
+
+§4 and §23 name OpenRouter as "the default and only AI provider for MVP". Phase 3 ships
+on **Amazon Bedrock** instead. This is the largest deviation in the project so far and
+was taken deliberately, on cost, latency and operational grounds:
+
+- **No egress.** OpenRouter is on the public internet and has no VPC endpoint. Reaching
+  it would have required the NAT Gateway that A3.1 budgeted for — roughly $32/month per
+  AZ plus per-GB processing, billed whether or not a single agent runs. Bedrock has an
+  interface endpoint (see C3).
+- **No key.** `OPENROUTER_API_KEY` disappears entirely. Requests are SigV4-signed by the
+  ECS task role, so there is no secret to provision, rotate, scope or keep out of logs —
+  and §54's "OpenRouter key never reaches browser" becomes vacuously true.
+- **No markup**, and usage lands in the same AWS bill as everything else, which §49's
+  cost-attribution tagging already covers.
+
+Everything §23-§24 asked of the provider integration still holds and is implemented:
+`ModelFactory` is the only place a model is constructed, no model slug is hard-coded in
+application code, the allowlist is operator-controlled, capability is recorded rather
+than inferred, and per-run usage is captured.
+
+What is genuinely lost: OpenRouter's breadth. The allowlist is Anthropic-only, because
+that is what `af-south-1` offers. If a non-Anthropic model becomes a requirement,
+`ModelFactory` is the single seam — but the NAT question returns with it.
+
+---
+
+## C2. AWS's published region table is wrong
+
+`docs.aws.amazon.com/bedrock/latest/userguide/models-region-compatibility.html` lists
+**one** model for `af-south-1` (Claude Opus 5, Global only). Planning on that basis
+would have produced a single-model MVP and a NAT Gateway for everything else.
+
+The API disagrees:
+
+```text
+aws bedrock list-foundation-models --region af-south-1
+  → Opus 5, Opus 4.8, Opus 4.7, Opus 4.6, Opus 4.5,
+    Sonnet 5, Sonnet 4.6, Sonnet 4.5, Haiku 4.5, Fable 5   (all INFERENCE_PROFILE)
+
+aws bedrock list-inference-profiles --region af-south-1
+  → global.anthropic.*  ACTIVE  SYSTEM_DEFINED   (one per model)
+```
+
+This is §5's Research Rule (line 208, "verify region availability") earning its place a
+second time, and sharpening it: **query the API, not the documentation.** A3.4 recorded
+the same lesson for Aurora versions.
+
+Two consequences the code depends on:
+
+- Every Anthropic model in this region is `INFERENCE_PROFILE`-only. There is no
+  `ON_DEMAND` form, so `packages/agents/src/models.ts` stores `global.*` profile ids.
+  A bare foundation-model id fails at invocation.
+- The catalogue is a real allowlist, satisfying §24 rather than working around it.
+
+---
+
+## C3. No NAT Gateway — A3.1's prediction did not come true
+
+A3.1 stated: "**Phase 3 will break this.** OpenRouter is on the public internet and has
+no VPC endpoint. Either add a NAT gateway for the worker's subnets or route egress some
+other way — budget for it."
+
+It did not break. `com.amazonaws.af-south-1.bedrock-runtime` exists in all three AZs and
+is now the ninth interface endpoint in `infra/cdk/lib/network-stack.ts`.
+
+The reason a _global_ inference profile still works over a _regional_ endpoint is worth
+stating, because it looks wrong at first glance: the client always addresses the
+regional endpoint, and AWS performs the cross-region routing on its own side. No
+client-side egress is involved at any point.
+
+**The isolated subnets still have no route to the internet, and nothing needs one.**
+
+---
+
+## C4. The IAM grant needs three ARNs, one with an empty region
+
+Granting `bedrock:InvokeModel` on the inference-profile ARN alone is **not sufficient**.
+AWS authorises a system-defined profile against both the profile and the foundation
+model behind it, and for a `global.*` profile the foundation-model ARN has **no region**
+— routing picks one at request time, so none can be named:
+
+```text
+arn:aws:bedrock:af-south-1:<account>:inference-profile/global.anthropic.*
+arn:aws:bedrock:af-south-1::foundation-model/anthropic.*
+arn:aws:bedrock:::foundation-model/anthropic.*          ← empty region
+```
+
+Omitting the third produces an `AccessDeniedException` naming a resource the policy
+author never referenced — the same failure shape as A3.4's `rds:CreateDBCluster` subnet
+group. `SharedComputeStack.grantBedrockAccess` grants all three;
+`normaliseModelError` turns the resulting error into a message that names this cause
+specifically, because the generic one sends the reader to the wrong place.
+
+---
+
+## C5. Decisions the specification left open
+
+### C5.1 The checkpointer borrows the tenant's existing pool
+
+`PostgresSaver` offers `fromConnString`, which every tutorial uses. Taking it would have
+opened a **second, unmanaged connection pool per tenant**, invisible to
+`TenantConnectionManager` and therefore outside every limit §11 (lines 499-529)
+establishes — bounded size, LRU eviction, idle timeout, graceful drain.
+
+Its `constructor(pool, serde, options)` overload takes an existing `pg.Pool`, so
+checkpoint traffic obeys the same limits as everything else. `options.schema` targets
+the tenant's `langgraph` schema, which `0001_core_schema.sql` created as an empty
+namespace for exactly this purpose. Line 588's prohibition is respected in full: nothing
+in this repository describes LangGraph's internal tables; `setup()` creates them.
+
+### C5.2 Editing writes a draft; publishing makes it live
+
+§25 versions agents but does not say what an edit does. It writes a **draft**, and only
+`publishAgent` changes what runs. Without that rule, a published agent's behaviour would
+change the instant someone typed into a form, and the Publish button would mean nothing.
+
+`AgentFactory` runs the published version only — including from the Test button, so what
+is tested is what tenants get.
+
+### C5.3 Permissions resolve once per run
+
+Grants are loaded once in `AgentFactory.resolve` and re-checked in memory by every tool
+invocation, satisfying §28's "every invocation independently verifies" without a
+database round trip per tool call.
+
+The trade is that a permission change takes effect on the next run, not mid-conversation.
+A conversation whose capabilities shifted halfway through would be harder to reason
+about — and to audit — than one consistent from start to finish.
+
+### C5.4 Six tools, and no delete
+
+§28 lists exactly six record tools and does not include delete. That is followed
+literally: `core.agent_collection_permissions.can_delete` is still honoured by
+`PermissionSet`, so granting it is harmless, but **no tool consumes it** and an agent
+cannot destroy a record in this MVP.
+
+`startWorkflow`, `getWorkflowRun` and `requestApproval` are absent for a different
+reason: `packages/workflows` is a Phase 4 stub, and building them now would mean
+building Phase 4 early.
+
+### C5.5 `core.agent_runs` is new
+
+§24 lines 1037-1045 require per-run capture of model, tokens and provider metadata, and
+nothing in §12's table list can hold it — `agent_threads` records thread identity only,
+and `tenant_usage_daily` (Phase 5) is an aggregate needing a per-run source. Migration
+`0004` adds it, alongside the `status`, `agent_type` and `published_version_id` columns
+§25 specifies that `0001` did not have, and renames `system_prompt` to `instructions`
+per line 1081. The same amend-an-early-table pattern as `0003`.
+
+---
+
+## C6. Environment facts discovered by building
+
+### C6.1 Two tenant-creation paths, both needing the checkpointer
+
+`apps/provisioning-task` (AWS) and `scripts/dev-seed-tenant.ts` (local) both create
+tenant databases, and the local one bypasses provisioning entirely. Adding
+`setupLangGraphPersistence` to only one would have produced a system that worked when
+deployed and failed locally, or the reverse. It lives in `@bmscore/tenant-db` beside
+`runTenantMigrations` because both callers already depend on that package and neither
+should pull in an agent runtime to finish a schema.
+
+### C6.2 SSE has to be written to `reply.raw`
+
+Fastify's normal return-a-value path buffers, which makes a streaming agent look like a
+slow one. Headers must be flushed before the first event or the browser's reader
+delivers nothing. `X-Accel-Buffering: no` is set for the same reason at the proxy layer
+— CloudFront or the ALB is otherwise free to buffer the whole body.
+
+A refusal must therefore happen _before_ the stream opens: once headers are sent the
+status is committed to 200. Thread ownership is checked first, for that reason.
+
+### C6.3 The browser cannot call the API directly
+
+The access token lives in an httpOnly cookie, and `EventSource` can issue only GETs with
+no body. The Test panel posts to a SvelteKit endpoint which attaches the token
+server-side and returns the upstream `response.body` **unread** — the same stream, not a
+copy, so back-pressure still reaches the model.
+
+### C6.4 `z.record()` is a poor tool parameter
+
+Several providers reject a JSON Schema object with no declared properties. Record values
+are restated as an explicit `additionalProperties` object in the tool schema — same
+accepted shape, valid for tool calling.
+
+### C6.5 Local development needs real AWS credentials now
+
+`dev:seed-tenant` prints `AWS_ACCESS_KEY_ID=local` for DynamoDB Local. Bedrock will not
+accept those. DynamoDB Local ignores credentials entirely, so the fix is to omit them
+and let the default provider chain supply the developer's real profile — one set of
+credentials serves both.
+
+Note also that `apps/api` has **no dotenv loader**, despite the README implying
+`apps/api/.env` is read. The variables must be exported into the environment.
+
+---
+
+## C7. Still open — carried into later phases
+
+- **Agent runs execute in the API process.** Fine for the Test screen. Phase 4's
+  workflows run agents from the worker, where SQS already provides the durability that
+  an HTTP request cannot.
+- **`TenantExecutionPolicy` (§38) is not implemented.** There is no cap on concurrent
+  agent runs per tenant, so one tenant can currently monopolise API capacity. §38 allows
+  this for MVP, but it is a real gap before launch.
+- **Usage is recorded but not aggregated.** `core.agent_runs` fills; nothing yet rolls
+  it into `tenant_usage_daily` (Phase 5, §49).
+- **No cost figures.** `cost_usd` exists on `core.agent_runs` and is never written —
+  Bedrock does not return per-request pricing, so it needs a rate table.
+- **The model catalogue is hand-maintained.** Verified against the API on 2026-08-24,
+  but nothing re-checks it. A model retired by AWS fails at invocation.
+- **Threads are never pruned.** Checkpoints accumulate in the `langgraph` schema for the
+  life of the tenant. Phase 4's job runner is the natural home for a sweep.
+- **`apps/web` still has no component or end-to-end tests** (carried from B4). The Test
+  panel's SSE parsing is the most logic yet written without them.
+
+---
+
+## C8. Phase 3 acceptance evidence
+
+The Phase 3 criterion (lines 2384-2401) is encoded as an executable check in
+`packages/agents/test/tool-registry.test.ts`, driving the real tools against real
+PostgreSQL rather than through a model — a model might simply decline to call the tool
+under test, making a green run meaningless.
+
+```text
+granted     Work Orders read/update · Assets read
+ungranted   Payroll (all actions)
+
+list_collections      → ["assets", "work_orders"]        Payroll absent
+describe_collection   → work_orders field keys           payroll → ForbiddenError
+find_records          → filter priority=Critical → 1 row payroll → ForbiddenError
+update_record         → work_orders status → "Done"      assets  → ForbiddenError
+create_record         → work_orders → ForbiddenError     (read/update only)
+delete_record         → tool does not exist
+refusal               → payroll rows untouched (count still 1)
+```
+
+Verified against a live API on the local stack: migration `0004` applied, LangGraph
+created `checkpoints`, `checkpoint_blobs`, `checkpoint_writes` and
+`checkpoint_migrations` in the tenant's own `langgraph` schema, the model allowlist
+served six models, and an agent was created, granted, published and streamed to over
+SSE.
+
+**Not yet verified: a live model invocation.** `bmscore-deployer` lacks
+`bedrock:InvokeModel` and cannot grant it to itself — its IAM access is scoped to
+`cdk-hnb659fds-*`. The stream reached Bedrock and returned the normalised
+authorisation error, which exercises every layer except the model call itself. Apply
+`infra/iam/bmscore-bedrock-invoke-policy.json` with admin credentials to close this;
+see `infra/iam/README.md`.

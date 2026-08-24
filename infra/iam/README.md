@@ -141,3 +141,53 @@ aws iam create-policy-version --policy-arn arn:aws:iam::594202645018:policy/Bmsc
 ```
 
 Run it with **admin credentials** — a deployer key cannot widen its own policy.
+
+## Bedrock permissions (Phase 3)
+
+Phase 3 runs agents on Amazon Bedrock. Two different identities need invoke access, and
+only one of them is handled automatically.
+
+**The ECS task role — automatic.** `SharedComputeStack.grantBedrockAccess` attaches the
+policy to the API task role at deploy time. Nothing to do.
+
+**Your local dev user — manual.** Running `pnpm --filter @bmscore/api dev` and talking to
+an agent signs Bedrock calls with _your_ credentials. `bmscore-deployer` does not have
+`bedrock:InvokeModel`, and it cannot grant itself the permission: its IAM access is
+scoped to `cdk-hnb659fds-*`. Apply
+[`bmscore-bedrock-invoke-policy.json`](./bmscore-bedrock-invoke-policy.json) with
+**admin credentials**:
+
+```bash
+aws iam create-policy --policy-name BmscoreBedrockInvoke --policy-document file://infra/iam/bmscore-bedrock-invoke-policy.json
+```
+
+```bash
+aws iam attach-user-policy --user-name bmscore-deployer --policy-arn arn:aws:iam::594202645018:policy/BmscoreBedrockInvoke
+```
+
+Without it, an agent run fails with `service_unavailable` and a message naming this
+exact cause. Everything else — creating agents, granting permissions, publishing,
+threads — works without it.
+
+### The empty-region ARN
+
+The allowlisted models are invoked through `global.*` **system-defined inference
+profiles**, and AWS authorises those against both the profile _and_ the foundation model
+behind it. Three resource ARNs are therefore required, not one:
+
+```text
+arn:aws:bedrock:af-south-1:<account>:inference-profile/global.anthropic.*
+arn:aws:bedrock:af-south-1::foundation-model/anthropic.*
+arn:aws:bedrock:::foundation-model/anthropic.*          ← note the empty region
+```
+
+The third is the one that is easy to miss. A global profile routes to whichever region
+has capacity, so no single region can be named in the foundation-model ARN. Omitting it
+produces an `AccessDeniedException` naming a resource you never referenced — the same
+shape of error as the `rds:CreateDBCluster` subnet-group case in `plan.md` A3.4.
+
+### Model access
+
+Bedrock also requires model access to be granted per account, under Bedrock → Model
+access in the console. `aws bedrock list-foundation-models --region af-south-1` shows
+what exists; it does not tell you what this account may invoke.

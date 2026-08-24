@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-sfn": "^3.1116.0",
+    "@bmscore/agents": "workspace:*",
     "@bmscore/auth": "workspace:*",
     "@bmscore/control-plane": "workspace:*",
     "@bmscore/files": "workspace:*",

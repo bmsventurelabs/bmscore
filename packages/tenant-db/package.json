@@ -20,6 +20,7 @@
     "@aws-sdk/client-secrets-manager": "^3.1116.0",
     "@bmscore/shared": "workspace:*",
     "@bmscore/tenant-runtime": "workspace:*",
+    "@langchain/langgraph-checkpoint-postgres": "^1.0.5",
     "lru-cache": "^11.5.2",
     "node-pg-migrate": "^9.0.0",
     "pg": "^8.23.0",

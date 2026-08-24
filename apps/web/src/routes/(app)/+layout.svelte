@@ -6,6 +6,7 @@
   import { toggleMode } from 'mode-watcher';
   import HouseIcon from '@lucide/svelte/icons/house';
   import DatabaseIcon from '@lucide/svelte/icons/database';
+  import BotIcon from '@lucide/svelte/icons/bot';
   import SettingsIcon from '@lucide/svelte/icons/settings';
   import ChevronsUpDownIcon from '@lucide/svelte/icons/chevrons-up-down';
   import SunIcon from '@lucide/svelte/icons/sun';
@@ -14,13 +15,14 @@
   let { data, children } = $props();
 
   /*
-   * Agents, Workflows, Runs and Approvals are Phase 3/4. plan.md §43 lists them, but a
-   * nav item leading to an empty page is worse than no nav item, so they arrive with
-   * the features.
+   * Workflows, Runs and Approvals are Phase 4. plan.md §43 lists them, but a nav item
+   * leading to an empty page is worse than no nav item, so they arrive with the
+   * features. Agents landed in Phase 3.
    */
   const links = [
     { href: '/dashboard', label: 'Home', icon: HouseIcon },
     { href: '/data', label: 'Data', icon: DatabaseIcon },
+    { href: '/agents', label: 'Agents', icon: BotIcon },
     { href: '/settings', label: 'Settings', icon: SettingsIcon },
   ];
 

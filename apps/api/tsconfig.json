@@ -27,6 +27,9 @@
     },
     {
       "path": "../../packages/files"
+    },
+    {
+      "path": "../../packages/agents"
     }
   ]
 }

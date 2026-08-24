@@ -185,6 +185,64 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+// --- agents (plan.md §25-§29) -------------------------------------------------
+
+export interface ModelOption {
+  key: string;
+  label: string;
+  tier: 'fast' | 'balanced' | 'frontier';
+  default: boolean;
+}
+
+export interface AgentVersionView {
+  id: number;
+  version: number;
+  instructions: string;
+  model: string;
+  config: { memoryEnabled?: boolean; temperature?: number };
+}
+
+export interface AgentSummaryView {
+  id: number;
+  key: string;
+  name: string;
+  description: string | null;
+  status: 'draft' | 'published' | 'archived';
+  publishedVersion: number | null;
+  latestVersion: number | null;
+  updatedAt: string;
+}
+
+export interface AgentPermissionView {
+  collectionKey: string;
+  collectionName: string;
+  canRead: boolean;
+  canCreate: boolean;
+  canUpdate: boolean;
+  canDelete: boolean;
+}
+
+export interface AgentDetailView extends AgentSummaryView {
+  draft: AgentVersionView | null;
+  published: AgentVersionView | null;
+  permissions: AgentPermissionView[];
+}
+
+export interface AgentThreadView {
+  id: number;
+  threadId: string;
+  title: string | null;
+  updatedAt: string;
+}
+
+export interface PermissionGrantPayload {
+  collection: string;
+  read: boolean;
+  create: boolean;
+  update: boolean;
+  delete: boolean;
+}
+
 export const api = {
   listOrganisations: (session: Session) =>
     apiFetch<{ organisations: OrganisationSummary[] }>(session, '/api/organisations'),
@@ -322,4 +380,82 @@ export const api = {
 
   deleteFile: (session: Session, org: string, fileId: string) =>
     apiFetch<void>(session, `/api/organisations/${org}/files/${fileId}`, { method: 'DELETE' }),
+
+  // --- agents --------------------------------------------------------------
+
+  listModels: (session: Session, org: string) =>
+    apiFetch<{ models: ModelOption[] }>(session, `/api/organisations/${org}/agents/models`),
+
+  listAgents: (session: Session, org: string) =>
+    apiFetch<{ agents: AgentSummaryView[] }>(session, `/api/organisations/${org}/agents`),
+
+  getAgent: (session: Session, org: string, key: string) =>
+    apiFetch<{ agent: AgentDetailView }>(
+      session,
+      `/api/organisations/${org}/agents/${encodeURIComponent(key)}`,
+    ),
+
+  createAgent: (
+    session: Session,
+    org: string,
+    input: { name: string; description?: string | null; instructions?: string; model?: string },
+  ) =>
+    apiFetch<{ agent: AgentDetailView }>(session, `/api/organisations/${org}/agents`, json(input)),
+
+  updateAgent: (
+    session: Session,
+    org: string,
+    key: string,
+    input: {
+      name?: string;
+      description?: string | null;
+      instructions?: string;
+      model?: string;
+      config?: Record<string, unknown>;
+    },
+  ) =>
+    apiFetch<{ agent: AgentDetailView }>(
+      session,
+      `/api/organisations/${org}/agents/${encodeURIComponent(key)}`,
+      { ...json(input), method: 'PATCH' },
+    ),
+
+  publishAgent: (session: Session, org: string, key: string) =>
+    apiFetch<{ agent: AgentDetailView }>(
+      session,
+      `/api/organisations/${org}/agents/${encodeURIComponent(key)}/publish`,
+      { method: 'POST' },
+    ),
+
+  archiveAgent: (session: Session, org: string, key: string) =>
+    apiFetch<{ agent: AgentDetailView }>(
+      session,
+      `/api/organisations/${org}/agents/${encodeURIComponent(key)}/archive`,
+      { method: 'POST' },
+    ),
+
+  setAgentPermissions: (
+    session: Session,
+    org: string,
+    key: string,
+    grants: PermissionGrantPayload[],
+  ) =>
+    apiFetch<{ permissions: AgentPermissionView[] }>(
+      session,
+      `/api/organisations/${org}/agents/${encodeURIComponent(key)}/permissions`,
+      { ...json({ grants }), method: 'PUT' },
+    ),
+
+  listThreads: (session: Session, org: string, key: string) =>
+    apiFetch<{ threads: AgentThreadView[] }>(
+      session,
+      `/api/organisations/${org}/agents/${encodeURIComponent(key)}/threads`,
+    ),
+
+  createThread: (session: Session, org: string, key: string) =>
+    apiFetch<{ thread: AgentThreadView }>(
+      session,
+      `/api/organisations/${org}/agents/${encodeURIComponent(key)}/threads`,
+      json({}),
+    ),
 };

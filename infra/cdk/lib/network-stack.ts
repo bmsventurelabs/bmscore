@@ -5,11 +5,18 @@
  * isolation is enforced at the database and credential layer, not the network layer,
  * so a single well-segmented VPC is both sufficient and dramatically cheaper.
  *
- * Cost note: this stack deliberately provisions **no NAT Gateway**. Phase 1 has no
- * outbound-internet requirement (OpenRouter arrives in Phase 3), and a NAT Gateway
- * bills hourly whether or not traffic flows. Everything the tasks need — ECR, S3,
- * Secrets Manager, CloudWatch Logs, DynamoDB, Step Functions — is reached through
- * VPC endpoints instead, which are also the more private path.
+ * Cost note: this stack deliberately provisions **no NAT Gateway**. A NAT Gateway bills
+ * hourly whether or not traffic flows. Everything the tasks need — ECR, S3, Secrets
+ * Manager, CloudWatch Logs, DynamoDB, Step Functions, Cognito, Bedrock — is reached
+ * through VPC endpoints instead, which are also the more private path.
+ *
+ * Phase 3 was expected to end this: plan.md §4 named OpenRouter, which is on the public
+ * internet and has no VPC endpoint, and A3.1 of the Phase 1 appendix budgeted for a NAT
+ * Gateway here. Moving the AI provider to Amazon Bedrock removed the requirement
+ * entirely — `bedrock-runtime` has an interface endpoint in af-south-1, and every model
+ * in the allowlist is reachable through it via a `global.*` inference profile. The
+ * zero-egress property is preserved: **nothing in the isolated subnets can reach the
+ * public internet, and nothing needs to.**
  */
 import { Stack, type StackProps } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
@@ -100,6 +107,12 @@ export class NetworkStack extends Stack {
       // fail at startup, which surfaces as an ECS circuit-breaker rollback rather
       // than anything mentioning Cognito.
       CognitoIdp: ec2.InterfaceVpcEndpointAwsService.COGNITO_IDP,
+      // Phase 3's AI provider. This one endpoint covers the entire model allowlist:
+      // every model is invoked through a `global.*` inference profile, which is
+      // addressed at the *regional* bedrock-runtime endpoint — AWS does the
+      // cross-region routing on its own side of the connection, so no client-side
+      // egress is involved. Verified present in all three af-south-1 AZs.
+      BedrockRuntime: ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME,
     };
 
     for (const [id_, service] of Object.entries(interfaceEndpoints)) {

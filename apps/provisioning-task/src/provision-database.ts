@@ -22,6 +22,7 @@ import {
   executeFormatted,
   runTenantMigrations,
   schemaVersionFrom,
+  setupLangGraphPersistence,
 } from '@bmscore/tenant-db';
 import type { TaskInput } from './config.js';
 
@@ -176,17 +177,24 @@ export async function provisionTenantDatabase(
 
   // Migrations run *as the application role* so every schema and table it creates is
   // owned by the identity the API will later connect as.
+  const appConnection = {
+    host: input.writerEndpoint,
+    port: input.port,
+    database: input.databaseName,
+    user: credentials.username,
+    password: credentials.password,
+    ssl: auroraTlsOptions(),
+  };
+
   const applied = await runTenantMigrations({
-    connection: {
-      host: input.writerEndpoint,
-      port: input.port,
-      database: input.databaseName,
-      user: credentials.username,
-      password: credentials.password,
-      ssl: auroraTlsOptions(),
-    },
+    connection: appConnection,
     logger: deps.logger,
   });
+
+  // plan.md line 1424: initialise the checkpointer during provisioning. It runs as the
+  // same role for the same reason the migrations do, and after them because it needs
+  // the `langgraph` schema that 0001 creates.
+  await setupLangGraphPersistence({ connection: appConnection, logger: deps.logger });
 
   return {
     appSecretArn,

@@ -17,6 +17,7 @@ import {
   type CredentialsProvider,
 } from '@bmscore/tenant-db';
 import { MetadataCache, RecordEngine, SchemaManager } from '@bmscore/records';
+import { AgentFactory, AgentService, ModelFactory, ThreadService } from '@bmscore/agents';
 import { FileService } from '@bmscore/files';
 import { createLogger, isLocalMode, optionalEnv, type Logger } from '@bmscore/shared';
 
@@ -31,6 +32,11 @@ export interface AppContext {
   schemaManager: SchemaManager;
   recordEngine: RecordEngine;
   files: FileService;
+  /** Phase 3 — the model allowlist and the agent runtime (plan.md §23-§29). */
+  models: ModelFactory;
+  agents: AgentService;
+  threads: ThreadService;
+  agentFactory: AgentFactory;
   stage: string;
   region: string;
   /** ARN of the tenant provisioning state machine; absent in local mode. */
@@ -51,6 +57,10 @@ export interface BuildContextOptions {
   schemaManager?: SchemaManager;
   recordEngine?: RecordEngine;
   files?: FileService;
+  models?: ModelFactory;
+  agents?: AgentService;
+  threads?: ThreadService;
+  agentFactory?: AgentFactory;
 }
 
 export async function buildContext(options: BuildContextOptions = {}): Promise<AppContext> {
@@ -87,6 +97,15 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
   const recordEngine = options.recordEngine ?? new RecordEngine({ connections, metadata, logger });
   const files = options.files ?? new FileService({ connections, metadata, logger });
 
+  // The allowlist is validated at boot, not at first use: a typo in
+  // BEDROCK_ALLOWED_MODELS should fail the deployment, not the first agent run.
+  const models = options.models ?? ModelFactory.fromEnv(env, logger);
+  const agents = options.agents ?? new AgentService({ connections, metadata, models, logger });
+  const threads = options.threads ?? new ThreadService({ connections, logger });
+  const agentFactory =
+    options.agentFactory ??
+    new AgentFactory({ connections, recordEngine, metadata, models, logger });
+
   return {
     logger,
     controlPlane,
@@ -97,6 +116,10 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
     schemaManager,
     recordEngine,
     files,
+    models,
+    agents,
+    threads,
+    agentFactory,
     stage: optionalEnv('BMSCORE_STAGE', 'dev', env),
     region: optionalEnv('AWS_REGION', 'af-south-1', env),
     provisioningStateMachineArn: env.TENANT_PROVISIONING_STATE_MACHINE_ARN,

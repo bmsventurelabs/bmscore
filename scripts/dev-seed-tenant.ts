@@ -34,6 +34,7 @@ import {
   executeFormatted,
   runTenantMigrations,
   schemaVersionFrom,
+  setupLangGraphPersistence,
 } from '@bmscore/tenant-db';
 import { generateDevKeyPair, DevTokenIssuer, type DevKeyPair } from '@bmscore/auth';
 import { createLogger, newId, tenantDatabaseName } from '@bmscore/shared';
@@ -261,16 +262,20 @@ async function main(): Promise<void> {
 
     await ensureTenantDatabase(databaseName, roleName, password);
 
-    const applied = await runTenantMigrations({
-      connection: {
-        host: PG_HOST,
-        port: PG_PORT,
-        database: databaseName,
-        user: roleName,
-        password,
-      },
-      logger,
-    });
+    const connection = {
+      host: PG_HOST,
+      port: PG_PORT,
+      database: databaseName,
+      user: roleName,
+      password,
+    };
+
+    const applied = await runTenantMigrations({ connection, logger });
+
+    // The AWS path does this inside `apps/provisioning-task`, which local development
+    // never runs. Without it agents would work when deployed and fail locally with a
+    // missing-relation error from inside LangGraph.
+    await setupLangGraphPersistence({ connection, logger });
 
     const organisation: Organisation = {
       organisation_id: organisationId,

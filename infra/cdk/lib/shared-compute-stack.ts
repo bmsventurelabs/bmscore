@@ -96,6 +96,8 @@ export class SharedComputeStack extends Stack {
 
     this.grantControlPlaneAccess(apiTaskDef.taskRole, props);
     this.grantTenantBucketAccess(apiTaskDef.taskRole, props);
+    // Agent runs stream from the API in Phase 3; the worker takes over in Phase 4.
+    this.grantBedrockAccess(apiTaskDef.taskRole, props);
     props.provisioningStateMachine.grantStartExecution(apiTaskDef.taskRole);
 
     const apiService = new ecs.FargateService(this, 'ApiService', {
@@ -322,6 +324,39 @@ export class SharedComputeStack extends Stack {
       new iam.PolicyStatement({
         actions: ['s3:PutObject', 's3:GetObject', 's3:DeleteObject'],
         resources: [`arn:aws:s3:::bms-${props.config.stage}-tnt-*/*`],
+      }),
+    );
+  }
+
+  /**
+   * Bedrock model invocation for the agent runtime (plan.md §23-§24).
+   *
+   * **Two resource forms are required, and missing either fails at run time with an
+   * AccessDenied that names an ARN nobody wrote down.**
+   *
+   * The models are invoked through `global.*` system-defined inference profiles, and
+   * AWS authorises those against *both* the profile and the foundation model behind it.
+   * For a global profile the foundation-model ARN has an **empty region** — AWS routes
+   * the request to whichever region has capacity, so no single region can be named.
+   * The regional form is granted alongside it because the request itself is made
+   * against the af-south-1 endpoint.
+   *
+   * Scoped to Anthropic models rather than `*`: this account can invoke the family the
+   * allowlist draws from and nothing else. Widening the catalogue to another publisher
+   * means widening this deliberately.
+   */
+  private grantBedrockAccess(role: iam.IRole, props: SharedComputeStackProps): void {
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'],
+        resources: [
+          // The inference profile, in the region the call is made against.
+          `arn:aws:bedrock:${props.config.region}:${this.account}:inference-profile/global.anthropic.*`,
+          // The foundation model behind it — regional form...
+          `arn:aws:bedrock:${props.config.region}::foundation-model/anthropic.*`,
+          // ...and the empty-region form that global routing requires.
+          `arn:aws:bedrock:::foundation-model/anthropic.*`,
+        ],
       }),
     );
   }
