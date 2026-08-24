@@ -30,6 +30,7 @@
     "verify:isolation": "tsx scripts/verify-tenant-isolation.ts",
     "verify:cognito": "tsx scripts/verify-cognito-authorization.ts",
     "verify:provisioning-resilience": "tsx scripts/verify-provisioning-resilience.ts",
+    "fixtures:live": "tsx scripts/live-fixtures.ts",
     "bedrock:check": "tsx scripts/check-bedrock-models.ts"
   },
   "pnpm": {
