@@ -20,10 +20,10 @@
  */
 import {
   AdminCreateUserCommand,
-  AdminInitiateAuthCommand,
   AdminSetUserPasswordCommand,
   CognitoIdentityProviderClient,
   DescribeUserPoolClientCommand,
+  InitiateAuthCommand,
   ListUserPoolClientsCommand,
   ListUserPoolsCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
@@ -62,7 +62,10 @@ async function resolvePool(): Promise<{ userPoolId: string; clientId: string }> 
   const clientId = clients.UserPoolClients?.[0]?.ClientId;
   if (!clientId) throw new Error(`User pool ${pool.Id} has no app client.`);
 
-  // ADMIN_USER_PASSWORD_AUTH must be enabled for the admin sign-in below to work.
+  // The sign-in below uses USER_PASSWORD_AUTH — the same flow apps/web's backend-for-
+  // frontend uses. Cognito's admin sign-in would need ALLOW_ADMIN_USER_PASSWORD_AUTH
+  // added to the client, and widening a pool's auth flows to make a test convenient is
+  // the wrong trade when the flow the product already uses works here.
   const described = await cognito.send(
     new DescribeUserPoolClientCommand({ UserPoolId: pool.Id, ClientId: clientId }),
   );
@@ -113,10 +116,9 @@ async function ensureUser(
   );
 
   const auth = await cognito.send(
-    new AdminInitiateAuthCommand({
-      UserPoolId: userPoolId,
+    new InitiateAuthCommand({
       ClientId: clientId,
-      AuthFlow: 'ADMIN_USER_PASSWORD_AUTH',
+      AuthFlow: 'USER_PASSWORD_AUTH',
       AuthParameters: { USERNAME: email, PASSWORD: password },
     }),
   );

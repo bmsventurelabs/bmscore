@@ -2,7 +2,7 @@
   "name": "bmscore",
   "version": "0.1.0",
   "private": true,
-  "description": "Agentic Operations Platform \u2014 multi-tenant SaaS with a shared application plane and a siloed tenant data plane",
+  "description": "Agentic Operations Platform — multi-tenant SaaS with a shared application plane and a siloed tenant data plane",
   "packageManager": "pnpm@10.28.0",
   "engines": {
     "node": ">=24.0.0"
@@ -40,6 +40,7 @@
   },
   "devDependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1116.0",
+    "@aws-sdk/client-cognito-identity-provider": "^3.1116.0",
     "@aws-sdk/client-dynamodb": "^3.1116.0",
     "@aws-sdk/client-rds": "^3.1116.0",
     "@aws-sdk/client-s3": "^3.1116.0",

@@ -11,6 +11,9 @@ importers:
       '@aws-sdk/client-bedrock-runtime':
         specifier: ^3.1116.0
         version: 3.1116.0
+      '@aws-sdk/client-cognito-identity-provider':
+        specifier: ^3.1116.0
+        version: 3.1116.0
       '@aws-sdk/client-dynamodb':
         specifier: ^3.1116.0
         version: 3.1116.0

@@ -9,6 +9,7 @@
 import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
+import type * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
@@ -38,6 +39,56 @@ export interface SharedComputeStackProps extends StackProps {
   webImage: ecs.ContainerImage;
   workerImage: ecs.ContainerImage;
 }
+
+/**
+ * Every control-plane table an application task may reach.
+ *
+ * A list rather than six chained calls because the set had already drifted once:
+ * `sharedClusters` arrived with the shared-plan work and the grants were never
+ * extended, so on a real deployment every trial, free and starter signup returned 500
+ * on `dynamodb:GetItem`. Locally it worked, because DynamoDB Local ignores IAM
+ * entirely — there is no environment short of AWS where that bug is visible.
+ *
+ * Keeping it as data means `control-plane-grants.test.ts` can assert it covers every
+ * table `ControlPlaneTables` declares, so adding a table forces a decision about who
+ * may read it instead of silently granting nobody.
+ */
+export const GRANTED_CONTROL_PLANE_TABLES = [
+  'organisations',
+  'memberships',
+  'tenantRegistry',
+  'provisioningJobs',
+  'tenantUsageDaily',
+  'templateInstallations',
+  'sharedClusters',
+] as const satisfies readonly ControlPlaneTableName[];
+
+/**
+ * The table-valued fields of ControlPlaneStack, derived rather than restated.
+ *
+ * Adding a table to that stack widens this type, so the list above stops satisfying it
+ * until the new table is placed — the compiler asks the question before the test does.
+ */
+type ControlPlaneTableName = NonNullable<
+  {
+    [K in keyof ControlPlaneStack]: ControlPlaneStack[K] extends dynamodb.Table ? K : never;
+  }[keyof ControlPlaneStack]
+>;
+
+/**
+ * Fails to compile if a control-plane table is not in the list above.
+ *
+ * `satisfies` alone only checks that each entry is a real table; it says nothing about
+ * the ones left out, which is precisely how `sharedClusters` went ungranted. This
+ * resolves to `never` when the list is complete and to the missing name when it is not,
+ * so the error names the table nobody granted.
+ */
+type UngrantedControlPlaneTables = Exclude<
+  ControlPlaneTableName,
+  (typeof GRANTED_CONTROL_PLANE_TABLES)[number]
+>;
+type EveryControlPlaneTableIsGranted<T extends never> = T;
+export type _GrantsAreComplete = EveryControlPlaneTableIsGranted<UngrantedControlPlaneTables>;
 
 export class SharedComputeStack extends Stack {
   readonly distribution: cloudfront.Distribution;
@@ -325,12 +376,9 @@ export class SharedComputeStack extends Stack {
    * granted by prefix so one task cannot enumerate another stage's secrets.
    */
   private grantControlPlaneAccess(role: iam.IRole, props: SharedComputeStackProps): void {
-    props.controlPlane.organisations.grantReadWriteData(role);
-    props.controlPlane.memberships.grantReadWriteData(role);
-    props.controlPlane.tenantRegistry.grantReadWriteData(role);
-    props.controlPlane.provisioningJobs.grantReadWriteData(role);
-    props.controlPlane.tenantUsageDaily.grantReadWriteData(role);
-    props.controlPlane.templateInstallations.grantReadWriteData(role);
+    for (const table of GRANTED_CONTROL_PLANE_TABLES) {
+      props.controlPlane[table].grantReadWriteData(role);
+    }
 
     role.addToPrincipalPolicy(
       new iam.PolicyStatement({
