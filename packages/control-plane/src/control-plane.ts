@@ -7,6 +7,7 @@ import {
 import { MembershipsRepository } from './repositories/memberships.repository.js';
 import { OrganisationsRepository } from './repositories/organisations.repository.js';
 import { ProvisioningJobsRepository } from './repositories/provisioning-jobs.repository.js';
+import { SharedClustersRepository } from './repositories/shared-clusters.repository.js';
 import { TemplateInstallationsRepository } from './repositories/template-installations.repository.js';
 import { TenantRegistryRepository } from './repositories/tenant-registry.repository.js';
 import { TenantUsageDailyRepository } from './repositories/tenant-usage-daily.repository.js';
@@ -22,6 +23,7 @@ export class ControlPlane {
   readonly provisioningJobs: ProvisioningJobsRepository;
   readonly tenantUsageDaily: TenantUsageDailyRepository;
   readonly templateInstallations: TemplateInstallationsRepository;
+  readonly sharedClusters: SharedClustersRepository;
 
   constructor(
     readonly client: DynamoDBDocumentClient,
@@ -36,6 +38,7 @@ export class ControlPlane {
       client,
       tables.templateInstallations,
     );
+    this.sharedClusters = new SharedClustersRepository(client, tables.sharedClusters);
   }
 
   static fromEnv(env: NodeJS.ProcessEnv = process.env): ControlPlane {

@@ -115,6 +115,57 @@ export class TenantRegistryRepository {
   }
 
   /**
+   * Removes optional attributes outright.
+   *
+   * `patch` cannot do this: it skips `undefined` values (so passing one is a no-op) and
+   * DynamoDB has no "set to nothing" — an attribute is either present or `REMOVE`d. The
+   * distinction matters for `shared_cluster_id`, where *absent* means "on a dedicated
+   * cluster" and a leftover value would keep a tenant counted against a shared cluster
+   * it no longer occupies.
+   */
+  async removeAttributes(
+    organisationId: string,
+    attributes: readonly (keyof TenantRegistryEntry)[],
+    now: string = new Date().toISOString(),
+  ): Promise<TenantRegistryEntry> {
+    const removable = attributes.filter((name) => !IMMUTABLE_ATTRIBUTES.has(name as string));
+    if (removable.length === 0) {
+      const current = await this.get(organisationId);
+      if (!current) throw new ConflictError(`No tenant registry entry for ${organisationId}`);
+      return current;
+    }
+
+    const names: Record<string, string> = { '#updated_at': 'updated_at' };
+    for (const name of removable) names[`#${String(name)}`] = String(name);
+
+    const result = await this.client.send(
+      new UpdateCommand({
+        TableName: this.tableName,
+        Key: { organisation_id: organisationId },
+        UpdateExpression:
+          `SET #updated_at = :now REMOVE ` + removable.map((name) => `#${String(name)}`).join(', '),
+        ExpressionAttributeNames: names,
+        ExpressionAttributeValues: { ':now': now },
+        ConditionExpression: 'attribute_exists(organisation_id)',
+        ReturnValues: 'ALL_NEW',
+      }),
+    );
+    return TenantRegistryEntrySchema.parse(result.Attributes);
+  }
+
+  /**
+   * Every tenant currently placed on a shared cluster.
+   *
+   * A scan, and therefore operator tooling only — same rule as `listAll`. This is the
+   * authoritative occupancy answer when `shared_clusters.tenant_count`, which is
+   * advisory and can drift, is not good enough.
+   */
+  async listOnSharedCluster(sharedClusterId: string): Promise<TenantRegistryEntry[]> {
+    const all = await this.listAll();
+    return all.filter((entry) => entry.shared_cluster_id === sharedClusterId);
+  }
+
+  /**
    * Full-table scan. Acceptable only for operator tooling — specifically the teardown
    * script, which must find every dynamically created Aurora cluster and bucket so
    * they stop billing. Never call this on a request path.

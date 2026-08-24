@@ -71,7 +71,20 @@ export interface OrganisationDetail {
     schema_version: number;
     capacity_policy: string;
     region: string;
+    plan_key: string;
+    plan_name: string;
+    plan_status: string;
+    /** `shared` or `dedicated` — the kind of infrastructure, never which cluster. */
+    infra_mode: string;
   };
+}
+
+export interface PlanView {
+  key: string;
+  name: string;
+  infra_mode: string;
+  is_trial: boolean;
+  trial_days?: number;
 }
 
 export interface TemplateView {
@@ -375,10 +388,12 @@ export const api = {
   getOrganisation: (session: Session, organisationId: string) =>
     apiFetch<OrganisationDetail>(session, `/api/organisations/${organisationId}`),
 
+  listPlans: (session: Session) => apiFetch<{ plans: PlanView[] }>(session, '/api/plans'),
+
   createOrganisation: (
     session: Session,
     name: string,
-    options: { capacityPolicy?: string } = {},
+    options: { capacityPolicy?: string; planKey?: string } = {},
   ) =>
     apiFetch<{ organisation: { organisation_id: string; name: string } }>(
       session,
@@ -387,6 +402,7 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({
           name,
+          ...(options.planKey ? { planKey: options.planKey } : {}),
           ...(options.capacityPolicy ? { capacityPolicy: options.capacityPolicy } : {}),
         }),
       },

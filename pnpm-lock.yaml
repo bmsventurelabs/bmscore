@@ -23,6 +23,9 @@ importers:
       '@aws-sdk/client-secrets-manager':
         specifier: ^3.1116.0
         version: 3.1116.0
+      '@aws-sdk/client-sfn':
+        specifier: ^3.1116.0
+        version: 3.1116.0
       '@bmscore/agents':
         specifier: workspace:*
         version: link:packages/agents

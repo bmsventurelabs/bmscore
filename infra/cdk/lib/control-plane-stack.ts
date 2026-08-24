@@ -27,6 +27,7 @@ export class ControlPlaneStack extends Stack {
   readonly provisioningJobs: dynamodb.Table;
   readonly tenantUsageDaily: dynamodb.Table;
   readonly templateInstallations: dynamodb.Table;
+  readonly sharedClusters: dynamodb.Table;
 
   constructor(scope: Construct, id: string, props: ControlPlaneStackProps) {
     super(scope, id, props);
@@ -101,6 +102,16 @@ export class ControlPlaneStack extends Stack {
       ...common,
     });
 
+    // Aurora clusters that host many tenants at once, for the shared/low-cost plans.
+    // Unlike every other table here, rows are written by an operator bootstrap script
+    // rather than by a request path — a shared cluster is platform infrastructure that
+    // outlives the tenants placed on it, so it is not created per organisation.
+    this.sharedClusters = new dynamodb.Table(this, 'SharedClusters', {
+      tableName: controlPlaneTableName(stage, 'shared-clusters'),
+      partitionKey: { name: 'shared_cluster_id', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
     new CfnOutput(this, 'TenantRegistryTableName', { value: this.tenantRegistry.tableName });
     new CfnOutput(this, 'MembershipsTableName', { value: this.memberships.tableName });
   }
@@ -114,6 +125,7 @@ export class ControlPlaneStack extends Stack {
       CONTROL_PLANE_TABLE_PROVISIONING_JOBS: this.provisioningJobs.tableName,
       CONTROL_PLANE_TABLE_TENANT_USAGE_DAILY: this.tenantUsageDaily.tableName,
       CONTROL_PLANE_TABLE_TEMPLATE_INSTALLATIONS: this.templateInstallations.tableName,
+      CONTROL_PLANE_TABLE_SHARED_CLUSTERS: this.sharedClusters.tableName,
     };
   }
 }

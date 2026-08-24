@@ -6,6 +6,7 @@
  * here (plan.md line 223).
  */
 import { z } from 'zod';
+import { DEFAULT_PLAN_KEY, InfraModeSchema, PlanKeySchema, PlanStatusSchema } from './plans.js';
 
 /** 26-character lowercase base32, see @bmscore/shared ids.ts. */
 const IdSchema = z.string().regex(/^[0-9a-z]{26}$/, 'must be a 26-character bmscore id');
@@ -89,6 +90,24 @@ export const TenantRegistryEntrySchema = z.object({
 
   capacity_policy: CapacityPolicySchema,
 
+  /**
+   * Whether this tenant owns its Aurora cluster or shares one.
+   *
+   * Defaulted rather than required so that a registry row written before plans existed
+   * still parses — and it defaults to `dedicated`, which is what those rows actually
+   * are. `cluster_identifier` needs no uniqueness relaxation to support `shared`: it was
+   * never unique, and the "a second cluster per org is unrepresentable" property the
+   * registry's partition key gives us is about one org holding two clusters, not about
+   * one cluster serving many orgs.
+   */
+  infra_mode: InfraModeSchema.default('dedicated'),
+
+  plan_key: PlanKeySchema.default(DEFAULT_PLAN_KEY),
+  plan_status: PlanStatusSchema.default('active'),
+
+  /** Which `shared_clusters` row this tenant sits on. Absent when `infra_mode` is dedicated. */
+  shared_cluster_id: z.string().min(1).optional(),
+
   schema_version: z.number().int().nonnegative(),
 
   status: TenantStatusSchema,
@@ -117,6 +136,79 @@ export const ActiveTenantRegistryEntrySchema = TenantRegistryEntrySchema.extend(
   engine_version: z.string().min(1),
 });
 export type ActiveTenantRegistryEntry = z.infer<typeof ActiveTenantRegistryEntrySchema>;
+
+// ---------------------------------------------------------------------------
+// shared_clusters
+// ---------------------------------------------------------------------------
+
+/**
+ * An Aurora cluster hosting many tenants' databases at once.
+ *
+ * `full` is an operator-set stop sign — "place no new tenants here" — and exists so the
+ * placement decision has somewhere to look before a cluster is actually in trouble. It
+ * does not affect tenants already resident.
+ */
+export const SharedClusterStatusSchema = z.enum(['provisioning', 'active', 'full', 'deleting']);
+export type SharedClusterStatus = z.infer<typeof SharedClusterStatusSchema>;
+
+/**
+ * Platform infrastructure, not tenant infrastructure: bootstrapped once by
+ * `scripts/provision-shared-cluster.ts` rather than created per organisation at runtime,
+ * and it outlives every tenant placed on it.
+ *
+ * A table with one row today. plan.md line 2036 keeps one shared VPC rather than one per
+ * customer for the same reason this is a table rather than an environment variable —
+ * the shape has to admit a second one without a redesign, even when only one exists.
+ *
+ * `master_secret_arn` is the RDS-managed master credential, needed to create each new
+ * tenant's database and role. Like the tenant registry, this stores a *reference* and
+ * never a password (plan.md line 283).
+ */
+export const SharedClusterSchema = z.object({
+  shared_cluster_id: z.string().min(1),
+
+  aws_region: z.string().min(1),
+
+  cluster_identifier: z.string().min(1),
+  cluster_arn: z.string().min(1).optional(),
+  writer_endpoint: z.string().min(1).optional(),
+  port: z.number().int().positive().default(5432),
+
+  master_secret_arn: z.string().min(1).optional(),
+
+  /**
+   * Database the master user connects to in order to create each new tenant's database.
+   * `CREATE DATABASE` cannot run from inside the database being created, and on a shared
+   * cluster there is no tenant database to connect to yet.
+   */
+  admin_database: z.string().min(1).default('postgres'),
+
+  engine_version: z.string().min(1).optional(),
+  capacity_policy: CapacityPolicySchema,
+
+  status: SharedClusterStatusSchema,
+
+  /**
+   * Advisory, not a constraint. Maintained by the placement and cutover paths so an
+   * operator can see occupancy at a glance; the authoritative answer is the registry
+   * itself, via `TenantRegistryRepository.listOnSharedCluster`, when the number actually
+   * has to be right.
+   */
+  tenant_count: z.number().int().nonnegative().default(0),
+
+  created_at: IsoDateSchema,
+  updated_at: IsoDateSchema,
+});
+export type SharedCluster = z.infer<typeof SharedClusterSchema>;
+
+/** A shared cluster a tenant can actually be placed on and connected to. */
+export const ReadySharedClusterSchema = SharedClusterSchema.extend({
+  cluster_arn: z.string().min(1),
+  writer_endpoint: z.string().min(1),
+  master_secret_arn: z.string().min(1),
+  engine_version: z.string().min(1),
+});
+export type ReadySharedCluster = z.infer<typeof ReadySharedClusterSchema>;
 
 // ---------------------------------------------------------------------------
 // provisioning_jobs

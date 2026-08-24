@@ -15,6 +15,21 @@
     enterprise: 'Enterprise — higher sustained capacity',
   };
 
+  /**
+   * Described by what it means for the customer, not by the cluster topology. "Shared"
+   * on its own reads as a warning; what it actually means here is that the database is
+   * not exclusively theirs, which is worth stating plainly without naming any cluster.
+   */
+  const INFRA_LABELS: Record<string, string> = {
+    dedicated: 'Dedicated — this organisation has its own database cluster',
+    shared: 'Shared — the database runs on infrastructure shared with other organisations',
+  };
+
+  const PLAN_STATUS_NOTES: Record<string, string> = {
+    trialing: 'Trial in progress',
+    downgraded: 'Moved to the free plan after a paid subscription ended',
+  };
+
   function formatBytes(bytes: number): string {
     if (bytes < 1024) return `${String(bytes)} B`;
     const units = ['KB', 'MB', 'GB', 'TB'];
@@ -51,6 +66,31 @@
           <dt class="text-muted-foreground">Tenant status</dt>
           <dd>{data.selected.tenant_status}</dd>
         </div>
+        <div class="flex justify-between gap-4 border-b py-2">
+          <dt class="text-muted-foreground">Plan</dt>
+          <dd class="text-right">
+            {#if data.detail}
+              {data.detail.tenant.plan_name}
+              {#if PLAN_STATUS_NOTES[data.detail.tenant.plan_status]}
+                <span class="text-muted-foreground block text-xs">
+                  {PLAN_STATUS_NOTES[data.detail.tenant.plan_status]}
+                </span>
+              {/if}
+            {:else}
+              <span class="text-muted-foreground">Unavailable</span>
+            {/if}
+          </dd>
+        </div>
+        <div class="flex justify-between gap-4 border-b py-2">
+          <dt class="text-muted-foreground">Database</dt>
+          <dd class="text-right">
+            {#if data.detail}
+              {INFRA_LABELS[data.detail.tenant.infra_mode] ?? data.detail.tenant.infra_mode}
+            {:else}
+              <span class="text-muted-foreground">Unavailable</span>
+            {/if}
+          </dd>
+        </div>
         <div class="flex justify-between gap-4 py-2">
           <dt class="text-muted-foreground">Database capacity</dt>
           <dd class="text-right">
@@ -73,8 +113,8 @@
     <Card.Header>
       <Card.Title>Usage today</Card.Title>
       <Card.Description>
-        Measured per day in UTC and refreshed periodically, so a very recent action may
-        not be counted yet.
+        Measured per day in UTC and refreshed periodically, so a very recent action may not be
+        counted yet.
       </Card.Description>
     </Card.Header>
     <Card.Content>
@@ -117,8 +157,7 @@
     <Card.Header>
       <Card.Title>Templates</Card.Title>
       <Card.Description>
-        Install a ready-made set of collections, an agent and a workflow — then edit any
-        of it.
+        Install a ready-made set of collections, an agent and a workflow — then edit any of it.
       </Card.Description>
     </Card.Header>
     <Card.Content>

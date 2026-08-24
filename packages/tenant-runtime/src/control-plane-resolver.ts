@@ -102,6 +102,9 @@ export function toTenantRuntime(entry: TenantRegistryEntry): TenantRuntime {
     bucketName: entry.s3_bucket,
     schemaVersion: entry.schema_version,
     capacityPolicy: entry.capacity_policy,
+    infraMode: entry.infra_mode,
+    planKey: entry.plan_key,
+    planStatus: entry.plan_status,
     awsRegion: entry.aws_region,
     status: entry.status,
   };

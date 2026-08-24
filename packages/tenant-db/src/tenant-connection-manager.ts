@@ -46,6 +46,15 @@ interface CachedPool {
   pool: pg.Pool;
   secretRef: string;
   /**
+   * The endpoint this pool's connections actually point at.
+   *
+   * Checked alongside `secretRef` because a tenant can move between clusters — a shared
+   * plan upgrading to a dedicated one keeps the *same* Secrets Manager secret, so the
+   * secret ARN alone would not notice that every connection in this pool is now aimed at
+   * the tenant's old database on the shared cluster.
+   */
+  endpoint: string;
+  /**
    * The runtime this pool was built from.
    *
    * Held so `residentRuntimes()` can hand a caller everything it needs to query the
@@ -127,8 +136,11 @@ export class TenantConnectionManager {
     const cached = this.cache.get(key);
     if (cached) {
       // A rotated secret reference invalidates the pool: its connections authenticated
-      // with the old credentials.
-      if (cached.secretRef === runtime.secretArn) return cached.pool;
+      // with the old credentials. So does a changed endpoint — the pool's connections
+      // are open against a host this tenant no longer lives on.
+      if (cached.secretRef === runtime.secretArn && cached.endpoint === runtime.writerEndpoint) {
+        return cached.pool;
+      }
       this.cache.delete(key);
     }
 
@@ -137,7 +149,12 @@ export class TenantConnectionManager {
 
     const creation = this.createTenantPool(runtime)
       .then((pool) => {
-        this.cache.set(key, { pool, secretRef: runtime.secretArn, runtime });
+        this.cache.set(key, {
+          pool,
+          secretRef: runtime.secretArn,
+          endpoint: runtime.writerEndpoint,
+          runtime,
+        });
         return pool;
       })
       .finally(() => {

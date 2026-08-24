@@ -3941,3 +3941,316 @@ state nor install a template into A.
 
 Workspace gates: `tsc -b` clean, `eslint` clean, `svelte-check` 0 errors 0 warnings,
 **212 tests across 19 files** passing.
+
+---
+
+# APPENDIX F — Subscription Plans and Shared Clusters
+
+Added after Phase 5, and **outside the six-phase build plan** — line 2161 forbids
+creating additional build phases, so this is not one. It is a change to §2's core rule,
+recorded here in the same form as the phase appendices.
+
+**Append-only, like Appendices A–E.** Line numbers in the body above are cited
+throughout the source; inserting into it would silently rot those citations.
+
+---
+
+## F1. §2's core rule now has two forms
+
+§2 line 84 states the rule as an equation:
+
+```text
+1 organisation
+=
+1 isolated Aurora PostgreSQL cluster
+```
+
+The motivation given (line 113) is "independent database capacity, failure scope,
+backups and performance" — real properties, worth what they cost for a paying customer.
+For a trial tenant they are worth nothing, because the cost is an Aurora cluster
+provisioned before that tenant has decided whether to stay. §10's `economy` policy
+(line 462) reduces that to near zero when idle, but a cluster is still created, still
+counted against the 40-per-region quota line 215 warns about, and still torn down.
+
+So placement became a plan decision:
+
+```text
+dedicated   1 organisation  = 1 Aurora cluster        pro, enterprise
+shared      N organisations = 1 Aurora cluster        trial, free, starter
+```
+
+**What did not change is what "isolated" means.** §2 lines 104-111 silo PostgreSQL,
+files, credentials and workflow state. A shared tenant siloes all four: its own database,
+its own S3 bucket, its own login role, its own LangGraph schema. The launch-blocking
+rules in §54 lines 2081-2085 are enforced by exactly the same mechanisms, which is why
+`verify:isolation` is the same 17 checks and now runs with fixture A dedicated and
+fixture B shared — a cross-mode check rather than a weaker one.
+
+What a shared tenant gives up is precisely what §2 line 113 lists: failure scope and
+capacity are the cluster's, not its own. That is the trade, and it is the plan's to make.
+
+`cluster_identifier` needed no relaxation to allow this. The registry's partition key
+makes _one organisation holding two clusters_ unrepresentable — which is still true and
+still desirable — and says nothing about one cluster serving many organisations.
+
+---
+
+## F2. The fixed application role was a latent cross-tenant defect
+
+The most consequential finding, and the reason a shared cluster could not simply be
+switched on.
+
+`packages/shared/src/naming.ts` defined:
+
+```text
+TENANT_APP_ROLE = 'bmscore_app'
+```
+
+with the comment "Fixed per tenant database rather than derived, because each tenant
+already has its own isolated cluster." The comment was correct and the code was correct
+_given the comment's premise_. Shared clusters remove the premise.
+
+PostgreSQL roles are objects of the **cluster**, not of a database. Provisioning the
+second tenant onto a shared cluster would call `ensureLoginRole`, which by design
+(`packages/tenant-db/src/roles.ts`) resets the password when the role already exists —
+that reset is what makes a retried provisioning attempt converge. The result:
+
+```text
+tenant A provisioned   role bmscore_app, password pA, secret A holds pA
+tenant B provisioned   role bmscore_app, password pB, secret B holds pB
+                       → secret A is now wrong; A cannot connect
+                       → role bmscore_app is GRANTed on both databases
+```
+
+Tenant A locked out of its own data, and one role holding grants on two tenants'
+databases — a §54 line 2083 violation reached without any attacker.
+
+`tenantAppRole(organisationId)` replaces the constant, and is used for **dedicated
+tenants too**. Applying it only to shared tenants would have worked and would have left
+the isolation property depending on which mode a tenant was in; that is the kind of
+conditional correctness that survives review and fails in production two years later.
+Proven live: three tenant databases on one local cluster, each owned by its own derived
+role, `has_database_privilege` false in both directions between them.
+
+The revoke that makes this safe was already there. `REVOKE ALL ON DATABASE %I FROM
+PUBLIC` has been in `ensureAppRole` since Phase 1, where it was defensive tidiness —
+PostgreSQL grants `CONNECT` to `PUBLIC` on every new database, and on a one-tenant
+cluster there is nobody for that to matter to. On a shared cluster it is the entire
+isolation guarantee.
+
+---
+
+## F3. The shared cluster is neither CDK nor a state machine
+
+Line 2034 requires tenant infrastructure to be created by the provisioning system rather
+than manually, because "tenants come and go at runtime and must never require a deploy".
+That reasoning does not reach the shared cluster: it is created once, before the tenants
+that will live on it, and outlives all of them. Nothing about it happens on a request
+path, so nothing about it needs Step Functions.
+
+CDK is worse, not better. §52 line 2012 puts production infrastructure in CDK, but
+`infra:down` exists (Appendix A3.5) precisely because `cdk destroy` deleting tenant data
+is a failure mode this repository has already been bitten by. A shared cluster inside a
+stack would be destroyed with the stack, taking every trial tenant's database with it.
+
+So: `scripts/provision-shared-cluster.ts`, run deliberately, tagged
+`bmscore:managed-by=shared-cluster-bootstrap` rather than `tenant-provisioning`
+specifically so that `teardown-tenants.ts` — which matches on that tag value — does not
+find it. It discovers its engine version at runtime for the same reason the provisioner
+does (lines 431-441), and keeps a 7-day backup retention even on an ephemeral stage,
+because the blast radius of losing it is every tenant on it rather than one.
+
+Its capacity is `standard`, not `economy`. `economy`'s `minCapacity: 0` exists so an idle
+tenant's own cluster can auto-pause (line 462); a shared cluster is idle only when every
+tenant on it is, and the resumed-cluster latency would then be charged to all of them at
+once.
+
+---
+
+## F4. `TenantConnectionManager` could not have noticed a moved tenant
+
+`getPool` carries this comment, from Phase 1:
+
+> Keyed by tenant id, never by endpoint — two tenants must never share a pool even if
+> they somehow resolved to the same host, **and the key must change if a tenant is ever
+> moved to a new cluster.**
+
+The second clause was not implemented. The key is `runtime.tenantId`, which does not
+change when a tenant moves, and the cache-validity check compared only `secretArn`.
+
+Harmless while nothing could move a tenant. The upgrade path is something that can — and
+it keeps the _same_ Secrets Manager secret deliberately (F5 below), changing only the
+host, which is exactly the case the ARN comparison cannot see. A resident pool would have
+gone on serving the tenant from its old database on the shared cluster, after that
+database was dropped.
+
+The fix is one added conjunct: the cached endpoint must also match. The comment now
+describes what the code does.
+
+---
+
+## F5. Downgrading a non-payer moves no data, on purpose
+
+The obvious design for "a paying tenant stops paying" is to migrate them onto the shared
+cluster and delete their dedicated one — that is where the saving is, and the machinery
+to do it exists (F6's `migrate-tenant.ts` runs in the other direction).
+
+`downgradeToFree` deliberately does not:
+
+- **A failed payment is usually not a departure.** Expired cards, changed billing
+  addresses and bank declines all arrive as the same signal as "this customer left".
+  Migrating on that signal takes a tenant offline for the length of a `pg_dump` — see
+  F6 — for someone who is about to pay.
+- **The move is not free either.** It costs an outage, and it is not reversible on the
+  same timescale: re-upgrading means building a cluster and copying back.
+- **The decision has a person's judgement in it** that no automatic rule has.
+
+So the transition writes `plan_key: 'free'` and `plan_status: 'downgraded'` and touches
+nothing else. `downgraded` exists as a distinct status precisely because `plan_key` alone
+cannot express the resulting contradiction — a `free` tenant on `dedicated`
+infrastructure — and an operator reconciling spend needs to find exactly those.
+
+The honest cost: **a non-paying tenant keeps a dedicated Aurora cluster running.** That is
+recorded here, warned about by `pnpm plan:change … downgrade` at the moment it happens,
+and listed in the README's open items. It is a deferred decision, not a solved problem.
+
+Nothing enforces free-tier limits either. `TenantExecutionPolicy` (§38) is still
+unimplemented, carried from Phase 3 onward; plan state is now recorded, which is what an
+enforcement layer would read, but this is not that layer.
+
+---
+
+## F6. Upgrading does move data, and takes the tenant offline to do it
+
+`trial → pro` is the transition the tier exists to serve, so unlike F5 it is built.
+
+```text
+upgradeToDedicated       suspend the tenant           control plane
+  ↓
+TenantUpgradeToDedicated build the Aurora cluster     the same states provisioning uses
+  ↓
+migrate-tenant           create role, pg_dump/restore  one-shot ECS task
+  ↓
+completeUpgrade          flip the registry             the cutover
+  ↓
+                         drop the source database      reclaims the shared slot
+```
+
+**The suspension is load-bearing, not hygiene.** `pg_dump` reads a snapshot taken when it
+starts; a write committed afterwards is in the source database and not in the dump, and
+would be silently gone at cutover — the tenant told it saved, the row absent. `suspended`
+has existed unused in `TenantStatus` since Phase 1 and `getTenantRuntime` already refuses
+it, so closing the tenant for business is one registry write. The cost is a visible
+outage for that tenant across the move. Avoiding it means logical replication and a
+cutover window, which is a much larger piece of work; with no production tenants, a brief
+refusal is the right price, and it is why the transition is operator-triggered rather
+than automatic.
+
+Ordering is chosen so every failure leaves the tenant recoverable **on its source
+cluster**: nothing touches the shared database until the registry has already been
+flipped away from it. A crash before the cutover leaves an orphaned cluster and a working
+tenant — wasteful, correct, re-runnable. `MarkUpgradeFailed` returns the tenant to
+`active` rather than `failed` for the same reason: its data is intact where it always
+was, and marking it failed would take a working tenant offline because an upgrade did
+not happen.
+
+This is the one task in the repository that is **not** retried automatically. Everything
+else here converges on retry by construction; a `pg_restore` replayed over a
+half-restored database does not.
+
+Two smaller decisions:
+
+- **The tenant keeps its existing secret**, with the same role name and password
+  recreated on the new cluster. Rotating at cutover would mean coordinating a secret
+  write with a registry write with a running migration. This is what made F4 necessary.
+- **`--no-owner --no-acl`.** The dump names the source role as owner; the role name
+  happens to be identical on both clusters, and relying on that coincidence would break
+  the moment either side regenerated it. `--no-owner` makes the restoring role — which is
+  the tenant's own — own everything it creates.
+
+The state machine reuses provisioning's cluster-creation states through a factory rather
+than a second copy of `CreateDBCluster`'s parameters: the field-casing rules in that
+file's header, the four IAM resources the call authorises against and the two KMS keys
+that must be named explicitly are the genuinely hard part, and a duplicate would drift.
+The provisioning machine builds them with an empty id prefix, so its state names are
+byte-for-byte what they were.
+
+---
+
+## F7. Plans are placement, not billing
+
+§55 line 2128 lists billing/payments as a non-goal, and this does not change that. There
+is no price in `SUBSCRIPTION_PLANS`, no payment provider, no invoice, no webhook. A plan
+key decides which infrastructure a tenant lands on; attaching money to those keys is
+later work, and the plan key is the seam it will attach to.
+
+`pnpm plan:change` rather than an API route because the roles this codebase has —
+`owner`, `admin`, `member` (§8 line 350) — are all scoped to a single organisation.
+Exposing plan changes over HTTP honestly requires a platform-operator identity that does
+not exist, and inventing one as a side effect of a placement feature would be a security
+boundary added without a security review. `upgradeToDedicated` and `downgradeToFree` are
+plain functions taking a `ControlPlane`; the script is argument parsing, and a billing
+webhook would call the same two functions unchanged.
+
+`DEFAULT_PLAN_KEY` is `pro` — a **dedicated** plan. Defaulting to `trial` would have
+silently moved every existing caller (the acceptance tests, `dev:seed-tenant`, any client
+posting only `{name}`) onto shared infrastructure. A default that changes what existing
+callers get is a migration disguised as a default.
+
+---
+
+## F8. Local development gained a real shared cluster, because it always had one
+
+`dev:seed-tenant` has, since Phase 1, put every fixture tenant's database on one Docker
+PostgreSQL instance with a role each. That is a shared cluster. Registering it as the
+`default` row in `shared_clusters` describes what was already true.
+
+The consequence is that shared-plan organisation creation works locally through the
+ordinary API and reaches `active`, unlike dedicated creation which still stops at
+`provisioning`. This is not a local branch inside the provisioning logic — it is the
+Appendix D4.5/E4.5 principle again: with no state machine to hand work to, do the work
+here **if it is genuinely doable here**. For a dedicated tenant it is not, because there
+is no Aurora to create. For a shared tenant there is nothing to create: the cluster is
+already running, and what remains is the same `runTenantMigrations` and
+`setupLangGraphPersistence` the AWS task calls.
+
+So the trial signup path — the one this whole tier exists to serve — is exercisable end
+to end on a laptop.
+
+The fixtures now seed one per mode (Northwind `pro`, Karoo `trial`), which makes
+`verify:isolation` a cross-mode check at no cost.
+
+One thing building this surfaced: renaming the login role (F2) orphaned pre-existing
+local tenant databases, which were still owned by the old role and failed migrations with
+`permission denied for schema core`. The seeder now detects an unexpected owner and
+`REASSIGN OWNED BY`s it, rather than dropping and recreating — a developer's local tenant
+may hold work, and a seeder that destroys it to resolve a rename is a worse failure than
+the one it fixes.
+
+---
+
+## F9. Still open
+
+- **The shared→dedicated upgrade has never run on real AWS.** The state machine, the ECS
+  task override, its IAM grants and the `pg_dump`/`pg_restore` path are exercised by
+  `cdk synth` and by unit tests against a fake control plane only. Verify on the live
+  stack before launch, alongside D5's scheduled-trigger gap and E6's template-install
+  state machine — all three are now waiting on the same first real deployment.
+- **Nothing enforces a plan.** `trial_days` is recorded and never read; a `free` tenant
+  has a `pro` tenant's limits. §38's `TenantExecutionPolicy` is where this belongs and is
+  still unimplemented (carried from C7, D5, E6).
+- **Nothing reclaims a downgraded tenant's dedicated cluster** (F5).
+- **There is one shared cluster and no placement logic.** Every shared tenant lands on
+  `default`. `tenant_count` is advisory and drifts; `status: 'full'` is an operator stop
+  sign nothing sets automatically. The table shape admits a pool without a redesign,
+  which is the whole reason it is a table.
+- **A shared cluster has no per-tenant capacity fairness.** §38's concern was the worker
+  fleet; shared clusters extend it to the database, where §2 line 113 had previously
+  removed it. One trial tenant can saturate the shared cluster's ACUs for every other.
+- **`pg_dump` must not be older than the Aurora server.** The provisioning image pins
+  `postgresql17-client`; the engine version is discovered at provisioning time and can
+  move ahead of it.
+- **`UsageAggregator` still wakes every active tenant hourly** (carried from E6). Shared
+  tenants make this cheaper — they share one cluster to wake — but the sweep still has no
+  fast path.
+- **Plan changes have no API surface** (F7), by design.

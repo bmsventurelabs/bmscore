@@ -40,6 +40,24 @@ import { CAPACITY_POLICIES, DEFAULT_CAPACITY_POLICY } from './capacity-policies.
 import { ENGINE_VERSION_LAMBDA_SOURCE } from './engine-version-lambda.js';
 import type { ControlPlaneStack } from './control-plane-stack.js';
 
+/**
+ * One instance of the states that bring an Aurora cluster into existence.
+ *
+ * Returned rather than pre-wired because the two callers chain them differently: the
+ * provisioning machine interleaves provisioning-job step updates between them, and the
+ * upgrade machine — which has no provisioning job — does not.
+ */
+interface ClusterCreationStates {
+  discoverVersion: tasks.LambdaInvoke;
+  createCluster: tasks.CallAwsService;
+  createWriter: tasks.CallAwsService;
+  waitForCluster: sfn.Wait;
+  describeCluster: tasks.CallAwsService;
+  clusterReady: sfn.Choice;
+  /** The states that can fail, for the caller to attach its own terminal catch to. */
+  catchable: sfn.TaskStateBase[];
+}
+
 export interface TenantProvisioningStackProps extends StackProps {
   config: BmsCoreConfig;
   vpc: ec2.IVpc;
@@ -55,6 +73,8 @@ export class TenantProvisioningStack extends Stack {
   readonly stateMachine: sfn.StateMachine;
   /** Installs a starter template into an already-active tenant (plan.md §39). */
   readonly templateInstallStateMachine: sfn.StateMachine;
+  /** Moves a tenant off the shared cluster onto a dedicated one when its plan changes. */
+  readonly upgradeStateMachine: sfn.StateMachine;
 
   constructor(scope: Construct, id: string, props: TenantProvisioningStackProps) {
     super(scope, id, props);
@@ -159,18 +179,154 @@ export class TenantProvisioningStack extends Stack {
     // ---------------------------------------------------------------------
     // Workflow states
     // ---------------------------------------------------------------------
-    const discoverVersion = new tasks.LambdaInvoke(this, 'DiscoverEngineVersion', {
-      lambdaFunction: engineVersionFn,
-      payload: sfn.TaskInput.fromObject({
-        'capacityPolicy.$': '$.capacityPolicy',
-      }),
-      resultSelector: {
-        'engineVersion.$': '$.Payload.engineVersion',
-        'minCapacity.$': '$.Payload.minCapacity',
-        'maxCapacity.$': '$.Payload.maxCapacity',
-      },
-      resultPath: '$.engine',
-    });
+    //
+    // Building an Aurora cluster is needed twice: once when an organisation on a
+    // dedicated plan is created, and again when a tenant on a shared plan upgrades onto
+    // a cluster of its own. The two state machines cannot share state *objects* — a
+    // Step Functions state belongs to exactly one graph — so what is shared is this
+    // factory. The parameters below are the part that is genuinely difficult to get
+    // right (the field-casing rules in this file's header, the four IAM resources
+    // `CreateDBCluster` authorises against, the two KMS keys that must be named
+    // explicitly), and a second hand-written copy of them would drift.
+    //
+    // `prefix` is empty for the provisioning machine so that its construct ids — and
+    // therefore its state names — are byte-for-byte what they were before upgrades
+    // existed.
+    const clusterCreationStates = (prefix: string): ClusterCreationStates => {
+      const discoverVersion = new tasks.LambdaInvoke(this, `${prefix}DiscoverEngineVersion`, {
+        lambdaFunction: engineVersionFn,
+        payload: sfn.TaskInput.fromObject({
+          'capacityPolicy.$': '$.capacityPolicy',
+        }),
+        resultSelector: {
+          'engineVersion.$': '$.Payload.engineVersion',
+          'minCapacity.$': '$.Payload.minCapacity',
+          'maxCapacity.$': '$.Payload.maxCapacity',
+        },
+        resultPath: '$.engine',
+      });
+
+      const createCluster = new tasks.CallAwsService(this, `${prefix}CreateAuroraCluster`, {
+        service: 'rds',
+        action: 'createDBCluster',
+        parameters: {
+          'DbClusterIdentifier.$': '$.clusterIdentifier',
+          Engine: 'aurora-postgresql',
+          'EngineVersion.$': '$.engine.engineVersion',
+          'DatabaseName.$': '$.databaseName',
+          // RDS mints and rotates the master password; it never passes through our code
+          // and is never written to DynamoDB (plan.md line 283).
+          ManageMasterUserPassword: true,
+          MasterUsername: 'bmscore_master',
+          ServerlessV2ScalingConfiguration: {
+            'MinCapacity.$': '$.engine.minCapacity',
+            'MaxCapacity.$': '$.engine.maxCapacity',
+          },
+          DbSubnetGroupName: dbSubnetGroup.subnetGroupName,
+          Port: 5432,
+          VpcSecurityGroupIds: [props.tenantDbSecurityGroup.securityGroupId],
+          StorageEncrypted: true,
+          // Both keys must be named explicitly. Through the Step Functions SDK
+          // integration RDS does not fall back to the account defaults the way it does
+          // for a normal API call — it reports "The specified KMS key [null]" instead.
+          KmsKeyId: 'alias/aws/rds',
+          MasterUserSecretKmsKeyId: 'alias/aws/secretsmanager',
+          BackupRetentionPeriod: config.isEphemeral ? 1 : 7,
+          DeletionProtection: !config.isEphemeral,
+          EnableCloudwatchLogsExports: ['postgresql'],
+          Tags: tenantTagSet(config.stage),
+        },
+        // CreateDBCluster authorises against every resource it touches, not just the
+        // cluster it creates: the DB subnet group is a separate ARN and omitting it
+        // fails with AccessDenied naming `subgrp:` rather than the cluster.
+        iamResources: [
+          `arn:aws:rds:${config.region}:${this.account}:cluster:${tenantResourcePrefix}*`,
+          `arn:aws:rds:${config.region}:${this.account}:subgrp:${dbSubnetGroup.subnetGroupName}`,
+          `arn:aws:rds:${config.region}:${this.account}:pg:*`,
+          `arn:aws:rds:${config.region}:${this.account}:cluster-pg:*`,
+        ],
+        iamAction: 'rds:CreateDBCluster',
+        resultPath: sfn.JsonPath.DISCARD,
+      });
+
+      // A replay finds the cluster it created last time. This is the behaviour that
+      // makes retries safe rather than destructive.
+      createCluster.addCatch(new sfn.Pass(this, `${prefix}ClusterAlreadyExists`), {
+        errors: ['Rds.DbClusterAlreadyExistsException'],
+        resultPath: sfn.JsonPath.DISCARD,
+      });
+
+      const createWriter = new tasks.CallAwsService(this, `${prefix}CreateServerlessWriter`, {
+        service: 'rds',
+        action: 'createDBInstance',
+        parameters: {
+          'DbInstanceIdentifier.$': '$.writerIdentifier',
+          'DbClusterIdentifier.$': '$.clusterIdentifier',
+          // Serverless v2 writers are ordinary instances with the db.serverless class.
+          DbInstanceClass: 'db.serverless',
+          Engine: 'aurora-postgresql',
+          PubliclyAccessible: false,
+          Tags: tenantTagSet(config.stage),
+        },
+        iamResources: [
+          `arn:aws:rds:${config.region}:${this.account}:db:${tenantResourcePrefix}*`,
+          `arn:aws:rds:${config.region}:${this.account}:cluster:${tenantResourcePrefix}*`,
+          `arn:aws:rds:${config.region}:${this.account}:subgrp:${dbSubnetGroup.subnetGroupName}`,
+          `arn:aws:rds:${config.region}:${this.account}:pg:*`,
+        ],
+        iamAction: 'rds:CreateDBInstance',
+        resultPath: sfn.JsonPath.DISCARD,
+      });
+
+      createWriter.addCatch(new sfn.Pass(this, `${prefix}WriterAlreadyExists`), {
+        errors: ['Rds.DbInstanceAlreadyExistsException'],
+        resultPath: sfn.JsonPath.DISCARD,
+      });
+
+      const waitForCluster = new sfn.Wait(this, `${prefix}WaitForCluster`, {
+        time: sfn.WaitTime.duration(Duration.seconds(30)),
+      });
+
+      const describeCluster = new tasks.CallAwsService(this, `${prefix}DescribeCluster`, {
+        service: 'rds',
+        action: 'describeDBClusters',
+        parameters: { 'DbClusterIdentifier.$': '$.clusterIdentifier' },
+        iamResources: [
+          `arn:aws:rds:${config.region}:${this.account}:cluster:${tenantResourcePrefix}*`,
+        ],
+        iamAction: 'rds:DescribeDBClusters',
+        resultSelector: {
+          'status.$': '$.DbClusters[0].Status',
+          'endpoint.$': '$.DbClusters[0].Endpoint',
+          'port.$': '$.DbClusters[0].Port',
+          'arn.$': '$.DbClusters[0].DbClusterArn',
+          'masterSecretArn.$': '$.DbClusters[0].MasterUserSecret.SecretArn',
+        },
+        resultPath: '$.cluster',
+      });
+
+      const clusterReady = new sfn.Choice(this, `${prefix}IsClusterAvailable`);
+
+      return {
+        discoverVersion,
+        createCluster,
+        createWriter,
+        waitForCluster,
+        describeCluster,
+        clusterReady,
+        catchable: [discoverVersion, createCluster, createWriter, describeCluster],
+      };
+    };
+
+    const {
+      discoverVersion,
+      createCluster,
+      createWriter,
+      waitForCluster,
+      describeCluster,
+      clusterReady,
+      catchable: dedicatedCatchable,
+    } = clusterCreationStates('');
 
     const setStepCreatingCluster = this.updateJobStep(
       'SetStepCreatingCluster',
@@ -178,112 +334,11 @@ export class TenantProvisioningStack extends Stack {
       'creating_cluster',
     );
 
-    const createCluster = new tasks.CallAwsService(this, 'CreateAuroraCluster', {
-      service: 'rds',
-      action: 'createDBCluster',
-      parameters: {
-        'DbClusterIdentifier.$': '$.clusterIdentifier',
-        Engine: 'aurora-postgresql',
-        'EngineVersion.$': '$.engine.engineVersion',
-        'DatabaseName.$': '$.databaseName',
-        // RDS mints and rotates the master password; it never passes through our code
-        // and is never written to DynamoDB (plan.md line 283).
-        ManageMasterUserPassword: true,
-        MasterUsername: 'bmscore_master',
-        ServerlessV2ScalingConfiguration: {
-          'MinCapacity.$': '$.engine.minCapacity',
-          'MaxCapacity.$': '$.engine.maxCapacity',
-        },
-        DbSubnetGroupName: dbSubnetGroup.subnetGroupName,
-        Port: 5432,
-        VpcSecurityGroupIds: [props.tenantDbSecurityGroup.securityGroupId],
-        StorageEncrypted: true,
-        // Both keys must be named explicitly. Through the Step Functions SDK
-        // integration RDS does not fall back to the account defaults the way it does
-        // for a normal API call — it reports "The specified KMS key [null]" instead.
-        KmsKeyId: 'alias/aws/rds',
-        MasterUserSecretKmsKeyId: 'alias/aws/secretsmanager',
-        BackupRetentionPeriod: config.isEphemeral ? 1 : 7,
-        DeletionProtection: !config.isEphemeral,
-        EnableCloudwatchLogsExports: ['postgresql'],
-        Tags: tenantTagSet(config.stage),
-      },
-      // CreateDBCluster authorises against every resource it touches, not just the
-      // cluster it creates: the DB subnet group is a separate ARN and omitting it
-      // fails with AccessDenied naming `subgrp:` rather than the cluster.
-      iamResources: [
-        `arn:aws:rds:${config.region}:${this.account}:cluster:${tenantResourcePrefix}*`,
-        `arn:aws:rds:${config.region}:${this.account}:subgrp:${dbSubnetGroup.subnetGroupName}`,
-        `arn:aws:rds:${config.region}:${this.account}:pg:*`,
-        `arn:aws:rds:${config.region}:${this.account}:cluster-pg:*`,
-      ],
-      iamAction: 'rds:CreateDBCluster',
-      resultPath: sfn.JsonPath.DISCARD,
-    });
-
-    // A replay finds the cluster it created last time. This is the behaviour that
-    // makes retries safe rather than destructive.
-    createCluster.addCatch(new sfn.Pass(this, 'ClusterAlreadyExists'), {
-      errors: ['Rds.DbClusterAlreadyExistsException'],
-      resultPath: sfn.JsonPath.DISCARD,
-    });
-
     const setStepCreatingWriter = this.updateJobStep(
       'SetStepCreatingWriter',
       props,
       'creating_writer',
     );
-
-    const createWriter = new tasks.CallAwsService(this, 'CreateServerlessWriter', {
-      service: 'rds',
-      action: 'createDBInstance',
-      parameters: {
-        'DbInstanceIdentifier.$': '$.writerIdentifier',
-        'DbClusterIdentifier.$': '$.clusterIdentifier',
-        // Serverless v2 writers are ordinary instances with the db.serverless class.
-        DbInstanceClass: 'db.serverless',
-        Engine: 'aurora-postgresql',
-        PubliclyAccessible: false,
-        Tags: tenantTagSet(config.stage),
-      },
-      iamResources: [
-        `arn:aws:rds:${config.region}:${this.account}:db:${tenantResourcePrefix}*`,
-        `arn:aws:rds:${config.region}:${this.account}:cluster:${tenantResourcePrefix}*`,
-        `arn:aws:rds:${config.region}:${this.account}:subgrp:${dbSubnetGroup.subnetGroupName}`,
-        `arn:aws:rds:${config.region}:${this.account}:pg:*`,
-      ],
-      iamAction: 'rds:CreateDBInstance',
-      resultPath: sfn.JsonPath.DISCARD,
-    });
-
-    createWriter.addCatch(new sfn.Pass(this, 'WriterAlreadyExists'), {
-      errors: ['Rds.DbInstanceAlreadyExistsException'],
-      resultPath: sfn.JsonPath.DISCARD,
-    });
-
-    const waitForCluster = new sfn.Wait(this, 'WaitForCluster', {
-      time: sfn.WaitTime.duration(Duration.seconds(30)),
-    });
-
-    const describeCluster = new tasks.CallAwsService(this, 'DescribeCluster', {
-      service: 'rds',
-      action: 'describeDBClusters',
-      parameters: { 'DbClusterIdentifier.$': '$.clusterIdentifier' },
-      iamResources: [
-        `arn:aws:rds:${config.region}:${this.account}:cluster:${tenantResourcePrefix}*`,
-      ],
-      iamAction: 'rds:DescribeDBClusters',
-      resultSelector: {
-        'status.$': '$.DbClusters[0].Status',
-        'endpoint.$': '$.DbClusters[0].Endpoint',
-        'port.$': '$.DbClusters[0].Port',
-        'arn.$': '$.DbClusters[0].DbClusterArn',
-        'masterSecretArn.$': '$.DbClusters[0].MasterUserSecret.SecretArn',
-      },
-      resultPath: '$.cluster',
-    });
-
-    const clusterReady = new sfn.Choice(this, 'IsClusterAvailable');
 
     const runMigrationTask = new tasks.EcsRunTask(this, 'RunTenantMigrations', {
       // RUN_JOB makes Step Functions wait for the task to exit and surface its status,
@@ -463,10 +518,7 @@ export class TenantProvisioningStack extends Stack {
     // UI spins indefinitely and an operator has no signal that anything went wrong.
     // `$.error` carries the cause through so the job row records why.
     for (const state of [
-      discoverVersion,
-      createCluster,
-      createWriter,
-      describeCluster,
+      ...dedicatedCatchable,
       runMigrationTask,
       createBucket,
       blockBucketPublicAccess,
@@ -478,9 +530,48 @@ export class TenantProvisioningStack extends Stack {
     }
 
     // ---------------------------------------------------------------------
+    // Shared-infrastructure branch
+    // ---------------------------------------------------------------------
+    //
+    // A tenant on a shared plan joins an Aurora cluster that is already running, so
+    // everything the dedicated branch does before the migration task — discover an
+    // engine version, create a cluster, create a writer, poll until available — has
+    // nothing to do. There is no cluster to build and no version to choose; both were
+    // settled when the shared cluster was bootstrapped.
+    //
+    // These two Passes exist to put the already-known connection details where the rest
+    // of the workflow already looks for them (`$.cluster`, `$.engine`), so every state
+    // from `RunTenantMigrations` onwards is reused verbatim by both branches rather than
+    // duplicated. The values come from the execution input: the API resolved them from
+    // the `shared_clusters` table before starting the execution, and re-reading them
+    // here would be a second source of truth for the same fact.
+    const useSharedCluster = new sfn.Pass(this, 'UseSharedCluster', {
+      parameters: {
+        'endpoint.$': '$.sharedCluster.writerEndpoint',
+        'masterSecretArn.$': '$.sharedCluster.masterSecretArn',
+        'arn.$': '$.sharedCluster.clusterArn',
+        // The dedicated branch reaches the migration task only through a Choice on this
+        // field. Setting it keeps the two branches' `$.cluster` the same shape, so a
+        // later reader cannot tell which path produced it.
+        status: 'available',
+      },
+      resultPath: '$.cluster',
+    });
+
+    const useSharedEngineVersion = new sfn.Pass(this, 'UseSharedEngineVersion', {
+      parameters: { 'engineVersion.$': '$.sharedCluster.engineVersion' },
+      resultPath: '$.engine',
+    });
+
+    // ---------------------------------------------------------------------
     // Wiring
     // ---------------------------------------------------------------------
-    const definition = discoverVersion
+    //
+    // The one structural change shared clusters required: a fork at the top. The
+    // `dedicated` arm below is exactly the chain that existed before, in the same order,
+    // with the same states — plan.md §2's original flow is the default and is reached
+    // whenever `infraMode` is anything other than the literal string `shared`.
+    const dedicatedChain = discoverVersion
       .next(setStepCreatingCluster)
       .next(createCluster)
       .next(setStepCreatingWriter)
@@ -504,6 +595,17 @@ export class TenantProvisioningStack extends Stack {
           )
           .otherwise(waitForCluster),
       );
+
+    const definition = new sfn.Choice(this, 'IsSharedInfra')
+      .when(
+        sfn.Condition.stringEquals('$.infraMode', 'shared'),
+        useSharedCluster.next(useSharedEngineVersion).next(runMigrationTask),
+      )
+      // `shared` is the exception and everything else takes the original path, rather
+      // than matching both modes explicitly. Dedicated provisioning is what this state
+      // machine did before plans existed, so it is what the absence of a deliberate
+      // choice should still mean.
+      .otherwise(dedicatedChain);
 
     const logGroup = new logs.LogGroup(this, 'StateMachineLogs', {
       logGroupName: `/bmscore/${config.stage}/tenant-provisioning`,
@@ -661,6 +763,190 @@ export class TenantProvisioningStack extends Stack {
 
     new CfnOutput(this, 'TemplateInstallStateMachineArn', {
       value: this.templateInstallStateMachine.stateMachineArn,
+    });
+
+    // -------------------------------------------------------------------
+    // Shared → dedicated upgrade
+    // -------------------------------------------------------------------
+    //
+    // A tenant outgrowing the shared cluster needs one of its own, its data copied
+    // across, and its old database dropped. That is the provisioning flow's
+    // cluster-creation half followed by a data move, so it reuses the same factory
+    // rather than a second copy of `CreateDBCluster`'s parameters.
+    //
+    // Its own state machine rather than more branches on the provisioning one, for the
+    // reason the template-install machine is separate: it runs at a different point in a
+    // tenant's life, triggered by a plan change rather than by an organisation being
+    // created, and folding it in would mean a provisioning execution still open months
+    // after the tenant was provisioned.
+    const upgrade = clusterCreationStates('Upgrade');
+
+    // The tenant is already `suspended` by `upgradeToDedicated` before this execution
+    // starts — that is what stops writes landing in the source database after the dump
+    // has read past them. Nothing here suspends it, deliberately: doing it in the
+    // control plane means the tenant is closed for business before any AWS call is made,
+    // rather than at whatever moment the execution happens to reach its first state.
+    const migrateTenantTask = new tasks.EcsRunTask(this, 'RunTenantMigration', {
+      integrationPattern: sfn.IntegrationPattern.RUN_JOB,
+      cluster: props.cluster,
+      taskDefinition,
+      launchTarget: new tasks.EcsFargateLaunchTarget({
+        platformVersion: ecs.FargatePlatformVersion.LATEST,
+      }),
+      subnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+      securityGroups: [props.appSecurityGroup],
+      assignPublicIp: false,
+      containerOverrides: [
+        {
+          containerDefinition: container,
+          command: ['node', 'apps/provisioning-task/dist/migrate-tenant.js'],
+          environment: [
+            { name: 'ORGANISATION_ID', value: sfn.JsonPath.stringAt('$.organisationId') },
+            { name: 'TENANT_DATABASE_NAME', value: sfn.JsonPath.stringAt('$.databaseName') },
+            { name: 'PLAN_KEY', value: sfn.JsonPath.stringAt('$.planKey') },
+            { name: 'CAPACITY_POLICY', value: sfn.JsonPath.stringAt('$.capacityPolicy') },
+            { name: 'SHARED_CLUSTER_ID', value: sfn.JsonPath.stringAt('$.sharedClusterId') },
+            {
+              name: 'SOURCE_WRITER_ENDPOINT',
+              value: sfn.JsonPath.stringAt('$.sourceWriterEndpoint'),
+            },
+            {
+              name: 'SOURCE_DB_PORT',
+              value: sfn.JsonPath.format('{}', sfn.JsonPath.stringAt('$.sourcePort')),
+            },
+            { name: 'SOURCE_SECRET_ARN', value: sfn.JsonPath.stringAt('$.sourceSecretArn') },
+            {
+              name: 'SOURCE_MASTER_SECRET_ARN',
+              value: sfn.JsonPath.stringAt('$.sourceMasterSecretArn'),
+            },
+            { name: 'TENANT_WRITER_ENDPOINT', value: sfn.JsonPath.stringAt('$.cluster.endpoint') },
+            { name: 'TENANT_DB_PORT', value: '5432' },
+            {
+              name: 'TENANT_MASTER_SECRET_ARN',
+              value: sfn.JsonPath.stringAt('$.cluster.masterSecretArn'),
+            },
+            {
+              name: 'TENANT_CLUSTER_IDENTIFIER',
+              value: sfn.JsonPath.stringAt('$.clusterIdentifier'),
+            },
+            { name: 'TENANT_CLUSTER_ARN', value: sfn.JsonPath.stringAt('$.cluster.arn') },
+            {
+              name: 'TENANT_ENGINE_VERSION',
+              value: sfn.JsonPath.stringAt('$.engine.engineVersion'),
+            },
+            { name: 'AWS_REGION', value: config.region },
+          ],
+        },
+      ],
+      resultPath: sfn.JsonPath.DISCARD,
+    });
+
+    // Only one attempt. Unlike every other task in this file, this one is **not**
+    // idempotent in the face of a partial failure: a retry that re-runs `pg_restore`
+    // over a half-restored database produces duplicate-key errors at best and a
+    // silently merged schema at worst. A failed migration leaves the tenant suspended
+    // with its source database still intact, which is the recoverable state — an
+    // operator re-runs the transition deliberately after looking at why.
+    const upgradeFailed = new tasks.CallAwsService(this, 'MarkUpgradeFailed', {
+      service: 'dynamodb',
+      action: 'updateItem',
+      parameters: {
+        TableName: props.controlPlane.tenantRegistry.tableName,
+        Key: { organisation_id: { 'S.$': '$.organisationId' } },
+        // Back to `active`, not `failed`: the tenant's data is untouched on the shared
+        // cluster and it can serve traffic perfectly well there. Marking it `failed`
+        // would take a working tenant offline because an upgrade did not happen.
+        UpdateExpression: 'SET #status = :status, updated_at = :now',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: {
+          ':status': { S: 'active' },
+          ':now': { 'S.$': '$$.State.EnteredTime' },
+        },
+      },
+      iamResources: [props.controlPlane.tenantRegistry.tableArn],
+      iamAction: 'dynamodb:UpdateItem',
+      resultPath: sfn.JsonPath.DISCARD,
+    });
+    upgradeFailed.next(
+      new sfn.Fail(this, 'UpgradeToDedicatedFailed', {
+        cause: 'Shared-to-dedicated upgrade failed; tenant remains on its shared cluster',
+      }),
+    );
+
+    for (const state of [...upgrade.catchable, migrateTenantTask]) {
+      state.addCatch(upgradeFailed, { errors: ['States.ALL'], resultPath: '$.error' });
+    }
+
+    const upgradeDefinition = upgrade.discoverVersion
+      .next(upgrade.createCluster)
+      .next(upgrade.createWriter)
+      .next(upgrade.waitForCluster)
+      .next(upgrade.describeCluster)
+      .next(
+        upgrade.clusterReady
+          .when(
+            sfn.Condition.stringEquals('$.cluster.status', 'available'),
+            // The task writes the registry itself, the same way the provisioning task
+            // does: it is the only participant that knows the migration actually
+            // succeeded, and a state machine flipping the tenant to its new cluster
+            // independently could do so after a task that failed to finish restoring.
+            migrateTenantTask.next(new sfn.Succeed(this, 'TenantUpgraded')),
+          )
+          .otherwise(upgrade.waitForCluster),
+      );
+
+    const upgradeLogGroup = new logs.LogGroup(this, 'TenantUpgradeLogs', {
+      logGroupName: `/bmscore/${config.stage}/tenant-upgrade`,
+      retention: logs.RetentionDays.ONE_MONTH,
+      removalPolicy: config.removalPolicy,
+    });
+
+    this.upgradeStateMachine = new sfn.StateMachine(this, 'TenantUpgradeToDedicated', {
+      stateMachineName: `bmscore-${config.stage}-tenant-upgrade`,
+      stateMachineType: sfn.StateMachineType.STANDARD,
+      definitionBody: sfn.DefinitionBody.fromChainable(upgradeDefinition),
+      // Longer than provisioning's hour: this builds a cluster *and* copies a tenant's
+      // entire database into it.
+      timeout: Duration.hours(3),
+      tracingEnabled: true,
+      logs: {
+        destination: upgradeLogGroup,
+        level: sfn.LogLevel.ERROR,
+        includeExecutionData: false,
+      },
+    });
+
+    // Same grants the provisioning machine needs, for the same calls.
+    this.upgradeStateMachine.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['rds:AddTagsToResource', 'rds:DescribeDBInstances'],
+        resources: ['*'],
+      }),
+    );
+    this.upgradeStateMachine.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['kms:DescribeKey', 'kms:CreateGrant', 'kms:GenerateDataKey', 'kms:Decrypt'],
+        resources: ['*'],
+        conditions: {
+          StringEquals: {
+            'kms:ViaService': [
+              `rds.${config.region}.amazonaws.com`,
+              `secretsmanager.${config.region}.amazonaws.com`,
+            ],
+          },
+        },
+      }),
+    );
+    this.upgradeStateMachine.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['secretsmanager:CreateSecret', 'secretsmanager:TagResource'],
+        resources: ['*'],
+      }),
+    );
+    props.controlPlane.tenantRegistry.grantReadWriteData(this.upgradeStateMachine);
+
+    new CfnOutput(this, 'TenantUpgradeStateMachineArn', {
+      value: this.upgradeStateMachine.stateMachineArn,
     });
   }
 

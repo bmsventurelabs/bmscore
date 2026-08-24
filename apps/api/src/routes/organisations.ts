@@ -4,7 +4,12 @@
  */
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { createOrganisationWithTenant, type TenantStatus } from '@bmscore/control-plane';
+import {
+  createOrganisationWithTenant,
+  PlanKeySchema,
+  SUBSCRIPTION_PLANS,
+  type TenantStatus,
+} from '@bmscore/control-plane';
 import { NotFoundError } from '@bmscore/shared';
 import type { AppContext } from '../context.js';
 import { requireUser } from '../plugins/auth.js';
@@ -13,10 +18,19 @@ import { startTenantProvisioning } from '../services/provisioning.js';
 const CreateOrganisationBody = z.object({
   name: z.string().trim().min(1).max(200),
   /**
+   * Which subscription plan, and therefore whether this organisation gets an Aurora
+   * cluster to itself or a database on the shared one. Optional, and omitting it yields
+   * a dedicated tenant exactly as before plans existed — see `DEFAULT_PLAN_KEY`.
+   */
+  planKey: PlanKeySchema.optional(),
+  /**
    * Aurora capacity for this organisation's cluster (plan.md §10). Fully wired since
    * Phase 1 — through `ProvisioningInput` to the engine-version Lambda's
-   * `ServerlessV2ScalingConfiguration` — but with no caller until now, so every tenant
-   * was provisioned `standard` by default.
+   * `ServerlessV2ScalingConfiguration`.
+   *
+   * Now an override of whatever the plan already implies, rather than the primary knob.
+   * It only changes anything for a dedicated plan: a shared tenant sizes nothing,
+   * because the shared cluster's capacity belongs to the cluster.
    */
   capacityPolicy: z.enum(['economy', 'standard', 'enterprise']).optional(),
 });
@@ -31,6 +45,24 @@ const OBSERVABLE_STATUSES: readonly TenantStatus[] = [
 
 export const organisationRoutes = (context: AppContext): FastifyPluginAsync =>
   async function routes(fastify) {
+    /**
+     * The plan catalog, for the organisation-creation picker.
+     *
+     * Authenticated but not tenant-scoped — the plans are the same for everyone, and a
+     * signed-in user choosing where to put a new organisation needs them before that
+     * organisation exists. Prices are absent because there are none yet; this describes
+     * placement, not billing.
+     */
+    fastify.get('/plans', { preHandler: fastify.requireAuth }, async () => ({
+      plans: Object.values(SUBSCRIPTION_PLANS).map((plan) => ({
+        key: plan.key,
+        name: plan.name,
+        infra_mode: plan.infraMode,
+        is_trial: plan.isTrial,
+        ...(plan.trialDays === undefined ? {} : { trial_days: plan.trialDays }),
+      })),
+    }));
+
     fastify.post('/organisations', { preHandler: fastify.requireAuth }, async (request, reply) => {
       const user = requireUser(request);
       const body = CreateOrganisationBody.parse(request.body);
@@ -41,6 +73,7 @@ export const organisationRoutes = (context: AppContext): FastifyPluginAsync =>
         email: user.email,
         stage: context.stage,
         awsRegion: context.region,
+        ...(body.planKey ? { planKey: body.planKey } : {}),
         ...(body.capacityPolicy ? { capacityPolicy: body.capacityPolicy } : {}),
       });
 
@@ -59,7 +92,12 @@ export const organisationRoutes = (context: AppContext): FastifyPluginAsync =>
           result.organisation.organisation_id,
           result.organisation.name,
         ),
-        tenant: { status: result.tenant.status, schema_version: result.tenant.schema_version },
+        tenant: {
+          status: result.tenant.status,
+          schema_version: result.tenant.schema_version,
+          plan_key: result.tenant.plan_key,
+          infra_mode: result.tenant.infra_mode,
+        },
         provisioning_job_id: result.job.provisioning_job_id,
       });
     });
@@ -111,6 +149,12 @@ export const organisationRoutes = (context: AppContext): FastifyPluginAsync =>
             schema_version: runtime.schemaVersion,
             capacity_policy: runtime.capacityPolicy,
             region: runtime.awsRegion,
+            plan_key: runtime.planKey,
+            plan_name: SUBSCRIPTION_PLANS[runtime.planKey].name,
+            plan_status: runtime.planStatus,
+            // Which *kind* of infrastructure, never which cluster: the identifier and
+            // endpoint stay server-side (plan.md line 2093).
+            infra_mode: runtime.infraMode,
           },
         };
       },

@@ -2,7 +2,7 @@
   "name": "bmscore",
   "version": "0.1.0",
   "private": true,
-  "description": "Agentic Operations Platform \u2014 multi-tenant SaaS with a shared application plane and a siloed tenant data plane",
+  "description": "Agentic Operations Platform — multi-tenant SaaS with a shared application plane and a siloed tenant data plane",
   "packageManager": "pnpm@10.28.0",
   "engines": {
     "node": ">=24.0.0"
@@ -25,6 +25,8 @@
     "infra:diff": "pnpm --filter @bmscore/infra-cdk diff",
     "infra:up": "tsx scripts/infra-up.ts",
     "infra:down": "tsx scripts/infra-down.ts",
+    "shared-cluster:up": "tsx scripts/provision-shared-cluster.ts",
+    "plan:change": "tsx scripts/change-tenant-plan.ts",
     "verify:isolation": "tsx scripts/verify-tenant-isolation.ts",
     "bedrock:check": "tsx scripts/check-bedrock-models.ts"
   },
@@ -39,6 +41,7 @@
     "@aws-sdk/client-rds": "^3.1116.0",
     "@aws-sdk/client-s3": "^3.1116.0",
     "@aws-sdk/client-secrets-manager": "^3.1116.0",
+    "@aws-sdk/client-sfn": "^3.1116.0",
     "@bmscore/agents": "workspace:*",
     "@bmscore/auth": "workspace:*",
     "@bmscore/control-plane": "workspace:*",

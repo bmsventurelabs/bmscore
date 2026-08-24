@@ -2,7 +2,14 @@
  * TenantRuntime — the single description of where one tenant's infrastructure lives
  * (plan.md §7, lines 287-329).
  */
-import type { CapacityPolicy, Role, TenantStatus } from '@bmscore/control-plane';
+import type {
+  CapacityPolicy,
+  InfraMode,
+  PlanKey,
+  PlanStatus,
+  Role,
+  TenantStatus,
+} from '@bmscore/control-plane';
 
 export interface TenantRuntime {
   tenantId: string;
@@ -23,6 +30,18 @@ export interface TenantRuntime {
 
   schemaVersion: number;
   capacityPolicy: CapacityPolicy;
+
+  /**
+   * Whether this tenant's PostgreSQL is its own cluster or one it shares.
+   *
+   * Carried on the runtime because it is a property of *where the tenant is*, which is
+   * exactly what a runtime describes — and because anything that reasons about blast
+   * radius or noisy neighbours (a future `TenantExecutionPolicy`, plan.md §38) needs it
+   * without a second control-plane read.
+   */
+  infraMode: InfraMode;
+  planKey: PlanKey;
+  planStatus: PlanStatus;
 
   awsRegion: string;
   status: TenantStatus;

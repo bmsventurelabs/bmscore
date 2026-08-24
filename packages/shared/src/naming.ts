@@ -50,10 +50,60 @@ export function tenantSecretName(stage: string, organisationId: string): string 
 }
 
 /**
- * Login role the application connects as. Fixed per tenant database rather than
- * derived, because each tenant already has its own isolated cluster.
+ * Login role the application connects as, derived per organisation.
+ *
+ * **This must never go back to being a fixed name.** Postgres roles are cluster-wide,
+ * not per-database, so a single `bmscore_app` is only safe while every tenant owns its
+ * own cluster. The moment two tenants share one — which the `shared` infra mode does by
+ * design — a fixed name means the second tenant's provisioning finds the role already
+ * present and, per `ensureLoginRole`'s idempotency contract, *resets its password to the
+ * second tenant's*: the first tenant is locked out of their own database and the second
+ * holds a role with grants on it.
+ *
+ * Derived for dedicated tenants too, not just shared ones. One mechanism means the
+ * isolation property does not depend on which infra mode a tenant happens to be in.
+ *
+ * 12-character prefix + a 26-character id is 38 bytes, comfortably inside Postgres's
+ * 63-byte identifier limit. The prefix also guarantees a leading letter, which our ids
+ * do not (they may start with a digit).
  */
-export const TENANT_APP_ROLE = 'bmscore_app';
+export function tenantAppRole(organisationId: string): string {
+  assertValidId(organisationId, 'organisationId');
+  return `bmscore_app_${organisationId}`;
+}
+
+/**
+ * Aurora cluster hosting many tenants at once (`infra_mode: 'shared'`).
+ *
+ * Named from the shared-cluster id rather than an organisation id, because it belongs
+ * to the platform rather than to any one tenant: it is bootstrapped once by
+ * `scripts/provision-shared-cluster.ts` and outlives every tenant placed on it.
+ */
+export function sharedClusterIdentifier(stage: string, sharedClusterId: string): string {
+  return `${PREFIX}-${stage}-shr-${sharedClusterId}`;
+}
+
+export function sharedClusterWriterIdentifier(stage: string, sharedClusterId: string): string {
+  return `${sharedClusterIdentifier(stage, sharedClusterId)}-w1`;
+}
+
+/**
+ * Tags for the shared cluster. Deliberately **not** tagged
+ * `bmscore:managed-by=tenant-provisioning`: `scripts/teardown-tenants.ts` matches on that
+ * value to find per-tenant resources to delete, and the shared cluster must survive a
+ * tenant teardown — it is not any single tenant's to destroy.
+ */
+export function sharedClusterResourceTags(
+  stage: string,
+  sharedClusterId: string,
+): Record<string, string> {
+  return {
+    'bmscore:stage': stage,
+    'bmscore:shared-cluster-id': sharedClusterId,
+    'bmscore:managed-by': 'shared-cluster-bootstrap',
+    environment: stage,
+  };
+}
 
 /**
  * Tags applied to every dynamically provisioned tenant resource.
@@ -95,7 +145,8 @@ export function controlPlaneTableName(
     | 'tenant-registry'
     | 'provisioning-jobs'
     | 'tenant-usage-daily'
-    | 'template-installations',
+    | 'template-installations'
+    | 'shared-clusters',
 ): string {
   return `bmscore-${stage}-${table}`;
 }

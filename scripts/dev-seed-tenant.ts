@@ -23,9 +23,14 @@ import pg from 'pg';
 import {
   ControlPlane,
   createDynamoDocumentClient,
+  DEFAULT_SHARED_CLUSTER_ID,
+  initialPlanStatus,
+  planFor,
   resolveTableNames,
   type Membership,
   type Organisation,
+  type PlanKey,
+  type SharedCluster,
   type TenantRegistryEntry,
 } from '@bmscore/control-plane';
 import {
@@ -37,7 +42,7 @@ import {
   setupLangGraphPersistence,
 } from '@bmscore/tenant-db';
 import { generateDevKeyPair, DevTokenIssuer, type DevKeyPair } from '@bmscore/auth';
-import { createLogger, newId, tenantDatabaseName } from '@bmscore/shared';
+import { createLogger, newId, tenantAppRole, tenantDatabaseName } from '@bmscore/shared';
 
 const logger = createLogger({ service: 'dev-seed' });
 
@@ -90,11 +95,32 @@ interface Fixture {
   organisationName: string;
   userId: string;
   email: string;
+  planKey: PlanKey;
 }
 
+/**
+ * One fixture per infrastructure mode, so local development exercises both.
+ *
+ * Locally this changes nothing physical — both tenants were always two databases on one
+ * Postgres instance, which is precisely the shared-cluster shape — but it does mean the
+ * registry rows differ in `infra_mode`, `plan_key` and `shared_cluster_id`, so anything
+ * reading those is exercised without deploying. It also makes `verify:isolation` a
+ * cross-mode check: a shared tenant and a dedicated one must be no more reachable from
+ * each other than two dedicated ones.
+ */
 const FIXTURES: Fixture[] = [
-  { organisationName: 'Northwind Facilities', userId: 'dev-user-a', email: 'a@example.test' },
-  { organisationName: 'Karoo Logistics', userId: 'dev-user-b', email: 'b@example.test' },
+  {
+    organisationName: 'Northwind Facilities',
+    userId: 'dev-user-a',
+    email: 'a@example.test',
+    planKey: 'pro',
+  },
+  {
+    organisationName: 'Karoo Logistics',
+    userId: 'dev-user-b',
+    email: 'b@example.test',
+    planKey: 'trial',
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -208,7 +234,52 @@ async function ensureControlPlaneTables(): Promise<void> {
     ],
   });
 
+  await ensureTable(client, {
+    TableName: tables.sharedClusters,
+    BillingMode: PAY,
+    AttributeDefinitions: [{ AttributeName: 'shared_cluster_id', AttributeType: S }],
+    KeySchema: [{ AttributeName: 'shared_cluster_id', KeyType: 'HASH' }],
+  });
+
   client.destroy();
+}
+
+/**
+ * Registers the local Postgres instance as the `default` shared cluster.
+ *
+ * On AWS this row is written by `scripts/provision-shared-cluster.ts` after it creates a
+ * real Aurora cluster. Locally there is nothing to create: the Docker Postgres that has
+ * always hosted every fixture tenant's database *is* a cluster shared by many tenants,
+ * so the row simply describes it. Registering it is what lets a shared-plan organisation
+ * be created locally through the ordinary API rather than only on AWS.
+ */
+async function ensureLocalSharedCluster(controlPlane: ControlPlane, now: string): Promise<void> {
+  const cluster: SharedCluster = {
+    shared_cluster_id: DEFAULT_SHARED_CLUSTER_ID,
+    aws_region: 'local',
+    cluster_identifier: `local-shared-${DEFAULT_SHARED_CLUSTER_ID}`,
+    cluster_arn: `local://cluster/shared-${DEFAULT_SHARED_CLUSTER_ID}`,
+    writer_endpoint: PG_HOST,
+    port: PG_PORT,
+    // The `local://` scheme the credentials provider understands, so no Secrets Manager
+    // call and no AWS account are needed to run locally.
+    master_secret_arn: `local://${PG_SUPERUSER}:${PG_PASSWORD}`,
+    engine_version: 'local-postgres-17',
+    capacity_policy: 'economy',
+    status: 'active',
+    tenant_count: 0,
+    created_at: now,
+    updated_at: now,
+  };
+
+  await controlPlane.sharedClusters
+    .create(cluster)
+    .catch(() => controlPlane.sharedClusters.patch(DEFAULT_SHARED_CLUSTER_ID, cluster));
+
+  logger.info('registered local shared cluster', {
+    shared_cluster_id: DEFAULT_SHARED_CLUSTER_ID,
+    endpoint: `${PG_HOST}:${PG_PORT}`,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -240,8 +311,61 @@ async function ensureTenantDatabase(
       databaseName,
       roleName,
     ]);
+
+    await adoptExistingDatabase(admin, databaseName, roleName);
   } finally {
     await admin.end();
+  }
+}
+
+/**
+ * Hands a pre-existing tenant database to the role this run expects to own it.
+ *
+ * Needed because the login role's name is derived (`tenantAppRole`), and a database
+ * seeded before that derivation changed is still owned by the old role — so migrations
+ * run as the new role fail with "permission denied for schema core" while everything
+ * else looks fine.
+ *
+ * Reassigning rather than dropping and recreating: a developer's local tenant may hold
+ * work they care about, and a seeder that silently destroys it to resolve a rename is a
+ * far worse failure than the one it is fixing. `REASSIGN OWNED BY` moves every object
+ * the old role owns inside this database, which is what the schema-level permission
+ * error is actually about.
+ */
+async function adoptExistingDatabase(
+  admin: pg.Client,
+  databaseName: string,
+  roleName: string,
+): Promise<void> {
+  const owner = await admin.query<{ owner: string }>(
+    'SELECT pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = $1',
+    [databaseName],
+  );
+  const currentOwner = owner.rows[0]?.owner;
+  if (!currentOwner || currentOwner === roleName) return;
+
+  logger.warn('adopting tenant database owned by an older role name', {
+    database: databaseName,
+    previous_owner: currentOwner,
+    new_owner: roleName,
+  });
+
+  await executeFormatted(admin, 'ALTER DATABASE %I OWNER TO %I', [databaseName, roleName]);
+
+  // REASSIGN OWNED only acts on the database it is connected to, so this needs its own
+  // connection to the tenant's database rather than the admin one.
+  const inTenant = new pg.Client({
+    host: PG_HOST,
+    port: PG_PORT,
+    user: PG_SUPERUSER,
+    password: PG_PASSWORD,
+    database: databaseName,
+  });
+  await inTenant.connect();
+  try {
+    await executeFormatted(inTenant, 'REASSIGN OWNED BY %I TO %I', [currentOwner, roleName]);
+  } finally {
+    await inTenant.end();
   }
 }
 
@@ -260,6 +384,8 @@ async function main(): Promise<void> {
   const stage = process.env.BMSCORE_STAGE ?? 'dev';
   const now = new Date().toISOString();
 
+  await ensureLocalSharedCluster(controlPlane, now);
+
   const keys = await loadOrCreateDevKeys();
   const issuer = new DevTokenIssuer(keys);
   const tokens: Record<string, string> = {};
@@ -270,8 +396,11 @@ async function main(): Promise<void> {
     const organisationId =
       previous.find((entry) => entry.userId === fixture.userId)?.organisationId ?? newId();
     const databaseName = tenantDatabaseName(organisationId);
-    const roleName = `app_${organisationId}`.slice(0, 63);
+    // The same derivation the AWS path uses, so a role name that would collide on a
+    // shared cluster collides here too rather than only in production.
+    const roleName = tenantAppRole(organisationId);
     const password = `pw_${organisationId}`;
+    const plan = planFor(fixture.planKey);
 
     await ensureTenantDatabase(databaseName, roleName, password);
 
@@ -321,7 +450,11 @@ async function main(): Promise<void> {
       runtime_secret_arn: `local://${roleName}:${password}`,
       s3_bucket: `local-${organisationId}`,
       engine_version: 'local-postgres-17',
-      capacity_policy: 'standard',
+      capacity_policy: plan.capacityPolicy,
+      infra_mode: plan.infraMode,
+      plan_key: fixture.planKey,
+      plan_status: initialPlanStatus(fixture.planKey),
+      ...(plan.infraMode === 'shared' ? { shared_cluster_id: DEFAULT_SHARED_CLUSTER_ID } : {}),
       schema_version: schemaVersionFrom(applied),
       status: 'active',
       cell_id: 'local',

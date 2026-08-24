@@ -15,9 +15,10 @@ import {
   ResourceNotFoundException,
   type SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
-import { TENANT_APP_ROLE, tenantSecretName, type Logger } from '@bmscore/shared';
+import { tenantAppRole, tenantSecretName, type Logger } from '@bmscore/shared';
 import {
   auroraTlsOptions,
+  ensureDatabase,
   ensureLoginRole,
   executeFormatted,
   runTenantMigrations,
@@ -74,7 +75,7 @@ async function ensureAppSecret(
   }
 
   const credentials: StoredCredentials = {
-    username: TENANT_APP_ROLE,
+    username: tenantAppRole(input.organisationId),
     password: generatePassword(),
   };
 
@@ -125,31 +126,55 @@ async function readMasterCredentials(
 }
 
 /**
- * Creates the login role and hands it ownership of the tenant database.
+ * Creates the login role and, on a shared cluster, the tenant's database.
+ *
+ * Runs against the cluster's **admin** database rather than the tenant's, because on a
+ * shared cluster the tenant's database does not exist yet and cannot be connected to.
+ * `CREATE DATABASE` also cannot run from inside the database it creates.
+ *
+ * On a dedicated cluster `ensureDatabase` finds the database RDS already created from
+ * `createDBCluster`'s `DatabaseName` and returns false — the dedicated path reaches
+ * exactly the same end state it did before shared clusters existed, via one extra
+ * no-op check.
  *
  * On a retry the role already exists and `ensureLoginRole` resets its password to the
- * stored one, keeping the secret and the database in agreement.
+ * stored one, keeping the secret and the database in agreement. This is *only* safe
+ * because the role name is derived per organisation: with a cluster-wide fixed name, a
+ * second tenant's provisioning would reset the first tenant's password out from under
+ * it. See `tenantAppRole`.
  */
-async function ensureAppRole(
-  master: pg.Client,
+async function ensureRoleAndDatabase(
+  admin: pg.Client,
   credentials: StoredCredentials,
   databaseName: string,
   logger: Logger,
 ): Promise<void> {
-  const outcome = await ensureLoginRole(master, credentials.username, credentials.password);
+  const outcome = await ensureLoginRole(admin, credentials.username, credentials.password);
+
+  if (await ensureDatabase(admin, databaseName, credentials.username)) {
+    logger.info('created tenant database on shared cluster', { database_name: databaseName });
+  }
 
   // The application owns its own database: Phase 2 creates business tables at
   // runtime, so the role needs CREATE, not just data privileges.
-  await executeFormatted(master, 'GRANT CONNECT, CREATE, TEMPORARY ON DATABASE %I TO %I', [
+  await executeFormatted(admin, 'GRANT CONNECT, CREATE, TEMPORARY ON DATABASE %I TO %I', [
     databaseName,
     credentials.username,
   ]);
 
-  // Nothing else should be able to create objects in this database.
-  await master.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
-  await executeFormatted(master, 'REVOKE ALL ON DATABASE %I FROM PUBLIC', [databaseName]);
+  // The isolation guarantee on a shared cluster. Postgres grants CONNECT to PUBLIC on a
+  // new database by default, so without this revoke *every* tenant role on the cluster
+  // could connect to *every* other tenant's database. Harmless when the cluster has one
+  // tenant, load-bearing the moment it has two.
+  await executeFormatted(admin, 'REVOKE ALL ON DATABASE %I FROM PUBLIC', [databaseName]);
 
   logger.info('tenant application role ensured', { role: credentials.username, outcome });
+}
+
+/** Database-scoped hardening; must run connected to the tenant's own database. */
+async function hardenPublicSchema(tenantDb: pg.Client): Promise<void> {
+  // Nothing else should be able to create objects in this database.
+  await tenantDb.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
 }
 
 export async function provisionTenantDatabase(
@@ -159,20 +184,30 @@ export async function provisionTenantDatabase(
   const { arn: appSecretArn, credentials } = await ensureAppSecret(input, deps);
 
   const masterCredentials = await readMasterCredentials(input, deps);
-  const master = new Client({
+  const masterConnection = {
     host: input.writerEndpoint,
     port: input.port,
-    database: input.databaseName,
     user: masterCredentials.username,
     password: masterCredentials.password,
     ssl: auroraTlsOptions(),
-  });
+  };
 
-  await master.connect();
+  // Two master connections rather than one: the first cannot be to the tenant database,
+  // because on a shared cluster that database is what it is about to create.
+  const admin = new Client({ ...masterConnection, database: input.adminDatabase });
+  await admin.connect();
   try {
-    await ensureAppRole(master, credentials, input.databaseName, deps.logger);
+    await ensureRoleAndDatabase(admin, credentials, input.databaseName, deps.logger);
   } finally {
-    await master.end();
+    await admin.end();
+  }
+
+  const tenantDb = new Client({ ...masterConnection, database: input.databaseName });
+  await tenantDb.connect();
+  try {
+    await hardenPublicSchema(tenantDb);
+  } finally {
+    await tenantDb.end();
   }
 
   // Migrations run *as the application role* so every schema and table it creates is

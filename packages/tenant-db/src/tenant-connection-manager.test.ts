@@ -132,6 +132,21 @@ describe('TenantConnectionManager', () => {
     await manager.drain();
   });
 
+  it('replaces the pool when the tenant moves to another cluster', async () => {
+    const { manager, created } = harness();
+
+    // A shared→dedicated upgrade keeps the *same* Secrets Manager secret — same
+    // username, same password, new host — so the secret reference alone cannot notice
+    // the move. Without the endpoint check the tenant would keep being served from its
+    // old database on the shared cluster.
+    await manager.getPool(runtime('tenant-a'));
+    await manager.getPool(runtime('tenant-a', { writerEndpoint: 'dedicated.cluster.example' }));
+
+    expect(created).toHaveLength(2);
+    expect(created[1]!.config.host).toBe('dedicated.cluster.example');
+    await manager.drain();
+  });
+
   it('refuses a runtime that has not finished provisioning', async () => {
     const { manager } = harness();
     await expect(

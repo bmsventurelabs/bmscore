@@ -33,6 +33,17 @@ FROM node:24-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
+# `migrate-tenant.ts` shells out to pg_dump/pg_restore to move a tenant between
+# clusters. There is no usable pure-JS equivalent: a hand-rolled copier would have to
+# reproduce pg_dump's dependency ordering, and the tenant schema is generated at runtime
+# (plan.md §13), so its shape is not known ahead of time.
+#
+# The client major version must be >= the server's or pg_dump refuses to run. Alpine's
+# postgresql-client tracks a recent major; Aurora's version is discovered at
+# provisioning time and can move ahead of it, which is a real upgrade coupling — if a
+# migration fails with a server-version error, this line is why.
+RUN apk add --no-cache postgresql17-client
+
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages ./packages
 COPY --from=build /app/apps/provisioning-task/dist ./apps/provisioning-task/dist
