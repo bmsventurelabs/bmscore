@@ -86,3 +86,75 @@ describe('PermissionSet', () => {
     expect(set.can('anything', 'read')).toBe(false);
   });
 });
+
+/**
+ * The second grant axis (plan.md §28, migration 0005).
+ *
+ * A workflow writes wherever its own steps reach, so "the workflow is enabled" is not a
+ * permission — gating on it alone would let a read-only agent launder a write by
+ * starting one. This axis is what closes that, and it had no test of its own.
+ */
+describe('workflow grants', () => {
+  const readOnly = new PermissionSet(
+    [grant({ collectionKey: 'work_orders', canRead: true })],
+    [
+      { workflowId: 1, workflowKey: 'escalate_fault', canStart: true },
+      // Present but withheld: a row exists, and it still refuses.
+      { workflowId: 2, workflowKey: 'close_month', canStart: false },
+    ],
+  );
+
+  it('allows exactly the workflows granted', () => {
+    expect(readOnly.canStartWorkflow('escalate_fault')).toBe(true);
+    expect(readOnly.startableWorkflows()).toEqual(['escalate_fault']);
+  });
+
+  it('refuses a workflow whose grant row exists but withholds start', () => {
+    expect(readOnly.canStartWorkflow('close_month')).toBe(false);
+    expect(() => readOnly.assertCanStartWorkflow('close_month')).toThrow(ForbiddenError);
+  });
+
+  it('refuses a workflow with no grant row at all', () => {
+    // The escalation this axis exists to prevent: an agent granted only `read` on one
+    // collection must not be able to start a workflow that writes to another.
+    expect(() => readOnly.assertCanStartWorkflow('delete_everything')).toThrow(ForbiddenError);
+  });
+
+  it('refuses an ungranted workflow and a non-existent one identically', () => {
+    // Distinguishing them would let an agent enumerate a tenant's workflows by asking
+    // for them one at a time — the same reasoning the tenant resolver uses.
+    const ungranted = attempt(() => readOnly.assertCanStartWorkflow('close_month'));
+    const unknown = attempt(() => readOnly.assertCanStartWorkflow('no_such_workflow_exists'));
+
+    expect(ungranted.name).toBe(unknown.name);
+    // Only the key the caller already supplied differs between the two messages.
+    expect(ungranted.message.replace('close_month', 'X')).toBe(
+      unknown.message.replace('no_such_workflow_exists', 'X'),
+    );
+  });
+
+  it('grants no workflows when the axis was never populated', () => {
+    // Every agent predating migration 0005 has no rows here, and must therefore start
+    // nothing — the safe direction for a default.
+    const set = new PermissionSet([grant({ collectionKey: 'work_orders', canRead: true })]);
+    expect(set.startableWorkflows()).toEqual([]);
+    expect(() => set.assertCanStartWorkflow('escalate_fault')).toThrow(ForbiddenError);
+  });
+
+  it('keeps approval requests independent of any collection grant', () => {
+    // `request_approval` creates nothing and escalates nothing, so it is a config flag
+    // rather than a third axis — but it must still default to off.
+    expect(new PermissionSet([], []).canRequestApproval()).toBe(false);
+    expect(new PermissionSet([], [], true).canRequestApproval()).toBe(true);
+    expect(() => new PermissionSet([], []).assertCanRequestApproval()).toThrow(ForbiddenError);
+  });
+});
+
+function attempt(fn: () => void): Error {
+  try {
+    fn();
+  } catch (error) {
+    return error as Error;
+  }
+  throw new Error('expected the call to be refused, but it was allowed');
+}

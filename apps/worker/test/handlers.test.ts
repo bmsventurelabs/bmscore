@@ -245,6 +245,128 @@ describe('tenant resolution', () => {
   });
 });
 
+/**
+ * The other half of plan.md §47's separation (Phase 6: "approval resume").
+ *
+ * The API route records the decision and enqueues; it deliberately does not resume the
+ * thread, so that an API task exiting mid-request cannot strand an approved run. That
+ * makes the *worker* the only thing that ever resumes one — and `handleWorkflowResume`
+ * had no test, so nothing checked that the message the route publishes is one this
+ * handler can actually act on.
+ */
+describe('approval resume', () => {
+  let approvalWorkflowKey: string;
+
+  beforeAll(async () => {
+    const workflow = await createWorkflow(db(), {
+      key: 'approve_close',
+      name: 'Approve then close',
+    });
+    approvalWorkflowKey = workflow.key;
+
+    const definition = WorkflowDefinitionSchema.parse({
+      steps: [
+        {
+          id: 'ask',
+          type: 'approval.request',
+          title: 'Close this work order?',
+          on_approved: 'close',
+          on_rejected: null,
+        },
+        {
+          id: 'close',
+          type: 'record.update',
+          collection: workOrders.key,
+          record_id: { $ref: 'trigger.record_id' },
+          values: { status: 'Closed' },
+          next: null,
+        },
+      ],
+    });
+
+    const version = await saveDraft(db(), workflow.id, definition, actor.id);
+    await publishVersion(db(), workflow.id, version.version, actor.id);
+  }, 60_000);
+
+  async function parkedRun(): Promise<{ runId: number; recordId: string }> {
+    const recordId = await newOrder('Awaiting sign-off');
+    const result = await runner.startRun({
+      runtime: tenant.runtime,
+      workflowKey: approvalWorkflowKey,
+      trigger: { type: 'record.created', collection: workOrders.key, record_id: recordId },
+      actor,
+      idempotencyKey: `approval:${recordId}`,
+    });
+
+    expect(result.status).toBe('waiting');
+    return { runId: result.runId, recordId };
+  }
+
+  it('resumes a parked run when the decision arrives on the queue', async () => {
+    const { runId, recordId } = await parkedRun();
+
+    await handleMessage(workerContext(), {
+      type: 'workflow_resume',
+      tenantId: tenant.runtime.tenantId,
+      organisationId: tenant.runtime.organisationId,
+      workflowRunId: runId,
+      resume: { status: 'approved', decidedBy: 'user_manager' },
+    } as QueueMessage);
+
+    const run = await tenant.client.query<{ status: string }>(
+      `SELECT status FROM core.workflow_runs WHERE id = $1`,
+      [runId],
+    );
+    expect(run.rows[0]?.status).toBe('succeeded');
+
+    // The step after the approval actually ran — resuming a thread that then does
+    // nothing would look identical in the run table alone.
+    const record = await records.getRecord(tenant.runtime, workOrders.key, recordId);
+    expect(record.fields.status).toBe('Closed');
+  }, 90_000);
+
+  it('does not run the approved branch twice when the decision is redelivered', async () => {
+    const { runId, recordId } = await parkedRun();
+    const decision = {
+      type: 'workflow_resume',
+      tenantId: tenant.runtime.tenantId,
+      organisationId: tenant.runtime.organisationId,
+      workflowRunId: runId,
+      resume: { status: 'approved', decidedBy: 'user_manager' },
+    } as QueueMessage;
+
+    await handleMessage(workerContext(), decision);
+    // SQS redelivers; the guard is the `status = 'waiting'` check before a resume, not
+    // flow control in the consumer.
+    await handleMessage(workerContext(), decision);
+
+    const run = await tenant.client.query<{ status: string }>(
+      `SELECT status FROM core.workflow_runs WHERE id = $1`,
+      [runId],
+    );
+    expect(run.rows[0]?.status).toBe('succeeded');
+
+    const record = await records.getRecord(tenant.runtime, workOrders.key, recordId);
+    expect(record.fields.status).toBe('Closed');
+  }, 90_000);
+
+  it('takes the rejected branch when the decision was no', async () => {
+    const { runId, recordId } = await parkedRun();
+
+    await handleMessage(workerContext(), {
+      type: 'workflow_resume',
+      tenantId: tenant.runtime.tenantId,
+      organisationId: tenant.runtime.organisationId,
+      workflowRunId: runId,
+      resume: { status: 'rejected', decidedBy: 'user_manager', note: 'Not yet' },
+    } as QueueMessage);
+
+    const record = await records.getRecord(tenant.runtime, workOrders.key, recordId);
+    // `on_rejected: null` ends the run, so the close step must not have run.
+    expect(record.fields.status).toBe('Open');
+  }, 90_000);
+});
+
 describe('scheduled triggers', () => {
   it('does not start a second run when a schedule fire is redelivered', async () => {
     const scheduled = await createTrigger(db(), {

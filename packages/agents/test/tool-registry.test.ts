@@ -226,6 +226,125 @@ describe('the ungranted ones fail', () => {
   });
 });
 
+/**
+ * The workflow tools, and the second grant axis behind them (plan.md §28).
+ *
+ * `permissions.test.ts` proves `PermissionSet` refuses an ungranted workflow. What is
+ * proven here is that the tool *asks* — an enforcement point nothing calls protects
+ * nothing, which is the failure mode this whole axis exists to prevent: an agent granted
+ * read on one collection starting a workflow that writes to another.
+ */
+describe('workflow tools', () => {
+  /** Records what it was asked to start, and whether it was reached at all. */
+  function stubEngine() {
+    const started: string[] = [];
+    const runs = new Map<number, { workflowKey: string }>([
+      [1, { workflowKey: 'escalate_fault' }],
+      [2, { workflowKey: 'close_month' }],
+    ]);
+
+    return {
+      started,
+      engine: {
+        startRun: ({ workflowKey }: { workflowKey: string }) => {
+          started.push(workflowKey);
+          return Promise.resolve({ runId: 1, status: 'running', started: true });
+        },
+        getRun: (_runtime: unknown, runId: number) => {
+          const run = runs.get(runId);
+          if (!run) throw new Error(`no run ${String(runId)}`);
+          return Promise.resolve({
+            id: runId,
+            workflowKey: run.workflowKey,
+            status: 'succeeded',
+            error: null,
+            startedAt: null,
+            finishedAt: null,
+          });
+        },
+      },
+    };
+  }
+
+  function workflowTools(canStart: boolean) {
+    const { started, engine } = stubEngine();
+    const permissions = new PermissionSet(
+      [{ collectionId: 1, collectionKey: 'work_orders', canRead: true } as CollectionGrant],
+      [{ workflowId: 1, workflowKey: 'escalate_fault', canStart }],
+    );
+
+    const built = buildTools({
+      runtime: tenant.runtime,
+      permissions,
+      recordEngine: new RecordEngine({
+        connections: tenant.connections,
+        metadata: new MetadataCache({ ttlMs: 1 }),
+      }),
+      metadata: new MetadataCache({ ttlMs: 1 }),
+      db: boundQueryable(tenant.connections, tenant.runtime),
+      actor: { type: 'agent', id: 'maintenance_coordinator' },
+      requestId: 'req_wf',
+      workflows: engine as never,
+    });
+
+    const invoke = async (name: string, args: Record<string, unknown>) => {
+      const found = built.find((candidate) => candidate.name === name);
+      if (!found) throw new Error(`No such tool: ${name}`);
+      return (await found.invoke(args)) as string;
+    };
+
+    return { started, invoke, names: built.map((t) => t.name) };
+  }
+
+  it('offers the workflow tools only when an engine is wired in', () => {
+    // The suite's main context has no workflow engine, so it must show six tools, not
+    // nine — a tool that fails when the model reaches for it is worse than its absence.
+    expect(tools.map((tool) => tool.name)).not.toContain('start_workflow');
+    expect(workflowTools(true).names).toContain('start_workflow');
+  });
+
+  it('starts a workflow it was granted', async () => {
+    const { started, invoke } = workflowTools(true);
+
+    const result = JSON.parse(await invoke('start_workflow', { workflow_key: 'escalate_fault' }));
+
+    expect(result).toMatchObject({ workflow_run_id: 1, started: true });
+    expect(started).toEqual(['escalate_fault']);
+  });
+
+  it('refuses a workflow it was not granted, without starting anything', async () => {
+    const { started, invoke } = workflowTools(false);
+
+    await expect(invoke('start_workflow', { workflow_key: 'escalate_fault' })).rejects.toThrow(
+      ForbiddenError,
+    );
+    // The escalation guard is only real if it fires *before* the engine is reached.
+    expect(started).toEqual([]);
+  });
+
+  it('refuses a workflow that was never granted at all', async () => {
+    const { started, invoke } = workflowTools(true);
+
+    await expect(invoke('start_workflow', { workflow_key: 'close_month' })).rejects.toThrow(
+      ForbiddenError,
+    );
+    expect(started).toEqual([]);
+  });
+
+  it('gates reading a run by the same grant as starting one', async () => {
+    const { invoke } = workflowTools(true);
+
+    // Run 1 belongs to the granted workflow; run 2 does not. A run's status and output
+    // describe a workflow, so an agent with no claim on the workflow has none on the run.
+    await expect(invoke('get_workflow_run', { workflow_run_id: 1 })).resolves.toContain(
+      'escalate_fault',
+    );
+    await expect(invoke('get_workflow_run', { workflow_run_id: 2 })).rejects.toThrow(
+      ForbiddenError,
+    );
+  });
+});
+
 describe('activity summaries', () => {
   it('renders a human-readable line, never raw arguments', () => {
     expect(summariseToolCall('find_records', { collection: 'work_orders' })).toBe(
