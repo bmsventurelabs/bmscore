@@ -55,6 +55,18 @@ export async function runTenantMigrations(
     // Migrations advisory-lock by default; keep it, since a Step Functions retry can
     // overlap with the attempt it is replacing.
     noLock: false,
+    // ...and *wait* for that attempt rather than the library default of `fail`.
+    //
+    // Both modes are safe — neither applies a migration twice. The difference is what an
+    // overlap costs. Under `fail` the retry throws "Another migration is already
+    // running", Step Functions records a failed attempt, and a tenant whose first
+    // attempt was seconds from succeeding can still land in `failed`. Under `wait` the
+    // retry blocks until the holder finishes, finds nothing left to apply, and exits
+    // clean — which is the outcome the retry existed to produce.
+    //
+    // Waiting cannot hang indefinitely: `pg_advisory_lock` is session-scoped, so a
+    // provisioning task that dies releases the lock when its connection closes.
+    advisoryLockMode: 'wait',
     singleTransaction: true,
     logger: {
       info: (message: string) => log.info(message),

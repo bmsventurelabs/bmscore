@@ -207,6 +207,108 @@ describe('TenantConnectionManager', () => {
     await manager.drain();
   });
 
+  it('recovers from a rotated password by dropping both caches', async () => {
+    // Secrets Manager rotated the tenant's password while this pool was open. Every
+    // connection in it now authenticates with the old one, and the cached credentials
+    // are stale too — so retrying against either would fail forever. Recovery means
+    // discarding both and rebuilding.
+    let password = 'old';
+    const invalidated: string[] = [];
+    const rotating: CredentialsProvider = {
+      get: (ref) => Promise.resolve({ ...parseLocalSecretRef(ref), password }),
+      invalidate: (ref) => {
+        invalidated.push(ref);
+        // What a real provider does on invalidate: the next `get` re-reads the secret.
+        password = 'rotated';
+      },
+    };
+
+    const created: FakePool[] = [];
+    const manager = new TenantConnectionManager({
+      credentialsProvider: rotating,
+      createPool: (config) => {
+        const pool: FakePool = {
+          config,
+          ended: false,
+          end: async () => {
+            pool.ended = true;
+          },
+          query: vi.fn(async () => {
+            if (config.password === 'old') {
+              throw Object.assign(new Error('password authentication failed'), { code: '28P01' });
+            }
+            return { rows: [{ ok: 1 }], rowCount: 1 };
+          }),
+        };
+        created.push(pool);
+        return pool as unknown as pg.Pool;
+      },
+    });
+
+    const result = await manager.query(runtime('tenant-a'), 'SELECT 1');
+
+    expect(result.rows).toEqual([{ ok: 1 }]);
+    expect(invalidated).toEqual(['local://user_tenant-a:pw_tenant-a']);
+    // A second pool, built with the new password — not the first one reused.
+    expect(created).toHaveLength(2);
+    expect(created[1]!.config.password).toBe('rotated');
+    await manager.drain();
+  });
+
+  it('gives up after the retry budget rather than hanging on a dead cluster', async () => {
+    let attempts = 0;
+    const created: FakePool[] = [];
+    const manager = new TenantConnectionManager({
+      credentialsProvider: localCredentials,
+      createPool: (config) => {
+        const pool: FakePool = {
+          config,
+          ended: false,
+          end: async () => {
+            pool.ended = true;
+          },
+          query: vi.fn(async () => {
+            attempts += 1;
+            // A cluster that never comes back — deleted, or a security group change.
+            throw Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' });
+          }),
+        };
+        created.push(pool);
+        return pool as unknown as pg.Pool;
+      },
+    });
+
+    await expect(manager.query(runtime('tenant-a'), 'SELECT 1')).rejects.toThrow(/refused/);
+    // Bounded: a request must fail rather than retry until the ALB times it out.
+    expect(attempts).toBe(3);
+    await manager.drain();
+  });
+
+  it('recovers after a failed pool creation instead of wedging on it', async () => {
+    // Secrets Manager was briefly unreachable when this tenant was first touched. The
+    // in-flight creation promise must not be left cached — if it were, every later
+    // request for this tenant would await the same rejected promise and the tenant would
+    // stay broken until the task restarted.
+    let failNext = true;
+    const flaky: CredentialsProvider = {
+      get: (ref) => {
+        if (failNext) {
+          failNext = false;
+          return Promise.reject(new Error('SecretsManager: rate exceeded'));
+        }
+        return Promise.resolve(parseLocalSecretRef(ref));
+      },
+      invalidate: () => {},
+    };
+
+    const { manager } = harness({ credentialsProvider: flaky });
+
+    await expect(manager.getPool(runtime('tenant-a'))).rejects.toThrow(/rate exceeded/);
+    // The very next attempt must be able to succeed.
+    await expect(manager.getPool(runtime('tenant-a'))).resolves.toBeDefined();
+    await manager.drain();
+  });
+
   it('does not retry a deterministic failure', async () => {
     const created: FakePool[] = [];
     let attempts = 0;
