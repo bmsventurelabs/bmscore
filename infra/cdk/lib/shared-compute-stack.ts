@@ -81,6 +81,14 @@ export class SharedComputeStack extends Stack {
         PORT: '3000',
         ...props.auth.authEnvironment,
         TENANT_PROVISIONING_STATE_MACHINE_ARN: props.provisioningStateMachine.stateMachineArn,
+        // Empty values are omitted so the application falls back to its own defaults
+        // rather than being handed an empty string to parse.
+        ...(config.bedrockAllowedModels
+          ? { BEDROCK_ALLOWED_MODELS: config.bedrockAllowedModels }
+          : {}),
+        ...(config.bedrockDefaultModel
+          ? { BEDROCK_DEFAULT_MODEL: config.bedrockDefaultModel }
+          : {}),
       },
       healthCheck: {
         command: [

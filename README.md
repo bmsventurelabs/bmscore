@@ -238,6 +238,29 @@ Recorded per `plan.md` line 213.
   never shows chain-of-thought (`plan.md` line 1785) — the API emits no event carrying
   it, so there is no channel for it to leak through.
 
+### Which models can this account actually run?
+
+```bash
+pnpm bedrock:check
+```
+
+Bedrock gates models per account in ways **no discovery API reports** — an entitlement
+and, for Anthropic models, a one-time use-case form — and `list-foundation-models`
+returns gated models identically to usable ones. This probes each catalogue model with a
+one-token request and prints the `BEDROCK_ALLOWED_MODELS` value for the account:
+
+```text
+  📝 needs the Anthropic use case form   claude-haiku-4-5
+  ⛔ not enabled for this account         claude-opus-5
+  ✅ available                            claude-sonnet-4-6
+```
+
+The catalogue in `packages/agents/src/models.ts` is what the _platform_ supports; this is
+what an _account_ has. Set `BEDROCK_ALLOWED_MODELS` (or the `bedrockAllowedModels` CDK
+context key) so the model picker only offers what will work.
+
+Both console gates are fixed under **Bedrock → Model access**, not in this repository.
+
 ### Local development needs real AWS credentials
 
 `pnpm dev:seed-tenant` prints `AWS_ACCESS_KEY_ID=local` for DynamoDB Local. **Omit those

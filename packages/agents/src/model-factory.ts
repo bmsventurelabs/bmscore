@@ -133,13 +133,39 @@ export function normaliseModelError(error: unknown): Error {
   if (name === 'ModelTimeoutException' || name === 'ServiceUnavailableException') {
     return new ServiceUnavailableError('The AI provider is temporarily unavailable');
   }
+  /*
+   * AccessDenied has two quite different causes here, and conflating them sends the
+   * reader to the wrong place. "not available for this account" is an entitlement
+   * problem fixed in the Bedrock console; anything else is almost always the IAM grant
+   * missing the empty-region foundation-model ARN that global profiles require.
+   */
   if (name === 'AccessDeniedException') {
+    if (/not available for this account/i.test(error.message)) {
+      return new BadRequestError(
+        'This model is not enabled for the AWS account. Enable it under Bedrock → Model ' +
+          'access, or narrow BEDROCK_ALLOWED_MODELS to the models this account can use ' +
+          '(`pnpm bedrock:check` lists them).',
+      );
+    }
     return new ServiceUnavailableError(
       'The platform is not authorised to invoke this model. For a global.* inference ' +
         'profile the IAM policy must grant the inference-profile ARN and the underlying ' +
         'foundation-model ARN, including its empty-region form.',
     );
   }
+
+  /*
+   * Bedrock reports the Anthropic use-case gate as a *missing resource*, which reads as
+   * a typo in the model id rather than a one-time form nobody has filled in.
+   */
+  if (name === 'ResourceNotFoundException' && /use case details/i.test(error.message)) {
+    return new BadRequestError(
+      'Amazon Bedrock requires the Anthropic use case details form to be submitted for ' +
+        'this account before this model can be used. Complete it under Bedrock → Model ' +
+        'access in the AWS console; access can take a few minutes to propagate.',
+    );
+  }
+
   if (name === 'ValidationException') {
     return new BadRequestError(`The AI provider rejected the request: ${error.message}`);
   }

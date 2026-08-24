@@ -25,7 +25,8 @@
     "infra:diff": "pnpm --filter @bmscore/infra-cdk diff",
     "infra:up": "tsx scripts/infra-up.ts",
     "infra:down": "tsx scripts/infra-down.ts",
-    "verify:isolation": "tsx scripts/verify-tenant-isolation.ts"
+    "verify:isolation": "tsx scripts/verify-tenant-isolation.ts",
+    "bedrock:check": "tsx scripts/check-bedrock-models.ts"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -33,10 +34,12 @@
     ]
   },
   "devDependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1116.0",
     "@aws-sdk/client-dynamodb": "^3.1116.0",
     "@aws-sdk/client-rds": "^3.1116.0",
     "@aws-sdk/client-s3": "^3.1116.0",
     "@aws-sdk/client-secrets-manager": "^3.1116.0",
+    "@bmscore/agents": "workspace:*",
     "@bmscore/auth": "workspace:*",
     "@bmscore/control-plane": "workspace:*",
     "@bmscore/shared": "workspace:*",

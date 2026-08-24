@@ -16,6 +16,17 @@ export interface BmsCoreConfig {
   /** DESTROY on dev, RETAIN elsewhere. */
   removalPolicy: RemovalPolicy;
   isEphemeral: boolean;
+  /**
+   * Comma-separated model keys the deployment offers (plan.md §24). Empty means the
+   * whole catalogue.
+   *
+   * Worth setting explicitly: Bedrock gates models per account in ways no discovery API
+   * reports, so the catalogue can legitimately contain models this account cannot
+   * invoke. `pnpm bedrock:check` prints the correct value for an account.
+   */
+  bedrockAllowedModels: string;
+  /** Overrides the catalogue default. Must be one of the allowed keys. */
+  bedrockDefaultModel: string;
 }
 
 export function resolveConfig(scope: Construct): BmsCoreConfig {
@@ -34,7 +45,18 @@ export function resolveConfig(scope: Construct): BmsCoreConfig {
 
   const isEphemeral = stage === 'dev';
 
+  const bedrockAllowedModels =
+    (scope.node.tryGetContext('bedrockAllowedModels') as string | undefined) ??
+    process.env.BEDROCK_ALLOWED_MODELS ??
+    '';
+  const bedrockDefaultModel =
+    (scope.node.tryGetContext('bedrockDefaultModel') as string | undefined) ??
+    process.env.BEDROCK_DEFAULT_MODEL ??
+    '';
+
   return {
+    bedrockAllowedModels,
+    bedrockDefaultModel,
     stage,
     region,
     account,

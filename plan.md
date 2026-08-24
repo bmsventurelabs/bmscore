@@ -3311,9 +3311,56 @@ created `checkpoints`, `checkpoint_blobs`, `checkpoint_writes` and
 served six models, and an agent was created, granted, published and streamed to over
 SSE.
 
-**Not yet verified: a live model invocation.** `bmscore-deployer` lacks
-`bedrock:InvokeModel` and cannot grant it to itself — its IAM access is scoped to
-`cdk-hnb659fds-*`. The stream reached Bedrock and returned the normalised
-authorisation error, which exercises every layer except the model call itself. Apply
-`infra/iam/bmscore-bedrock-invoke-policy.json` with admin credentials to close this;
-see `infra/iam/README.md`.
+**IAM is resolved.** `bmscore-bedrock-invoke-policy.json` was applied and a real
+invocation succeeded against `global.anthropic.claude-haiku-4-5-20251001-v1:0` —
+`"OK"`, 12 input / 4 output tokens, 2352 ms — confirming the three-ARN grant in C4 and
+the VPC path in C3.
+
+**Blocked on an account gate, not on code.** Minutes later the same call began failing,
+and every Anthropic model in the catalogue now reports:
+
+```text
+ResourceNotFoundException — Model use case details have not been submitted for this
+account. Fill out the Anthropic use case details form before using the model.
+```
+
+This is a one-time form under **Bedrock → Model access** in the AWS console. It cannot
+be submitted through the API, so it is the operator's action, not the platform's.
+
+---
+
+## C9. Bedrock gates models three times, and only one gate is queryable
+
+Discovered by probing the whole catalogue. A model can be present in the region and
+still be unusable, for reasons no discovery API reports:
+
+| Gate                    | How it fails                                                                 | Where it is fixed           |
+| ----------------------- | ---------------------------------------------------------------------------- | --------------------------- |
+| IAM                     | `AccessDeniedException` — "not authorized to perform: bedrock:InvokeModel"   | `infra/iam/` (C4)           |
+| Account entitlement     | `AccessDeniedException` — "_is not available for this account_"              | Bedrock console / AWS Sales |
+| Anthropic use-case form | **`ResourceNotFoundException`** — "use case details have not been submitted" | Bedrock console, one-time   |
+
+Two things about this actively mislead:
+
+- **Two unrelated problems share `AccessDeniedException`.** The original
+  `normaliseModelError` assumed every one was the empty-region ARN of C4, which would
+  have sent an operator to edit an IAM policy that was already correct. It now branches
+  on the message.
+- **The use-case gate arrives as a _missing resource_,** which reads as a typo in the
+  model id rather than an unfilled form.
+
+`list-foundation-models` reports gated models identically to usable ones, so **there is
+no API that answers "what can this account actually run?"**. `pnpm bedrock:check`
+(`scripts/check-bedrock-models.ts`) answers it the only way available — by sending each
+catalogue model a one-token request — and prints the `BEDROCK_ALLOWED_MODELS` value for
+that account. This is §24 line 1025's "validate before adding to the allowlist", made
+repeatable.
+
+Observed on this account on 2026-08-24: `claude-sonnet-5` and `claude-opus-5` are not
+entitled at all; the rest await the use-case form.
+
+The consequence for the design: **the catalogue describes what the platform supports,
+not what an account may invoke**, and the two must be reconciled per deployment.
+`BEDROCK_ALLOWED_MODELS` (now plumbed through CDK context) is that reconciliation. The
+default model moved to `claude-sonnet-4-6`; a default nobody can invoke is worse than no
+default.

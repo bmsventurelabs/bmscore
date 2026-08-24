@@ -46,6 +46,12 @@ export interface ModelDescriptor {
  *
  * TwelveLabs Pegasus is deliberately excluded: it is a video-understanding model, not a
  * conversational tool-calling one, so it cannot back an agent.
+ *
+ * **This is what the platform supports, not what any given account may invoke.** Bedrock
+ * gates models per account in two further ways that no discovery API reports:
+ * an entitlement ("not available for this account") and, for Anthropic models, a
+ * one-time use-case form. `list-foundation-models` returns gated models all the same.
+ * `pnpm bedrock:check` probes them for real; narrow with `BEDROCK_ALLOWED_MODELS`.
  */
 export const MODEL_CATALOGUE: readonly ModelDescriptor[] = [
   {
@@ -104,8 +110,18 @@ export const MODEL_CATALOGUE: readonly ModelDescriptor[] = [
   },
 ];
 
-/** Used when an agent version does not name one. Overridable per environment. */
-export const DEFAULT_MODEL_KEY = 'claude-sonnet-4-5';
+/**
+ * Used when an agent version does not name one. Overridable per environment.
+ *
+ * A middle-tier model, because the default should be a reasonable choice for the
+ * majority of operational agents rather than the cheapest or the most capable.
+ *
+ * Note that presence in this catalogue does **not** mean an account can invoke it —
+ * Bedrock gates some models per account (see `resolveAllowedModels`). Run
+ * `pnpm bedrock:check` to find out what a given account actually has, and set
+ * `BEDROCK_ALLOWED_MODELS` accordingly.
+ */
+export const DEFAULT_MODEL_KEY = 'claude-sonnet-4-6';
 
 export const ModelKeySchema = z.string().min(1).max(100);
 
