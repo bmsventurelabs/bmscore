@@ -12,6 +12,13 @@ import { startTenantProvisioning } from '../services/provisioning.js';
 
 const CreateOrganisationBody = z.object({
   name: z.string().trim().min(1).max(200),
+  /**
+   * Aurora capacity for this organisation's cluster (plan.md §10). Fully wired since
+   * Phase 1 — through `ProvisioningInput` to the engine-version Lambda's
+   * `ServerlessV2ScalingConfiguration` — but with no caller until now, so every tenant
+   * was provisioned `standard` by default.
+   */
+  capacityPolicy: z.enum(['economy', 'standard', 'enterprise']).optional(),
 });
 
 /** Polling and creation legitimately observe a tenant with no usable data plane yet. */
@@ -34,6 +41,7 @@ export const organisationRoutes = (context: AppContext): FastifyPluginAsync =>
         email: user.email,
         stage: context.stage,
         awsRegion: context.region,
+        ...(body.capacityPolicy ? { capacityPolicy: body.capacityPolicy } : {}),
       });
 
       request.log.info(
@@ -105,6 +113,34 @@ export const organisationRoutes = (context: AppContext): FastifyPluginAsync =>
             region: runtime.awsRegion,
           },
         };
+      },
+    );
+
+    /**
+     * Today's metered usage (plan.md §49).
+     *
+     * Read from the control plane, not the tenant database: `UsageAggregator` has
+     * already rolled the numbers up, so this never wakes a paused Aurora cluster just
+     * to render a settings page. A tenant whose first sweep has not run yet has no row,
+     * which is reported as `null` rather than as zeroes — "not measured yet" and
+     * "measured, and nothing happened" are different facts.
+     */
+    fastify.get<{ Params: { organisationId: string } }>(
+      '/organisations/:organisationId/usage',
+      { preHandler: fastify.requireAuth },
+      async (request) => {
+        const user = requireUser(request);
+        await context.tenantResolver.resolve(user.userId, request.params.organisationId, {
+          allowStatuses: OBSERVABLE_STATUSES,
+        });
+
+        const usageDate = new Date().toISOString().slice(0, 10);
+        const usage = await context.controlPlane.tenantUsageDaily.get(
+          request.params.organisationId,
+          usageDate,
+        );
+
+        return { usage_date: usageDate, usage: usage ?? null };
       },
     );
   };

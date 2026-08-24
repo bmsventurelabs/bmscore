@@ -12,9 +12,14 @@
   },
   "dependencies": {
     "@aws-sdk/client-secrets-manager": "^3.1116.0",
+    "@bmscore/agents": "workspace:*",
     "@bmscore/control-plane": "workspace:*",
+    "@bmscore/records": "workspace:*",
     "@bmscore/shared": "workspace:*",
+    "@bmscore/templates": "workspace:*",
     "@bmscore/tenant-db": "workspace:*",
+    "@bmscore/tenant-runtime": "workspace:*",
+    "@bmscore/workflows": "workspace:*",
     "pg": "^8.23.0",
     "zod": "^4.4.3"
   },

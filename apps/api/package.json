@@ -20,6 +20,7 @@
     "@bmscore/files": "workspace:*",
     "@bmscore/records": "workspace:*",
     "@bmscore/shared": "workspace:*",
+    "@bmscore/templates": "workspace:*",
     "@bmscore/tenant-db": "workspace:*",
     "@bmscore/tenant-runtime": "workspace:*",
     "@bmscore/workflows": "workspace:*",

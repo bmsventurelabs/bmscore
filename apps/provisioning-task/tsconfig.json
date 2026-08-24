@@ -6,6 +6,10 @@
   "references": [
     { "path": "../../packages/shared" },
     { "path": "../../packages/control-plane" },
-    { "path": "../../packages/tenant-db" }
+    { "path": "../../packages/tenant-db" },
+    { "path": "../../packages/tenant-runtime" },
+    { "path": "../../packages/records" },
+    { "path": "../../packages/agents" },
+    { "path": "../../packages/templates" }
   ]
 }

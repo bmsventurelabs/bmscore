@@ -195,6 +195,19 @@ async function ensureControlPlaneTables(): Promise<void> {
     ],
   });
 
+  await ensureTable(client, {
+    TableName: tables.templateInstallations,
+    BillingMode: PAY,
+    AttributeDefinitions: [
+      { AttributeName: 'organisation_id', AttributeType: S },
+      { AttributeName: 'template_key', AttributeType: S },
+    ],
+    KeySchema: [
+      { AttributeName: 'organisation_id', KeyType: 'HASH' },
+      { AttributeName: 'template_key', KeyType: 'RANGE' },
+    ],
+  });
+
   client.destroy();
 }
 

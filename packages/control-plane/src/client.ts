@@ -15,6 +15,7 @@ export interface ControlPlaneTables {
   tenantRegistry: string;
   provisioningJobs: string;
   tenantUsageDaily: string;
+  templateInstallations: string;
 }
 
 export function resolveTableNames(env: NodeJS.ProcessEnv = process.env): ControlPlaneTables {
@@ -43,6 +44,11 @@ export function resolveTableNames(env: NodeJS.ProcessEnv = process.env): Control
     tenantUsageDaily: optionalEnv(
       'CONTROL_PLANE_TABLE_TENANT_USAGE_DAILY',
       controlPlaneTableName(stage, 'tenant-usage-daily'),
+      env,
+    ),
+    templateInstallations: optionalEnv(
+      'CONTROL_PLANE_TABLE_TEMPLATE_INSTALLATIONS',
+      controlPlaneTableName(stage, 'template-installations'),
       env,
     ),
   };

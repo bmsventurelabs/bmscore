@@ -32,6 +32,8 @@ export interface SharedComputeStackProps extends StackProps {
   auth: AuthStack;
   messaging: MessagingStack;
   provisioningStateMachine: sfn.IStateMachine;
+  /** Installs a starter template into an active tenant (plan.md §39). */
+  templateInstallStateMachine: sfn.IStateMachine;
   apiImage: ecs.ContainerImage;
   webImage: ecs.ContainerImage;
   workerImage: ecs.ContainerImage;
@@ -83,6 +85,7 @@ export class SharedComputeStack extends Stack {
         PORT: '3000',
         ...props.auth.authEnvironment,
         TENANT_PROVISIONING_STATE_MACHINE_ARN: props.provisioningStateMachine.stateMachineArn,
+        TEMPLATE_INSTALL_STATE_MACHINE_ARN: props.templateInstallStateMachine.stateMachineArn,
         WORKFLOW_QUEUE_URL: props.messaging.workflowQueue.queueUrl,
         WORKFLOW_QUEUE_ARN: props.messaging.workflowQueue.queueArn,
         SCHEDULER_GROUP_NAME: props.messaging.scheduleGroupName,
@@ -117,6 +120,7 @@ export class SharedComputeStack extends Stack {
     props.messaging.workflowQueue.grantSendMessages(apiTaskDef.taskRole);
     this.grantSchedulerAccess(apiTaskDef.taskRole, props);
     props.provisioningStateMachine.grantStartExecution(apiTaskDef.taskRole);
+    props.templateInstallStateMachine.grantStartExecution(apiTaskDef.taskRole);
 
     const apiService = new ecs.FargateService(this, 'ApiService', {
       serviceName: `bmscore-${config.stage}-api`,
@@ -326,6 +330,7 @@ export class SharedComputeStack extends Stack {
     props.controlPlane.tenantRegistry.grantReadWriteData(role);
     props.controlPlane.provisioningJobs.grantReadWriteData(role);
     props.controlPlane.tenantUsageDaily.grantReadWriteData(role);
+    props.controlPlane.templateInstallations.grantReadWriteData(role);
 
     role.addToPrincipalPolicy(
       new iam.PolicyStatement({

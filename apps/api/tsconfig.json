@@ -40,6 +40,9 @@
     },
     {
       "path": "../../packages/workflows"
+    },
+    {
+      "path": "../../packages/templates"
     }
   ]
 }

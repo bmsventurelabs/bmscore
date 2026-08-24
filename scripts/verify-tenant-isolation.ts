@@ -45,9 +45,11 @@ function record(name: string, passed: boolean, detail: string): void {
 async function call(
   party: Party,
   path_: string,
+  init: RequestInit = {},
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const response = await fetch(`${API_URL}${path_}`, {
-    headers: { authorization: `Bearer ${party.token}` },
+    ...init,
+    headers: { authorization: `Bearer ${party.token}`, ...init.headers },
   });
   const text = await response.text();
   return {
@@ -223,6 +225,30 @@ async function main(): Promise<void> {
       `status ${own.status}, ${rows.length} row(s) in B’s own tenant`,
     );
   }
+
+  // --- Phase 5 surfaces (plan.md §39) --------------------------------------
+  //
+  // Installing a template creates collections, an agent and a workflow inside a
+  // tenant's database — the single most powerful write in the product. A boundary
+  // failure here would let one tenant reshape another's schema, so reading *and*
+  // installing are both checked.
+  const crossTemplates = await call(b, `/api/organisations/${a.organisationId}/templates`);
+  record(
+    'B cannot read A’s template state',
+    crossTemplates.status === 403,
+    `status ${crossTemplates.status}, code ${JSON.stringify((crossTemplates.body.error as Record<string, unknown>)?.code)}`,
+  );
+
+  const crossInstall = await call(
+    b,
+    `/api/organisations/${a.organisationId}/templates/maintenance/install`,
+    { method: 'POST' },
+  );
+  record(
+    'B cannot install a template into A',
+    crossInstall.status === 403,
+    `status ${crossInstall.status}, code ${JSON.stringify((crossInstall.body.error as Record<string, unknown>)?.code)}`,
+  );
 
   // --- Unauthenticated access ---------------------------------------------
   const anonymous = await fetch(`${API_URL}/api/organisations/${a.organisationId}/dashboard`);

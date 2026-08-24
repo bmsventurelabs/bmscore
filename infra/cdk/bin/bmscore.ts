@@ -97,6 +97,7 @@ const sharedCompute = new SharedComputeStack(app, stackName(config.stage, 'share
   auth,
   messaging,
   provisioningStateMachine: tenantProvisioning.stateMachine,
+  templateInstallStateMachine: tenantProvisioning.templateInstallStateMachine,
   apiImage: image('api'),
   webImage: image('web'),
   workerImage: image('worker'),

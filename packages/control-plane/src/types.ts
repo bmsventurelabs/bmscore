@@ -156,6 +156,38 @@ export const ProvisioningJobSchema = z.object({
 export type ProvisioningJob = z.infer<typeof ProvisioningJobSchema>;
 
 // ---------------------------------------------------------------------------
+// template_installations (Phase 5)
+// ---------------------------------------------------------------------------
+
+/**
+ * Which starter templates an organisation has installed, and how that went.
+ *
+ * Control-plane rather than tenant data because it is asked *about* a tenant from
+ * outside it: the browse-and-install screen renders install state for an organisation
+ * whose database may be paused, and an install that failed before the tenant was
+ * reachable still has to be reportable. No customer operational data lives here
+ * (plan.md line 230).
+ *
+ * Absence of a row means "not installed" — there is deliberately no `not_installed`
+ * status, so the catalog never has to be back-filled when a template is added.
+ */
+export const TemplateInstallationStatusSchema = z.enum(['installing', 'installed', 'failed']);
+export type TemplateInstallationStatus = z.infer<typeof TemplateInstallationStatusSchema>;
+
+export const TemplateInstallationSchema = z.object({
+  organisation_id: IdSchema,
+  template_key: z.string().min(1).max(64),
+  status: TemplateInstallationStatusSchema,
+  /** The user who asked for it — an install is always someone's deliberate action. */
+  requested_by: z.string().min(1),
+  execution_arn: z.string().optional(),
+  error: z.string().optional(),
+  created_at: IsoDateSchema,
+  updated_at: IsoDateSchema,
+});
+export type TemplateInstallation = z.infer<typeof TemplateInstallationSchema>;
+
+// ---------------------------------------------------------------------------
 // tenant_usage_daily — table exists in Phase 1; metering is written in Phase 5.
 // ---------------------------------------------------------------------------
 
@@ -166,7 +198,22 @@ export const TenantUsageDailySchema = z.object({
   agent_runs: z.number().int().nonnegative().default(0),
   workflow_runs: z.number().int().nonnegative().default(0),
   records_written: z.number().int().nonnegative().default(0),
+  /**
+   * A point-in-time gauge, not a daily delta: total bytes the tenant is storing as of
+   * the last sweep. Every other counter here is "since midnight UTC".
+   */
   storage_bytes: z.number().int().nonnegative().default(0),
+  /**
+   * plan.md §49 line 1901. `core.agent_runs` has captured these per run since Phase 3
+   * — migration 0004's `agent_runs_started_idx` exists specifically so this rollup can
+   * sweep by time — so aggregating them costs two integers and no new source.
+   *
+   * `record reads` and `API requests` from the same list are deliberately absent:
+   * `core.audit_events` records mutations only, and nothing counts requests, so there
+   * is no source to aggregate. Instrumenting for them is its own piece of work.
+   */
+  input_tokens: z.number().int().nonnegative().default(0),
+  output_tokens: z.number().int().nonnegative().default(0),
   updated_at: IsoDateSchema,
 });
 export type TenantUsageDaily = z.infer<typeof TenantUsageDailySchema>;

@@ -6,4 +6,5 @@ export * from './repositories/memberships.repository.js';
 export * from './repositories/tenant-registry.repository.js';
 export * from './repositories/provisioning-jobs.repository.js';
 export * from './repositories/tenant-usage-daily.repository.js';
+export * from './repositories/template-installations.repository.js';
 export * from './provisioning/create-organisation.js';

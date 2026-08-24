@@ -55,7 +55,21 @@ export function tenantSecretName(stage: string, organisationId: string): string 
  */
 export const TENANT_APP_ROLE = 'bmscore_app';
 
-/** Resource tag applied to every dynamically provisioned tenant resource. */
+/**
+ * Tags applied to every dynamically provisioned tenant resource.
+ *
+ * Two parallel sets, deliberately:
+ *
+ *   - The `bmscore:`-prefixed keys are the platform's own. `scripts/teardown-tenants.ts`
+ *     matches on `bmscore:managed-by` + `bmscore:stage` to find resources CloudFormation
+ *     cannot see, so **renaming these silently breaks `infra:down`** and leaves Aurora
+ *     clusters billing (the failure shape Appendix A3.5 records).
+ *   - `tenant_id` / `organisation_id` / `environment` are the literal keys plan.md §49
+ *     lines 1926-1934 names. They exist to be activated as AWS Cost Allocation Tags in
+ *     the Billing console, which matches on the exact key string.
+ *
+ * Duplication is the point: one set is operational, the other is billing's.
+ */
 export function tenantResourceTags(
   stage: string,
   organisationId: string,
@@ -66,6 +80,9 @@ export function tenantResourceTags(
     'bmscore:organisation-id': organisationId,
     'bmscore:tenant-id': tenantId,
     'bmscore:managed-by': 'tenant-provisioning',
+    organisation_id: organisationId,
+    tenant_id: tenantId,
+    environment: stage,
   };
 }
 
@@ -77,7 +94,8 @@ export function controlPlaneTableName(
     | 'memberships'
     | 'tenant-registry'
     | 'provisioning-jobs'
-    | 'tenant-usage-daily',
+    | 'tenant-usage-daily'
+    | 'template-installations',
 ): string {
   return `bmscore-${stage}-${table}`;
 }

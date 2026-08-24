@@ -7,6 +7,7 @@ import {
 import { MembershipsRepository } from './repositories/memberships.repository.js';
 import { OrganisationsRepository } from './repositories/organisations.repository.js';
 import { ProvisioningJobsRepository } from './repositories/provisioning-jobs.repository.js';
+import { TemplateInstallationsRepository } from './repositories/template-installations.repository.js';
 import { TenantRegistryRepository } from './repositories/tenant-registry.repository.js';
 import { TenantUsageDailyRepository } from './repositories/tenant-usage-daily.repository.js';
 
@@ -20,6 +21,7 @@ export class ControlPlane {
   readonly tenantRegistry: TenantRegistryRepository;
   readonly provisioningJobs: ProvisioningJobsRepository;
   readonly tenantUsageDaily: TenantUsageDailyRepository;
+  readonly templateInstallations: TemplateInstallationsRepository;
 
   constructor(
     readonly client: DynamoDBDocumentClient,
@@ -30,6 +32,10 @@ export class ControlPlane {
     this.tenantRegistry = new TenantRegistryRepository(client, tables.tenantRegistry);
     this.provisioningJobs = new ProvisioningJobsRepository(client, tables.provisioningJobs);
     this.tenantUsageDaily = new TenantUsageDailyRepository(client, tables.tenantUsageDaily);
+    this.templateInstallations = new TemplateInstallationsRepository(
+      client,
+      tables.templateInstallations,
+    );
   }
 
   static fromEnv(env: NodeJS.ProcessEnv = process.env): ControlPlane {

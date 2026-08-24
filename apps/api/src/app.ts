@@ -18,6 +18,7 @@ import { dashboardRoutes } from './routes/dashboard.js';
 import { fileRoutes } from './routes/files.js';
 import { organisationRoutes } from './routes/organisations.js';
 import { recordRoutes } from './routes/records.js';
+import { templateRoutes } from './routes/templates.js';
 
 export async function buildApp(context: AppContext): Promise<FastifyInstance> {
   const fastify = Fastify({
@@ -68,6 +69,7 @@ export async function buildApp(context: AppContext): Promise<FastifyInstance> {
   await fastify.register(workflowRoutes(context), { prefix: '/api' });
   await fastify.register(workflowRunRoutes(context), { prefix: '/api' });
   await fastify.register(approvalRoutes(context), { prefix: '/api' });
+  await fastify.register(templateRoutes(context), { prefix: '/api' });
 
   return fastify;
 }

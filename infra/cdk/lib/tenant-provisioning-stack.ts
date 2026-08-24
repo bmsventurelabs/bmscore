@@ -53,6 +53,8 @@ export interface TenantProvisioningStackProps extends StackProps {
 
 export class TenantProvisioningStack extends Stack {
   readonly stateMachine: sfn.StateMachine;
+  /** Installs a starter template into an already-active tenant (plan.md §39). */
+  readonly templateInstallStateMachine: sfn.StateMachine;
 
   constructor(scope: Construct, id: string, props: TenantProvisioningStackProps) {
     super(scope, id, props);
@@ -151,6 +153,8 @@ export class TenantProvisioningStack extends Stack {
 
     props.controlPlane.tenantRegistry.grantReadWriteData(taskDefinition.taskRole);
     props.controlPlane.provisioningJobs.grantReadWriteData(taskDefinition.taskRole);
+    // The template-install entrypoint in this same image reports its own outcome.
+    props.controlPlane.templateInstallations.grantReadWriteData(taskDefinition.taskRole);
 
     // ---------------------------------------------------------------------
     // Workflow states
@@ -202,11 +206,7 @@ export class TenantProvisioningStack extends Stack {
         BackupRetentionPeriod: config.isEphemeral ? 1 : 7,
         DeletionProtection: !config.isEphemeral,
         EnableCloudwatchLogsExports: ['postgresql'],
-        Tags: [
-          { Key: 'bmscore:stage', Value: config.stage },
-          { Key: 'bmscore:managed-by', Value: 'tenant-provisioning' },
-          { Key: 'bmscore:organisation-id', 'Value.$': '$.organisationId' },
-        ],
+        Tags: tenantTagSet(config.stage),
       },
       // CreateDBCluster authorises against every resource it touches, not just the
       // cluster it creates: the DB subnet group is a separate ARN and omitting it
@@ -244,6 +244,7 @@ export class TenantProvisioningStack extends Stack {
         DbInstanceClass: 'db.serverless',
         Engine: 'aurora-postgresql',
         PubliclyAccessible: false,
+        Tags: tenantTagSet(config.stage),
       },
       iamResources: [
         `arn:aws:rds:${config.region}:${this.account}:db:${tenantResourcePrefix}*`,
@@ -378,6 +379,20 @@ export class TenantProvisioningStack extends Stack {
       resultPath: sfn.JsonPath.DISCARD,
     });
 
+    // S3 has no `Tags` parameter on CreateBucket — bucket tagging is a separate API
+    // call, which is why this is its own state rather than an argument above.
+    const tagBucket = new tasks.CallAwsService(this, 'TagTenantBucket', {
+      service: 's3',
+      action: 'putBucketTagging',
+      parameters: {
+        'Bucket.$': '$.bucketName',
+        Tagging: { TagSet: tenantTagSet(config.stage) },
+      },
+      iamResources: [`arn:aws:s3:::${tenantResourcePrefix}*`],
+      iamAction: 's3:PutBucketTagging',
+      resultPath: sfn.JsonPath.DISCARD,
+    });
+
     // plan.md line 397 lists LangGraph persistence initialisation here. The `langgraph`
     // schema namespace is created by the base migration; its actual tables are created
     // by the official LangGraph checkpointer in Phase 3, because plan.md line 588
@@ -386,9 +401,13 @@ export class TenantProvisioningStack extends Stack {
       comment: 'Phase 3 — LangGraph checkpointer creates its own schema; namespace already exists',
     });
 
-    // plan.md line 401. Starter templates are Phase 5 scope.
+    // plan.md line 401 puts starter-template installation here. Phase 5 deliberately
+    // moved it out: a tenant is created empty, and an owner installs a template later
+    // (and may install more than one, or none) through `TemplateInstallStateMachine`
+    // below. This state stays as a no-op marker of where the plan expected it, so the
+    // provisioning path itself is unchanged.
     const templatePlaceholder = new sfn.Pass(this, 'InstallStarterTemplate', {
-      comment: 'Phase 5 — starter template installation',
+      comment: 'Templates install on demand after provisioning — see TemplateInstall',
     });
 
     const markActive = new tasks.CallAwsService(this, 'MarkTenantActive', {
@@ -452,6 +471,7 @@ export class TenantProvisioningStack extends Stack {
       createBucket,
       blockBucketPublicAccess,
       encryptBucket,
+      tagBucket,
       markActive,
     ]) {
       state.addCatch(markFailed, { errors: ['States.ALL'], resultPath: '$.error' });
@@ -476,6 +496,7 @@ export class TenantProvisioningStack extends Stack {
               .next(createBucket)
               .next(blockBucketPublicAccess)
               .next(encryptBucket)
+              .next(tagBucket)
               .next(templatePlaceholder)
               .next(markActive)
               .next(markJobCompleted)
@@ -533,6 +554,114 @@ export class TenantProvisioningStack extends Stack {
     props.controlPlane.provisioningJobs.grantReadWriteData(this.stateMachine);
 
     new CfnOutput(this, 'StateMachineArn', { value: this.stateMachine.stateMachineArn });
+
+    // -------------------------------------------------------------------
+    // Template installation (plan.md §39)
+    // -------------------------------------------------------------------
+    //
+    // A separate state machine rather than more states on the one above, because it
+    // runs at a different time in a tenant's life: the cluster is already up, the
+    // schema is already migrated, and the trigger is a person clicking Install rather
+    // than an organisation being created. Folding it in would mean a provisioning
+    // execution that is somehow still open days later.
+    //
+    // It reuses the migration task's image and task definition — same dependencies,
+    // same VPC placement, same log group — selecting the other entrypoint with a
+    // container command override. The image's default CMD is untouched.
+    const installTemplateTask = new tasks.EcsRunTask(this, 'RunTemplateInstall', {
+      integrationPattern: sfn.IntegrationPattern.RUN_JOB,
+      cluster: props.cluster,
+      taskDefinition,
+      launchTarget: new tasks.EcsFargateLaunchTarget({
+        platformVersion: ecs.FargatePlatformVersion.LATEST,
+      }),
+      subnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+      securityGroups: [props.appSecurityGroup],
+      assignPublicIp: false,
+      containerOverrides: [
+        {
+          containerDefinition: container,
+          command: ['node', 'apps/provisioning-task/dist/install-template.js'],
+          environment: [
+            { name: 'ORGANISATION_ID', value: sfn.JsonPath.stringAt('$.organisationId') },
+            { name: 'TEMPLATE_KEY', value: sfn.JsonPath.stringAt('$.templateKey') },
+            { name: 'TENANT_WRITER_ENDPOINT', value: sfn.JsonPath.stringAt('$.writerEndpoint') },
+            { name: 'TENANT_DATABASE_NAME', value: sfn.JsonPath.stringAt('$.databaseName') },
+            { name: 'TENANT_APP_SECRET_ARN', value: sfn.JsonPath.stringAt('$.appSecretArn') },
+            { name: 'AWS_REGION', value: config.region },
+          ],
+        },
+      ],
+      resultPath: sfn.JsonPath.DISCARD,
+    });
+
+    // The task itself is idempotent — `TemplateInstaller` checks before it creates —
+    // so a retry after a transient database or Bedrock failure converges rather than
+    // installing a second copy.
+    installTemplateTask.addRetry({
+      errors: ['States.TaskFailed'],
+      interval: Duration.seconds(20),
+      maxAttempts: 2,
+      backoffRate: 2,
+    });
+
+    // The task records its own terminal status, including failure. This catch exists
+    // for the case it could not: an ECS capacity error, or a container that died before
+    // its own error handler ran, would otherwise leave the row on `installing` forever.
+    const markInstallFailed = new tasks.CallAwsService(this, 'MarkTemplateInstallFailed', {
+      service: 'dynamodb',
+      action: 'updateItem',
+      parameters: {
+        TableName: props.controlPlane.templateInstallations.tableName,
+        Key: {
+          organisation_id: { 'S.$': '$.organisationId' },
+          template_key: { 'S.$': '$.templateKey' },
+        },
+        UpdateExpression: 'SET #status = :status, updated_at = :now',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: {
+          ':status': { S: 'failed' },
+          ':now': { 'S.$': '$$.State.EnteredTime' },
+        },
+      },
+      iamResources: [props.controlPlane.templateInstallations.tableArn],
+      iamAction: 'dynamodb:UpdateItem',
+      resultPath: sfn.JsonPath.DISCARD,
+    });
+    markInstallFailed.next(
+      new sfn.Fail(this, 'TemplateInstallFailed', { cause: 'Template installation failed' }),
+    );
+    installTemplateTask.addCatch(markInstallFailed, {
+      errors: ['States.ALL'],
+      resultPath: '$.error',
+    });
+
+    const installLogGroup = new logs.LogGroup(this, 'TemplateInstallLogs', {
+      logGroupName: `/bmscore/${config.stage}/template-install`,
+      retention: logs.RetentionDays.ONE_MONTH,
+      removalPolicy: config.removalPolicy,
+    });
+
+    this.templateInstallStateMachine = new sfn.StateMachine(this, 'TemplateInstall', {
+      stateMachineName: `bmscore-${config.stage}-template-install`,
+      stateMachineType: sfn.StateMachineType.STANDARD,
+      definitionBody: sfn.DefinitionBody.fromChainable(
+        installTemplateTask.next(new sfn.Succeed(this, 'TemplateInstalled')),
+      ),
+      timeout: Duration.minutes(30),
+      tracingEnabled: true,
+      logs: {
+        destination: installLogGroup,
+        level: sfn.LogLevel.ERROR,
+        includeExecutionData: false,
+      },
+    });
+
+    props.controlPlane.templateInstallations.grantReadWriteData(this.templateInstallStateMachine);
+
+    new CfnOutput(this, 'TemplateInstallStateMachineArn', {
+      value: this.templateInstallStateMachine.stateMachineArn,
+    });
   }
 
   /** Records progress on the provisioning job (plan.md line 418). */
@@ -559,4 +688,26 @@ export class TenantProvisioningStack extends Stack {
       resultPath: sfn.JsonPath.DISCARD,
     });
   }
+}
+
+/**
+ * Tenant resource tags, in the shape Step Functions' SDK integrations accept.
+ *
+ * Mirrors `tenantResourceTags` in @bmscore/shared but cannot reuse it: these values are
+ * JSONPath expressions resolved per execution, not literals. Two parallel sets, and the
+ * duplication is deliberate — `scripts/teardown-tenants.ts` matches resources by the
+ * `bmscore:` keys, so those cannot be renamed without stranding billing resources
+ * (Appendix A3.5), while plan.md §49 lines 1926-1934 names `tenant_id`/`organisation_id`/
+ * `environment` because those are the literal keys AWS Cost Allocation Tags activate on.
+ */
+function tenantTagSet(stage: string): Record<string, string>[] {
+  return [
+    { Key: 'bmscore:stage', Value: stage },
+    { Key: 'bmscore:managed-by', Value: 'tenant-provisioning' },
+    { Key: 'bmscore:organisation-id', 'Value.$': '$.organisationId' },
+    { Key: 'bmscore:tenant-id', 'Value.$': '$.tenantId' },
+    { Key: 'organisation_id', 'Value.$': '$.organisationId' },
+    { Key: 'tenant_id', 'Value.$': '$.tenantId' },
+    { Key: 'environment', Value: stage },
+  ];
 }

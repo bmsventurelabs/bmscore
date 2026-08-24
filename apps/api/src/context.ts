@@ -55,6 +55,11 @@ export interface AppContext {
   region: string;
   /** ARN of the tenant provisioning state machine; absent in local mode. */
   provisioningStateMachineArn?: string;
+  /**
+   * ARN of the template installation state machine; absent in local mode, where
+   * installation runs in-process instead (plan.md §53).
+   */
+  templateInstallStateMachineArn?: string;
   shutdown(): Promise<void>;
 }
 
@@ -196,6 +201,7 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
     stage: optionalEnv('BMSCORE_STAGE', 'dev', env),
     region: optionalEnv('AWS_REGION', 'af-south-1', env),
     provisioningStateMachineArn: env.TENANT_PROVISIONING_STATE_MACHINE_ARN,
+    templateInstallStateMachineArn: env.TEMPLATE_INSTALL_STATE_MACHINE_ARN,
     async shutdown() {
       await connections.drain();
     },

@@ -26,6 +26,7 @@ export class ControlPlaneStack extends Stack {
   readonly tenantRegistry: dynamodb.Table;
   readonly provisioningJobs: dynamodb.Table;
   readonly tenantUsageDaily: dynamodb.Table;
+  readonly templateInstallations: dynamodb.Table;
 
   constructor(scope: Construct, id: string, props: ControlPlaneStackProps) {
     super(scope, id, props);
@@ -89,6 +90,17 @@ export class ControlPlaneStack extends Stack {
       ...common,
     });
 
+    // Which starter templates each organisation has installed (Phase 5). Control-plane
+    // rather than tenant data: the install screen renders state for an organisation
+    // whose database may be paused, and a failure before the tenant was ever reachable
+    // still has to be reportable.
+    this.templateInstallations = new dynamodb.Table(this, 'TemplateInstallations', {
+      tableName: controlPlaneTableName(stage, 'template-installations'),
+      partitionKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'template_key', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
     new CfnOutput(this, 'TenantRegistryTableName', { value: this.tenantRegistry.tableName });
     new CfnOutput(this, 'MembershipsTableName', { value: this.memberships.tableName });
   }
@@ -101,6 +113,7 @@ export class ControlPlaneStack extends Stack {
       CONTROL_PLANE_TABLE_TENANT_REGISTRY: this.tenantRegistry.tableName,
       CONTROL_PLANE_TABLE_PROVISIONING_JOBS: this.provisioningJobs.tableName,
       CONTROL_PLANE_TABLE_TENANT_USAGE_DAILY: this.tenantUsageDaily.tableName,
+      CONTROL_PLANE_TABLE_TEMPLATE_INSTALLATIONS: this.templateInstallations.tableName,
     };
   }
 }
