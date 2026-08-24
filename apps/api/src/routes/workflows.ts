@@ -146,22 +146,26 @@ export const workflowRoutes = (context: AppContext): FastifyPluginAsync =>
      * that fired against a version that was never made live would run the wrong
      * definition.
      */
-    fastify.post<{ Params: WorkflowParams }>(`${base}/:workflowKey/publish`, auth, async (request) => {
-      const { runtime } = await resolveTenant(
-        context,
-        request,
-        request.params.organisationId,
-        WORKFLOW_ADMIN_ROLES,
-      );
-      const db = boundQueryable(context.connections, runtime);
-      const workflow = await getWorkflowByKey(db, request.params.workflowKey);
-      const body = PublishSchema.parse(request.body);
+    fastify.post<{ Params: WorkflowParams }>(
+      `${base}/:workflowKey/publish`,
+      auth,
+      async (request) => {
+        const { runtime } = await resolveTenant(
+          context,
+          request,
+          request.params.organisationId,
+          WORKFLOW_ADMIN_ROLES,
+        );
+        const db = boundQueryable(context.connections, runtime);
+        const workflow = await getWorkflowByKey(db, request.params.workflowKey);
+        const body = PublishSchema.parse(request.body);
 
-      await publishVersion(db, workflow.id, body.version);
-      await syncSchedules(context, runtime, workflow.id);
+        await publishVersion(db, workflow.id, body.version);
+        await syncSchedules(context, runtime, workflow.id);
 
-      return { workflow: await getWorkflowByKey(db, request.params.workflowKey) };
-    });
+        return { workflow: await getWorkflowByKey(db, request.params.workflowKey) };
+      },
+    );
 
     // -----------------------------------------------------------------------
     // Triggers
@@ -237,26 +241,30 @@ export const workflowRoutes = (context: AppContext): FastifyPluginAsync =>
     // Manual runs
     // -----------------------------------------------------------------------
 
-    fastify.post<{ Params: WorkflowParams }>(`${base}/:workflowKey/run`, auth, async (request, reply) => {
-      const { runtime, actor } = await resolveTenant(
-        context,
-        request,
-        request.params.organisationId,
-      );
-      const body = RunSchema.parse(request.body ?? {});
+    fastify.post<{ Params: WorkflowParams }>(
+      `${base}/:workflowKey/run`,
+      auth,
+      async (request, reply) => {
+        const { runtime, actor } = await resolveTenant(
+          context,
+          request,
+          request.params.organisationId,
+        );
+        const body = RunSchema.parse(request.body ?? {});
 
-      // No idempotency key: starting the same workflow twice by hand is a legitimate
-      // thing for a person to want (plan.md §32 lists `manual` as a first-class trigger).
-      const result = await context.workflows.startRun({
-        runtime,
-        workflowKey: request.params.workflowKey,
-        trigger: { type: 'manual', ...(body.input ? { input: body.input } : {}) },
-        actor,
-        requestId: String(request.id),
-      });
+        // No idempotency key: starting the same workflow twice by hand is a legitimate
+        // thing for a person to want (plan.md §32 lists `manual` as a first-class trigger).
+        const result = await context.workflows.startRun({
+          runtime,
+          workflowKey: request.params.workflowKey,
+          trigger: { type: 'manual', ...(body.input ? { input: body.input } : {}) },
+          actor,
+          requestId: String(request.id),
+        });
 
-      return reply.code(202).send(result);
-    });
+        return reply.code(202).send(result);
+      },
+    );
   };
 
 /**

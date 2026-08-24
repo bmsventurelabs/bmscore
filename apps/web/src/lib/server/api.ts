@@ -243,6 +243,106 @@ export interface PermissionGrantPayload {
   delete: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// Workflows, runs and approvals (Phase 4)
+// ---------------------------------------------------------------------------
+
+export interface WorkflowSummaryView {
+  id: number;
+  key: string;
+  name: string;
+  description: string | null;
+  isEnabled: boolean;
+  currentVersion: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkflowVersionView {
+  version: number;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface WorkflowTriggerView {
+  id: number;
+  workflowId: number;
+  triggerType: 'manual' | 'record.created' | 'record.updated' | 'schedule';
+  config: {
+    collection?: string;
+    fields?: string[];
+    schedule_expression?: string;
+    timezone?: string;
+  };
+  isEnabled: boolean;
+  externalId: string | null;
+}
+
+export interface WorkflowRunView {
+  id: number;
+  workflowId: number;
+  workflowKey: string;
+  workflowVersion: number;
+  threadId: string;
+  status: 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled';
+  triggerType: string | null;
+  input: unknown;
+  output: unknown;
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface ApprovalView {
+  id: number;
+  workflowRunId: number | null;
+  workflowKey: string | null;
+  stepId: string | null;
+  title: string;
+  description: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  requestedBy: string | null;
+  decidedBy: string | null;
+  decisionNote: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+export interface WorkflowRunDetail {
+  run: WorkflowRunView;
+  approvals: {
+    id: string;
+    step_id: string | null;
+    title: string;
+    description: string | null;
+    status: string;
+    decided_by: string | null;
+    decision_note: string | null;
+    created_at: string;
+    decided_at: string | null;
+  }[];
+  waits: {
+    id: string;
+    step_id: string;
+    wait_type: string;
+    wait_key: string | null;
+    status: string;
+    created_at: string;
+    resolved_at: string | null;
+  }[];
+  agent_runs: {
+    id: string;
+    model: string;
+    status: string;
+    input_tokens: number;
+    output_tokens: number;
+    total_tokens: number;
+    error: string | null;
+    started_at: string;
+    completed_at: string | null;
+  }[];
+}
+
 export const api = {
   listOrganisations: (session: Session) =>
     apiFetch<{ organisations: OrganisationSummary[] }>(session, '/api/organisations'),
@@ -457,5 +557,99 @@ export const api = {
       session,
       `/api/organisations/${org}/agents/${encodeURIComponent(key)}/threads`,
       json({}),
+    ),
+
+  // -------------------------------------------------------------------------
+  // Workflows (Phase 4)
+  // -------------------------------------------------------------------------
+
+  listWorkflows: (session: Session, org: string) =>
+    apiFetch<{ workflows: WorkflowSummaryView[] }>(session, `/api/organisations/${org}/workflows`),
+
+  getWorkflow: (session: Session, org: string, key: string) =>
+    apiFetch<{
+      workflow: WorkflowSummaryView;
+      versions: WorkflowVersionView[];
+      triggers: WorkflowTriggerView[];
+      latest_version: number | null;
+      definition: unknown;
+    }>(session, `/api/organisations/${org}/workflows/${encodeURIComponent(key)}`),
+
+  createWorkflow: (
+    session: Session,
+    org: string,
+    input: { key: string; name: string; description?: string | null },
+  ) =>
+    apiFetch<{ workflow: WorkflowSummaryView }>(
+      session,
+      `/api/organisations/${org}/workflows`,
+      json(input),
+    ),
+
+  saveWorkflowDraft: (session: Session, org: string, key: string, definition: unknown) =>
+    apiFetch<{ version: WorkflowVersionView }>(
+      session,
+      `/api/organisations/${org}/workflows/${encodeURIComponent(key)}/versions`,
+      json({ definition }),
+    ),
+
+  publishWorkflow: (session: Session, org: string, key: string, version: number) =>
+    apiFetch<{ workflow: WorkflowSummaryView }>(
+      session,
+      `/api/organisations/${org}/workflows/${encodeURIComponent(key)}/publish`,
+      json({ version }),
+    ),
+
+  createWorkflowTrigger: (
+    session: Session,
+    org: string,
+    key: string,
+    input: { trigger_type: string; config: Record<string, unknown>; is_enabled?: boolean },
+  ) =>
+    apiFetch<{ trigger: WorkflowTriggerView }>(
+      session,
+      `/api/organisations/${org}/workflows/${encodeURIComponent(key)}/triggers`,
+      json(input),
+    ),
+
+  deleteWorkflowTrigger: (session: Session, org: string, key: string, triggerId: number) =>
+    apiFetch<void>(
+      session,
+      `/api/organisations/${org}/workflows/${encodeURIComponent(key)}/triggers/${String(triggerId)}`,
+      { method: 'DELETE' },
+    ),
+
+  runWorkflow: (session: Session, org: string, key: string) =>
+    apiFetch<{ runId: number; status: string; started: boolean }>(
+      session,
+      `/api/organisations/${org}/workflows/${encodeURIComponent(key)}/run`,
+      json({}),
+    ),
+
+  listWorkflowRuns: (session: Session, org: string, workflowKey?: string) =>
+    apiFetch<{ runs: WorkflowRunView[] }>(
+      session,
+      `/api/organisations/${org}/workflow-runs${workflowKey ? `?workflow_key=${encodeURIComponent(workflowKey)}` : ''}`,
+    ),
+
+  getWorkflowRun: (session: Session, org: string, runId: string) =>
+    apiFetch<WorkflowRunDetail>(session, `/api/organisations/${org}/workflow-runs/${runId}`),
+
+  listApprovals: (session: Session, org: string, status?: string) =>
+    apiFetch<{ approvals: ApprovalView[] }>(
+      session,
+      `/api/organisations/${org}/approvals${status ? `?status=${status}` : ''}`,
+    ),
+
+  decideApproval: (
+    session: Session,
+    org: string,
+    approvalId: number,
+    input: { status: 'approved' | 'rejected'; note?: string },
+  ) =>
+    apiFetch<{ approval: ApprovalView }>(
+      session,
+      `/api/organisations/${org}/approvals/${String(approvalId)}/decide`,
+      json(input),
     ),
 };

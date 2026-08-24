@@ -47,7 +47,11 @@ export function readPath(scope: ResolutionScope, path: string): unknown {
 }
 
 export function isRef(value: unknown): value is { $ref: string } {
-  return typeof value === 'object' && value !== null && typeof (value as { $ref?: unknown }).$ref === 'string';
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { $ref?: unknown }).$ref === 'string'
+  );
 }
 
 export function resolveValue(value: RefOrLiteral, scope: ResolutionScope): unknown {

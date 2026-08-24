@@ -26,10 +26,7 @@ export interface OutboxInsert {
  * The id matters to the caller: it is the SQS deduplication key, so the post-commit
  * publish needs it in hand.
  */
-export async function insertOutboxEvent(
-  client: PoolClient,
-  event: OutboxInsert,
-): Promise<number> {
+export async function insertOutboxEvent(client: PoolClient, event: OutboxInsert): Promise<number> {
   const result = await client.query<{ id: string }>(
     `INSERT INTO core.outbox (event_type, payload)
      VALUES ($1, $2::jsonb)

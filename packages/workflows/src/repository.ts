@@ -70,8 +70,12 @@ function toSummary(row: RawWorkflow): WorkflowSummary {
     description: row.description,
     isEnabled: row.is_enabled,
     currentVersion: row.current_version,
-    createdAt: String(row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at),
-    updatedAt: String(row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at),
+    createdAt: String(
+      row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    ),
+    updatedAt: String(
+      row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+    ),
   };
 }
 

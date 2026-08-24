@@ -25,10 +25,7 @@ import { Command } from '@langchain/langgraph';
 import { randomUUID } from 'node:crypto';
 import { ConflictError, NotFoundError, type Logger } from '@bmscore/shared';
 import type { TenantRuntime } from '@bmscore/tenant-runtime';
-import {
-  createLangGraphCheckpointer,
-  type TenantConnectionManager,
-} from '@bmscore/tenant-db';
+import { createLangGraphCheckpointer, type TenantConnectionManager } from '@bmscore/tenant-db';
 import { boundQueryable, type Actor, type RecordEngine } from '@bmscore/records';
 import { compileWorkflow } from './compiler.js';
 import { getPublishedDefinition } from './repository.js';
@@ -124,11 +121,19 @@ export class WorkflowRunner {
     }
 
     const runId = Number(newRunId);
-    const status = await this.execute(runtime, runId, threadId, workflowKey, actor, {
-      trigger,
-      results: {},
-      completed: [],
-    }, options.requestId);
+    const status = await this.execute(
+      runtime,
+      runId,
+      threadId,
+      workflowKey,
+      actor,
+      {
+        trigger,
+        results: {},
+        completed: [],
+      },
+      options.requestId,
+    );
 
     return { runId, status, started: true };
   }

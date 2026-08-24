@@ -92,7 +92,9 @@ export class EventBridgeScheduleManager implements ScheduleManager {
         Input: input,
         // The queue is FIFO, so a group is mandatory. One group per trigger keeps a
         // slow workflow from blocking an unrelated schedule.
-        SqsParameters: { MessageGroupId: `${target.tenantId}:workflow:${String(target.workflowId)}` },
+        SqsParameters: {
+          MessageGroupId: `${target.tenantId}:workflow:${String(target.workflowId)}`,
+        },
       },
     };
 
