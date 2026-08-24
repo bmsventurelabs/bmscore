@@ -36,8 +36,7 @@ import {
 } from '@aws-sdk/client-sfn';
 import { DescribeDBClustersCommand, RDSClient } from '@aws-sdk/client-rds';
 import { ControlPlane } from '@bmscore/control-plane';
-import { createLogger, optionalEnv, tenantWriterIdentifier } from '@bmscore/shared';
-import { randomBytes } from 'node:crypto';
+import { createLogger, newId, optionalEnv, tenantWriterIdentifier } from '@bmscore/shared';
 
 const logger = createLogger({ service: 'verify-provisioning' });
 
@@ -72,10 +71,6 @@ const sfn = new SFNClient({ region: REGION });
 const rds = new RDSClient({ region: REGION });
 const controlPlane = ControlPlane.fromEnv(process.env);
 
-function suffix(): string {
-  return randomBytes(6).toString('hex');
-}
-
 /**
  * Runs `fn` and reports whether it was refused, and by what.
  *
@@ -97,7 +92,7 @@ async function refusal(fn: () => Promise<unknown>): Promise<{ refused: boolean; 
 function provisioningInput(organisationId: string, jobId: string) {
   return {
     organisationId,
-    tenantId: `tnt_${suffix()}`,
+    tenantId: newId(),
     provisioningJobId: jobId,
     stage: STAGE,
     clusterIdentifier: `bmscore-${STAGE}-tnt-${organisationId.slice(-12)}`,
@@ -150,7 +145,7 @@ async function clusterCount(clusterIdentifier: string): Promise<number> {
  * so that even the *first* execution fails fast rather than provisioning anything.
  */
 async function duplicateExecutionName(): Promise<void> {
-  const jobId = `job_probe_${suffix()}`;
+  const jobId = newId();
   const name = `provision-${jobId}`;
   // Missing every field the state machine needs: it will fail almost immediately, which
   // is what we want — the execution just has to *exist* to claim the name.
@@ -193,11 +188,11 @@ async function duplicateExecutionName(): Promise<void> {
  * Also free: the conditional write is rejected by DynamoDB before anything is built.
  */
 async function duplicateRegistryWrite(): Promise<void> {
-  const organisationId = `org${suffix().padEnd(23, '0').slice(0, 23)}`;
+  const organisationId = newId();
   const now = new Date().toISOString();
 
   const entry = {
-    tenant_id: `tnt_${suffix()}`,
+    tenant_id: newId(),
     organisation_id: organisationId,
     aws_region: REGION,
     cluster_identifier: `bmscore-${STAGE}-tnt-probe`,
@@ -218,7 +213,7 @@ async function duplicateRegistryWrite(): Promise<void> {
   record('A tenant registry row can be written', true, `organisation ${organisationId}`);
 
   const second = await refusal(() =>
-    controlPlane.tenantRegistry.create({ ...entry, tenant_id: `tnt_${suffix()}` }),
+    controlPlane.tenantRegistry.create({ ...entry, tenant_id: newId() }),
   );
 
   record(
@@ -241,8 +236,8 @@ async function duplicateRegistryWrite(): Promise<void> {
  * are already there and must still succeed, without a second cluster appearing.
  */
 async function retryConvergesOnExistingResources(): Promise<void> {
-  const organisationId = `org${suffix().padEnd(23, '0').slice(0, 23)}`;
-  const first = provisioningInput(organisationId, `job_first_${suffix()}`);
+  const organisationId = newId();
+  const first = provisioningInput(organisationId, newId());
 
   console.log(`\n  building a real tenant for the retry check: ${first.clusterIdentifier}`);
   console.log('  (an economy-tier Aurora Serverless v2 cluster — this is the part that costs)\n');
@@ -275,7 +270,7 @@ async function retryConvergesOnExistingResources(): Promise<void> {
 
   // The retry: same organisation, same resource names, a fresh job id — exactly what a
   // Step Functions retry or an operator re-run produces.
-  const second = { ...first, provisioningJobId: `job_retry_${suffix()}` };
+  const second = { ...first, provisioningJobId: newId() };
   const secondExecution = await sfn.send(
     new StartExecutionCommand({
       stateMachineArn: STATE_MACHINE_ARN,
