@@ -2,7 +2,7 @@
   "name": "bmscore",
   "version": "0.1.0",
   "private": true,
-  "description": "Agentic Operations Platform — multi-tenant SaaS with a shared application plane and a siloed tenant data plane",
+  "description": "Agentic Operations Platform \u2014 multi-tenant SaaS with a shared application plane and a siloed tenant data plane",
   "packageManager": "pnpm@10.28.0",
   "engines": {
     "node": ">=24.0.0"
@@ -28,6 +28,8 @@
     "shared-cluster:up": "tsx scripts/provision-shared-cluster.ts",
     "plan:change": "tsx scripts/change-tenant-plan.ts",
     "verify:isolation": "tsx scripts/verify-tenant-isolation.ts",
+    "verify:cognito": "tsx scripts/verify-cognito-authorization.ts",
+    "verify:provisioning-resilience": "tsx scripts/verify-provisioning-resilience.ts",
     "bedrock:check": "tsx scripts/check-bedrock-models.ts"
   },
   "pnpm": {

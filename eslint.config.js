@@ -5,6 +5,10 @@ export default tseslint.config(
   {
     ignores: [
       '**/node_modules/**',
+      // Claude Code checks out git worktrees here. They are full copies of the
+      // repo, so linting them lints every file a second time under a second
+      // tsconfig root — which typescript-eslint refuses to guess between.
+      '**/.claude/**',
       '**/dist/**',
       '**/build/**',
       '**/.svelte-kit/**',

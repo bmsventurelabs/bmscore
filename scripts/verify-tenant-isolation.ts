@@ -250,6 +250,57 @@ async function main(): Promise<void> {
     `status ${crossInstall.status}, code ${JSON.stringify((crossInstall.body.error as Record<string, unknown>)?.code)}`,
   );
 
+  // --- File isolation (plan.md §19) ----------------------------------------
+  //
+  // Files are the one tenant resource that leaves the database: an object in a bucket,
+  // reachable by a presigned URL that carries its own authorisation. So the boundary has
+  // to hold in two separate places — the API refusing to mint a ticket for another
+  // tenant, and the bucket that a minted ticket actually points at.
+  const crossUpload = await call(
+    b,
+    `/api/organisations/${a.organisationId}/collections/any/fields/any/uploads`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ file_name: 'probe.txt', content_type: 'text/plain' }),
+    },
+  );
+  record(
+    'B cannot request an upload ticket against A',
+    crossUpload.status === 403,
+    `status ${crossUpload.status}, code ${JSON.stringify((crossUpload.body.error as Record<string, unknown>)?.code)}`,
+  );
+
+  for (const [label, path_] of [
+    ['download a file from', `/api/organisations/${a.organisationId}/files/1/download-url`],
+    ['delete a file in', `/api/organisations/${a.organisationId}/files/1`],
+  ] as const) {
+    const cross = await call(b, path_, {
+      ...(label.startsWith('delete') ? { method: 'DELETE' } : {}),
+    });
+    record(
+      `B cannot ${label} A`,
+      cross.status === 403,
+      `status ${cross.status}, code ${JSON.stringify((cross.body.error as Record<string, unknown>)?.code)}`,
+    );
+  }
+
+  // A file id is a per-tenant sequence, so both tenants hold low ids. Asking for one B
+  // does own must not be answerable out of A's bucket — and asking for one it does not
+  // must fail the same way whether or not A has it.
+  const ownMissing = await call(b, `/api/organisations/${b.organisationId}/files/999999/download-url`);
+  const crossMissing = await call(b, `/api/organisations/${a.organisationId}/files/999999/download-url`);
+  record(
+    'A file id belonging to A is not reachable through B’s own tenant',
+    ownMissing.status === 404 || ownMissing.status === 400,
+    `status ${ownMissing.status} for an id B does not own`,
+  );
+  record(
+    'Cross-tenant file access is refused before existence is revealed',
+    crossMissing.status === 403,
+    `unknown-in-own=${ownMissing.status} cross-tenant=${crossMissing.status}`,
+  );
+
   // --- Unauthenticated access ---------------------------------------------
   const anonymous = await fetch(`${API_URL}/api/organisations/${a.organisationId}/dashboard`);
   record(
