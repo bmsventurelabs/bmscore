@@ -498,6 +498,13 @@ export class TenantProvisioningStack extends Stack {
         TableName: props.controlPlane.tenantRegistry.tableName,
         Key: { organisation_id: { 'S.$': '$.organisationId' } },
         UpdateExpression: 'SET #status = :status, updated_at = :now',
+        // UpdateItem upserts. Without this condition a failure for an organisation that
+        // has no registry row *creates* one containing nothing but the key, a status and
+        // a timestamp — an item `TenantRegistryEntrySchema` cannot parse. The row the
+        // state machine expects is written by `createOrganisationWithTenant` before the
+        // execution starts, so requiring it here asserts an invariant that already
+        // holds rather than imposing a new one.
+        ConditionExpression: 'attribute_exists(organisation_id)',
         ExpressionAttributeNames: { '#status': 'status' },
         ExpressionAttributeValues: {
           ':status': { S: 'failed' },

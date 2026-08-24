@@ -245,6 +245,39 @@ async function duplicateRegistryWrite(): Promise<void> {
 }
 
 /**
+ * Writes the `provisioning` registry row the state machine expects to find.
+ *
+ * This is the row `createOrganisationWithTenant` creates before it starts an execution.
+ * Idempotent, so reusing an organisation across runs is fine.
+ */
+async function ensureRegistryRow(
+  organisationId: string,
+  input: ReturnType<typeof provisioningInput>,
+): Promise<void> {
+  const existing = await controlPlane.tenantRegistry.get(organisationId);
+  if (existing) return;
+
+  const now = new Date().toISOString();
+  await controlPlane.tenantRegistry.create({
+    tenant_id: input.tenantId,
+    organisation_id: organisationId,
+    aws_region: REGION,
+    cluster_identifier: input.clusterIdentifier,
+    database_name: input.databaseName,
+    s3_bucket: input.bucketName,
+    capacity_policy: 'economy',
+    infra_mode: 'dedicated',
+    plan_key: 'pro',
+    plan_status: 'active',
+    schema_version: 0,
+    status: 'provisioning',
+    cell_id: 'default',
+    created_at: now,
+    updated_at: now,
+  });
+}
+
+/**
  * Layer 3 — a re-run over resources that already exist converges.
  *
  * The expensive one, and the only one that proves the `addCatch` branches. The first
@@ -252,11 +285,26 @@ async function duplicateRegistryWrite(): Promise<void> {
  * are already there and must still succeed, without a second cluster appearing.
  */
 async function retryConvergesOnExistingResources(): Promise<void> {
-  const organisationId = newId();
+  // Reusing an organisation lets a second run converge onto the cluster the first one
+  // built, which is the scenario under test and costs nothing extra.
+  const reuse = process.env.BMSCORE_TEST_ORGANISATION_ID;
+  const organisationId = reuse ?? newId();
   const first = provisioningInput(organisationId, newId());
 
-  console.log(`\n  building a real tenant for the retry check: ${first.clusterIdentifier}`);
-  console.log('  (an economy-tier Aurora Serverless v2 cluster — this is the part that costs)\n');
+  // The state machine updates the registry row; it does not create it. In production
+  // `createOrganisationWithTenant` writes the row and *then* starts the execution, so a
+  // fixture that starts an execution alone gets as far as the final patch and fails with
+  // ConditionalCheckFailedException — after building a real cluster. Same shape of
+  // mistake as inventing the resource names: the fixture has to set the stage the way
+  // the API does or it is testing a path the product never takes.
+  await ensureRegistryRow(organisationId, first);
+
+  console.log(
+    reuse
+      ? `\n  reusing tenant ${first.clusterIdentifier}\n`
+      : `\n  building a real tenant for the retry check: ${first.clusterIdentifier}\n` +
+          '  (an economy-tier Aurora Serverless v2 cluster — this is the part that costs)\n',
+  );
 
   const firstExecution = await sfn.send(
     new StartExecutionCommand({

@@ -27,9 +27,11 @@
     "@fastify/cors": "^11.3.0",
     "fastify": "^5.12.1",
     "fastify-plugin": "^6.0.0",
+    "pg": "^8.23.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@types/pg": "^8.23.1",
     "tsx": "^4.23.12",
     "vitest": "^4.1.11"
   }

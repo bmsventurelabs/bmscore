@@ -173,17 +173,43 @@ export class TenantRegistryRepository {
   async listAll(): Promise<TenantRegistryEntry[]> {
     const entries: TenantRegistryEntry[] = [];
     let cursor: Record<string, unknown> | undefined;
+    this.malformed.length = 0;
 
     do {
       const result = await this.client.send(
         new ScanCommand({ TableName: this.tableName, ExclusiveStartKey: cursor }),
       );
       for (const item of result.Items ?? []) {
-        entries.push(TenantRegistryEntrySchema.parse(item));
+        const parsed = TenantRegistryEntrySchema.safeParse(item);
+        if (parsed.success) {
+          entries.push(parsed.data);
+          continue;
+        }
+
+        // One malformed row must not abort the scan for every other tenant.
+        //
+        // `OutboxReconciler.sweep` already states this principle — "one unreachable
+        // tenant must not abort the sweep for every other tenant" — but it applies it
+        // to the loop *after* this call, so a throw here stopped outbox recovery and
+        // usage metering for the whole estate before either loop was reached. A single
+        // unparseable item is a bounded problem; making it an unbounded one is not a
+        // safer default, it is a louder one.
+        //
+        // Skipped rather than repaired: this cannot know what the row was meant to
+        // contain. It is reported by partition key so an operator can look.
+        this.malformed.push(String(item.organisation_id ?? '<no organisation_id>'));
       }
       cursor = result.LastEvaluatedKey;
     } while (cursor);
 
     return entries;
   }
+
+  /**
+   * Partition keys of rows the last `listAll` could not parse.
+   *
+   * Exposed rather than logged from in here because the repository has no logger and
+   * should not grow one for this; the callers that sweep the estate do have one.
+   */
+  readonly malformed: string[] = [];
 }
