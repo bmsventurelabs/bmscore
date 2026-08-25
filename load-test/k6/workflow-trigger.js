@@ -82,8 +82,8 @@ export function setup() {
 
     // A single record.update step. No agent call: this scenario measures the queue and
     // the runner, and a model in the path would measure Bedrock instead.
-    const draft = http.put(
-      org(party, `/workflows/${wf.key}/draft`),
+    const draft = http.post(
+      org(party, `/workflows/${wf.key}/versions`),
       JSON.stringify({
         definition: {
           steps: [
@@ -150,8 +150,12 @@ export default function triggerWorkflow(data) {
     const runs = http.get(org(party, '/workflow-runs?limit=50'), authHeaders(party));
     if (runs.status !== 200) continue;
 
+    // `input` is the trigger payload the run was started with — `run.trigger` does not
+    // exist on the wire. Getting this wrong is silent: every run completes correctly and
+    // the poll matches nothing, so the scenario reports 100% timeouts against a system
+    // that is working perfectly.
     const match = (JSON.parse(runs.body).runs || []).find(
-      (run) => run.trigger && run.trigger.record_id === recordId,
+      (run) => run.input && run.input.record_id === recordId,
     );
     if (match && (match.status === 'succeeded' || match.status === 'failed')) {
       triggerToTerminal.add(Date.now() - startedAt);

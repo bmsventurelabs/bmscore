@@ -32,13 +32,22 @@ export const options = {
       // Three plateaus, each held long enough to be a steady state rather than a spike.
       // The knee — where p95 stops being flat — is what sizing is derived from, and it
       // shows up as the difference *between* plateaus, so each must be comparable.
+      // 10/25/50 found no knee at all — p95 stayed flat across all three, which means
+      // those plateaus sit below the bend rather than around it. Extrapolating from
+      // three points on a straight line would produce a confidently linear model of a
+      // system nobody has yet seen behave non-linearly. 100 and 200 are here to find
+      // where it stops being linear, which is the only number worth sizing from.
       stages: [
         { duration: '30s', target: 10 },
-        { duration: '2m', target: 10 },
+        { duration: '90s', target: 10 },
         { duration: '30s', target: 25 },
-        { duration: '2m', target: 25 },
+        { duration: '90s', target: 25 },
         { duration: '30s', target: 50 },
-        { duration: '2m', target: 50 },
+        { duration: '90s', target: 50 },
+        { duration: '30s', target: 100 },
+        { duration: '90s', target: 100 },
+        { duration: '30s', target: 200 },
+        { duration: '2m', target: 200 },
         { duration: '30s', target: 0 },
       ],
       gracefulRampDown: '30s',
@@ -128,7 +137,7 @@ export default function records(data) {
     const response = http.post(
       org(party, `/collections/${fixture.key}/records/query`),
       JSON.stringify({
-        filters: [{ field: 'status', op: 'eq', value: 'Open' }],
+        filters: [{ field: 'status', operator: 'eq', value: 'Open' }],
         match: 'all',
         limit: 25,
       }),
