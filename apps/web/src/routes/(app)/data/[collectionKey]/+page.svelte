@@ -2,6 +2,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { orgAction, withParams as withParamsOn } from '$lib/url';
+  import ConfirmDialog from '$lib/components/app/confirm-dialog.svelte';
   import * as Table from '$lib/components/ui/table/index.js';
   import * as Alert from '$lib/components/ui/alert/index.js';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
@@ -18,6 +19,16 @@
   let { data, form } = $props();
 
   let addFieldOpen = $state(false);
+
+  /**
+   * Deleting a collection is `DROP TABLE` and deleting a field is `DROP COLUMN`, both
+   * against the tenant's real database, and neither is reversible. The dialog cannot
+   * live inside the dropdown item — the item unmounts when the menu closes, taking the
+   * dialog with it — so the menu only records *what* was chosen and the dialogs sit
+   * alongside it.
+   */
+  let confirmingCollection = $state(false);
+  let pendingFieldDelete = $state<{ key: string; name: string } | null>(null);
 
   const org = $derived(data.selected.organisation_id);
   const fields = $derived(data.collection.fields);
@@ -78,22 +89,16 @@
         <DropdownMenu.Content align="end">
           <DropdownMenu.Label>Fields</DropdownMenu.Label>
           {#each fields as field (field.key)}
-            <DropdownMenu.Item closeOnSelect={false}>
-              {#snippet child({ props })}
-                <form method="POST" action={orgAction('deleteField', org)} {...props}>
-                  <input type="hidden" name="fieldKey" value={field.key} />
-                  <button type="submit" class="w-full text-left">Delete “{field.name}”</button>
-                </form>
-              {/snippet}
+            <DropdownMenu.Item
+              variant="destructive"
+              onSelect={() => (pendingFieldDelete = { key: field.key, name: field.name })}
+            >
+              Delete “{field.name}”
             </DropdownMenu.Item>
           {/each}
           <DropdownMenu.Separator />
-          <DropdownMenu.Item variant="destructive" closeOnSelect={false}>
-            {#snippet child({ props })}
-              <form method="POST" action={orgAction('deleteCollection', org)} {...props}>
-                <button type="submit" class="w-full text-left">Delete collection</button>
-              </form>
-            {/snippet}
+          <DropdownMenu.Item variant="destructive" onSelect={() => (confirmingCollection = true)}>
+            Delete collection
           </DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Root>
@@ -210,3 +215,27 @@
   collections={data.collections}
   action={orgAction('addField', org)}
 />
+
+<ConfirmDialog
+  bind:open={confirmingCollection}
+  title="Delete {data.collection.name}?"
+  body="This permanently deletes the collection, all of its fields and every record in it. It cannot be undone."
+  confirmLabel="Delete collection"
+  action={orgAction('deleteCollection', org)}
+  requireText={data.collection.name}
+/>
+
+<ConfirmDialog
+  open={pendingFieldDelete !== null}
+  onOpenChange={(next) => {
+    if (!next) pendingFieldDelete = null;
+  }}
+  title="Delete “{pendingFieldDelete?.name ?? ''}”?"
+  body="This permanently deletes the field and the data in it, for every record in this collection. It cannot be undone."
+  confirmLabel="Delete field"
+  action={orgAction('deleteField', org)}
+>
+  {#snippet hidden()}
+    <input type="hidden" name="fieldKey" value={pendingFieldDelete?.key ?? ''} />
+  {/snippet}
+</ConfirmDialog>
