@@ -1,6 +1,7 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import AuthShell from '$lib/components/auth-shell.svelte';
+  import Building2Icon from '@lucide/svelte/icons/building-2';
   import * as Alert from '$lib/components/ui/alert/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
@@ -42,6 +43,7 @@
 <AuthShell
   title="Create an organisation"
   description="Each organisation gets its own isolated database and file storage. Setting it up takes a few minutes."
+  icon={Building2Icon}
 >
   {#if form?.error}
     <Alert.Root variant="destructive"

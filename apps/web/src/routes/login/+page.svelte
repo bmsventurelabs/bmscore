@@ -12,7 +12,7 @@
 
 <svelte:head><title>Sign in · bmscore</title></svelte:head>
 
-<AuthShell title="Sign in">
+<AuthShell title="Sign in" description="Sign in to your operations dashboard">
   {#if form?.error}
     <Alert.Root variant="destructive"
       ><Alert.Description>{form.error}</Alert.Description></Alert.Root
@@ -60,9 +60,11 @@
 
   {#snippet footer()}
     <span>
-      <a class="underline" href="/reset-password">Forgot your password?</a>
+      <a class="text-brand-ink font-semibold hover:underline" href="/reset-password"
+        >Forgot your password?</a
+      >
       ·
-      <a class="underline" href="/register">Create an account</a>
+      <a class="text-brand-ink font-semibold hover:underline" href="/register">Create an account</a>
     </span>
   {/snippet}
 </AuthShell>

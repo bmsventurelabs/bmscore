@@ -123,7 +123,9 @@
   --popover: oklch(0.2 0 0);
   --popover-foreground: oklch(0.985 0 0);
 
-  --band: oklch(0.18 0 0);
+  /* Recessed, not raised: in dark the band sits *below* the card so a card still
+     separates by luminance. Matching the card (as light does) makes it disappear. */
+  --band: oklch(0.1 0 0);
   --band-strong: oklch(0.22 0 0);
 
   --primary: #ffffff;

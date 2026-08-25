@@ -1,5 +1,6 @@
 <script lang="ts">
   import AuthShell from '$lib/components/auth-shell.svelte';
+  import MailCheckIcon from '@lucide/svelte/icons/mail-check';
   import * as Alert from '$lib/components/ui/alert/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
@@ -11,7 +12,11 @@
 
 <svelte:head><title>Confirm your email · bmscore</title></svelte:head>
 
-<AuthShell title="Confirm your email">
+<AuthShell
+  title="Confirm your email"
+  description="We sent you a code. Enter it below to finish signing up."
+  icon={MailCheckIcon}
+>
   <p class="text-sm text-muted-foreground">
     We sent a confirmation code to <strong class="text-foreground">{email}</strong>.
   </p>

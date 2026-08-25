@@ -1,6 +1,7 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import AuthShell from '$lib/components/auth-shell.svelte';
+  import UserPlusIcon from '@lucide/svelte/icons/user-plus';
   import * as Alert from '$lib/components/ui/alert/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
@@ -12,7 +13,11 @@
 
 <svelte:head><title>Create account · bmscore</title></svelte:head>
 
-<AuthShell title="Create your account">
+<AuthShell
+  title="Create your account"
+  description="A few details and you are set up"
+  icon={UserPlusIcon}
+>
   {#if form?.error}
     <Alert.Root variant="destructive"
       ><Alert.Description>{form.error}</Alert.Description></Alert.Root
@@ -68,6 +73,11 @@
   </form>
 
   {#snippet footer()}
-    <span>Already have an account? <a class="underline" href="/login">Sign in</a></span>
+    <span
+      >Already have an account? <a
+        class="text-brand-ink font-semibold hover:underline"
+        href="/login">Sign in</a
+      ></span
+    >
   {/snippet}
 </AuthShell>

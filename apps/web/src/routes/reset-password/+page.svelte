@@ -1,5 +1,6 @@
 <script lang="ts">
   import AuthShell from '$lib/components/auth-shell.svelte';
+  import KeyRoundIcon from '@lucide/svelte/icons/key-round';
   import * as Alert from '$lib/components/ui/alert/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
@@ -11,7 +12,11 @@
 
 <svelte:head><title>Reset password · bmscore</title></svelte:head>
 
-<AuthShell title="Reset your password">
+<AuthShell
+  title="Reset your password"
+  description="We will email you a code to set a new one"
+  icon={KeyRoundIcon}
+>
   {#if form?.error}
     <Alert.Root variant="destructive"
       ><Alert.Description>{form.error}</Alert.Description></Alert.Root
@@ -59,6 +64,6 @@
   {/if}
 
   {#snippet footer()}
-    <a class="underline" href="/login">Back to sign in</a>
+    <a class="text-brand-ink font-semibold hover:underline" href="/login">Back to sign in</a>
   {/snippet}
 </AuthShell>
