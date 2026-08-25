@@ -73,7 +73,7 @@
           name="planKey"
           value={effectivePlanKey}
           onchange={(event) => (chosenPlanKey = event.currentTarget.value)}
-          class="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+          class="border-input-border bg-input ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
         >
           {#each data.plans as plan (plan.key)}
             <option value={plan.key}>{planLabel(plan)}</option>
@@ -93,7 +93,7 @@
         <select
           id="capacityPolicy"
           name="capacityPolicy"
-          class="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+          class="border-input-border bg-input ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
         >
           <option value="">Use the plan's default</option>
           <option value="economy" selected={form?.capacityPolicy === 'economy'}>

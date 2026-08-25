@@ -69,7 +69,7 @@
           </Card.Header>
           <Card.Content class="flex flex-wrap gap-1">
             {#each collection.fields.slice(0, 5) as field (field.key)}
-              <span class="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+              <span class="rounded-none bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                 {field.name}
               </span>
             {/each}

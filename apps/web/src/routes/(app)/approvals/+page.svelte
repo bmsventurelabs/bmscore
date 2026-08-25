@@ -76,7 +76,7 @@
             <input
               name="note"
               placeholder="Add a note (optional)"
-              class="border-input bg-background w-full rounded-md border px-3 py-1.5 text-sm"
+              class="border-input-border bg-input w-full rounded-md border px-3 py-1.5 text-sm"
             />
           </label>
           <Button type="submit" name="status" value="approved">Approve</Button>

@@ -66,7 +66,7 @@
           id="new-field-type"
           name="field.0.type"
           bind:value={type}
-          class="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm shadow-xs"
+          class="h-9 w-full rounded-md border border-input-border bg-transparent px-2 text-sm shadow-xs"
         >
           {#each FIELD_TYPES as option (option.value)}
             <option value={option.value}>{option.label}</option>
@@ -94,7 +94,7 @@
           <select
             id="new-field-target"
             name="field.0.relatedCollection"
-            class="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm shadow-xs"
+            class="h-9 w-full rounded-md border border-input-border bg-transparent px-2 text-sm shadow-xs"
           >
             <option value="">Choose a collection…</option>
             {#each collections as candidate (candidate.key)}

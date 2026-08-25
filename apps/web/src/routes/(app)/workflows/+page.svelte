@@ -49,7 +49,7 @@
       name="name"
       required
       placeholder="Fault triage"
-      class="border-input bg-background mt-1 w-full rounded-md border px-3 py-2 text-sm"
+      class="border-input-border bg-input mt-1 w-full rounded-md border px-3 py-2 text-sm"
     />
 
     <label class="mt-4 block text-sm font-medium" for="description">Description</label>
@@ -57,7 +57,7 @@
       id="description"
       name="description"
       placeholder="What this automation does"
-      class="border-input bg-background mt-1 w-full rounded-md border px-3 py-2 text-sm"
+      class="border-input-border bg-input mt-1 w-full rounded-md border px-3 py-2 text-sm"
     />
 
     <div class="mt-4 flex gap-2">

@@ -184,7 +184,7 @@
             <select
               id={inputId}
               name="value.{field.key}"
-              class="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm shadow-xs"
+              class="h-9 w-full rounded-md border border-input-border bg-transparent px-2 text-sm shadow-xs"
               value={scalar(field.key)}
             >
               <option value="">—</option>
@@ -199,7 +199,7 @@
               name="value.{field.key}"
               multiple
               size={Math.min(6, Math.max(3, (linkOptions[field.key] ?? []).length))}
-              class="w-full rounded-md border border-input bg-transparent p-1 text-sm shadow-xs"
+              class="w-full rounded-md border border-input-border bg-transparent p-1 text-sm shadow-xs"
             >
               {#each linkOptions[field.key] ?? [] as option (option.id)}
                 <option value={option.id} selected={selectedIds.includes(option.id)}>
@@ -236,7 +236,7 @@
                   id={inputId}
                   type="file"
                   disabled={uploading}
-                  class="block w-full text-sm file:mr-3 file:rounded-md file:border file:border-input file:bg-transparent file:px-2 file:py-1 file:text-sm"
+                  class="block w-full text-sm file:mr-3 file:rounded-md file:border file:border-input-border file:bg-transparent file:px-2 file:py-1 file:text-sm"
                   onchange={(event) => void upload(field.key, event.currentTarget)}
                 />
                 {#if uploading}<p class="text-xs text-muted-foreground">Uploading…</p>{/if}

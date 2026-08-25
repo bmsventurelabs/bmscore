@@ -55,7 +55,7 @@
 
 <div class="flex flex-wrap items-center gap-2 border-b px-4 py-2">
   <select
-    class="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
+    class="h-8 rounded-md border border-input-border bg-transparent px-2 text-sm"
     aria-label="Filter field"
     value={activeField}
     onchange={onFieldChange}
@@ -68,7 +68,7 @@
 
   {#if selected}
     <select
-      class="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
+      class="h-8 rounded-md border border-input-border bg-transparent px-2 text-sm"
       aria-label="Filter operator"
       value={activeOperator}
       onchange={(event) => apply({ op: (event.currentTarget as HTMLSelectElement).value, v: null })}
@@ -82,7 +82,7 @@
   {#if selected && needsValue}
     {#if selected.type === 'single_select'}
       <select
-        class="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
+        class="h-8 rounded-md border border-input-border bg-transparent px-2 text-sm"
         aria-label="Filter value"
         value={activeValue}
         onchange={(event) => apply({ v: (event.currentTarget as HTMLSelectElement).value })}
@@ -94,7 +94,7 @@
       </select>
     {:else if selected.type === 'boolean'}
       <select
-        class="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
+        class="h-8 rounded-md border border-input-border bg-transparent px-2 text-sm"
         aria-label="Filter value"
         value={activeValue}
         onchange={(event) => apply({ v: (event.currentTarget as HTMLSelectElement).value })}

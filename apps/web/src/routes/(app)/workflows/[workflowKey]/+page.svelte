@@ -225,7 +225,7 @@
             <span class="font-medium">Collection</span>
             <select
               bind:value={step.collection}
-              class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+              class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
             >
               <option value="">Choose…</option>
               {#each data.collections as collection (collection.key)}
@@ -240,7 +240,7 @@
             <span class="font-medium">Agent</span>
             <select
               bind:value={step.agent_key}
-              class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+              class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
             >
               <option value="">Choose…</option>
               {#each data.agents.filter((a) => a.status === 'published') as agent (agent.key)}
@@ -254,7 +254,7 @@
               value={refValue(step, 'message')}
               oninput={(e) => setRef(step, 'message', e.currentTarget.value)}
               placeholder="trigger.record_id"
-              class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+              class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
             />
           </label>
         {/if}
@@ -266,7 +266,7 @@
               value={refValue(step, 'record_id')}
               oninput={(e) => setRef(step, 'record_id', e.currentTarget.value)}
               placeholder="trigger.record_id"
-              class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+              class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
             />
           </label>
         {/if}
@@ -276,7 +276,7 @@
             <span class="font-medium">Until field</span>
             <select
               bind:value={step.field}
-              class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+              class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
             >
               <option value="">Choose…</option>
               {#each fieldsOf(step.collection) as field (field.key)}
@@ -289,7 +289,7 @@
             <input
               value={String(step.equals ?? '')}
               oninput={(e) => (step.equals = e.currentTarget.value)}
-              class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+              class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
             />
           </label>
         {/if}
@@ -300,7 +300,7 @@
             <input
               value={String(step.title ?? '')}
               oninput={(e) => (step.title = e.currentTarget.value)}
-              class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+              class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
             />
           </label>
         {/if}
@@ -311,7 +311,7 @@
             <input
               value={String(step.workflow_key ?? '')}
               oninput={(e) => (step.workflow_key = e.currentTarget.value)}
-              class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+              class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
             />
           </label>
         {/if}
@@ -323,7 +323,7 @@
               rows="2"
               value={jsonField(step, 'when')}
               oninput={(e) => setJsonField(step, 'when', e.currentTarget.value)}
-              class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 font-mono text-xs"
+              class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 font-mono text-xs"
             ></textarea>
           </label>
         {/if}
@@ -335,7 +335,7 @@
               rows="2"
               value={jsonField(step, 'values')}
               oninput={(e) => setJsonField(step, 'values', e.currentTarget.value)}
-              class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 font-mono text-xs"
+              class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 font-mono text-xs"
             ></textarea>
           </label>
         {/if}
@@ -347,7 +347,7 @@
               rows="2"
               value={jsonField(step, 'filters')}
               oninput={(e) => setJsonField(step, 'filters', e.currentTarget.value)}
-              class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 font-mono text-xs"
+              class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 font-mono text-xs"
             ></textarea>
           </label>
         {/if}
@@ -409,7 +409,7 @@
       <span class="font-medium">Type</span>
       <select
         name="trigger_type"
-        class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+        class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
       >
         <option value="record.created">Record created</option>
         <option value="record.updated">Record updated</option>
@@ -422,7 +422,7 @@
       <span class="font-medium">Collection</span>
       <select
         name="collection"
-        class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+        class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
       >
         <option value="">—</option>
         {#each data.collections as collection (collection.key)}
@@ -436,7 +436,7 @@
       <input
         name="fields"
         placeholder="status, priority"
-        class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+        class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
       />
     </label>
 
@@ -445,7 +445,7 @@
       <input
         name="schedule_expression"
         placeholder="rate(1 day)"
-        class="border-input bg-background mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
+        class="border-input-border bg-input mt-1 w-full rounded-md border px-2 py-1.5 text-sm"
       />
     </label>
   </div>

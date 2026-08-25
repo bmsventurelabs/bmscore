@@ -134,7 +134,7 @@
               id="model"
               name="model"
               value={editing?.model ?? ''}
-              class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+              class="flex h-9 w-full rounded-md border border-input-border bg-transparent px-3 py-1 text-sm shadow-xs focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
             >
               {#each data.models as model (model.key)}
                 <option value={model.key}>{model.label}{model.default ? ' (default)' : ''}</option>

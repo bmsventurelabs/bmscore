@@ -112,7 +112,7 @@
               <select
                 name="field.{index}.type"
                 bind:value={row.type}
-                class="h-9 rounded-md border border-input bg-transparent px-2 text-sm shadow-xs"
+                class="h-9 rounded-md border border-input-border bg-transparent px-2 text-sm shadow-xs"
                 aria-label="Field type"
               >
                 {#each FIELD_TYPES as option (option.value)}
@@ -144,7 +144,7 @@
               <select
                 name="field.{index}.relatedCollection"
                 bind:value={row.relatedCollection}
-                class="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm shadow-xs"
+                class="h-9 w-full rounded-md border border-input-border bg-transparent px-2 text-sm shadow-xs"
                 aria-label="Linked collection"
               >
                 <option value="" disabled>Choose a collection to link to…</option>
