@@ -4,11 +4,21 @@ A multi-tenant SaaS for construction, property, mining, logistics and facilities
 operations. The full specification lives in [`plan.md`](./plan.md); this README covers
 what has been built and how to run it.
 
-**Status: Phases 1–5 complete.** Phase 1 (AWS foundation and silo tenancy) is verified
-on live AWS in `af-south-1` — two tenants provisioned end to end with isolation checks
-passing. Phases 2–5 (dynamic system of record, AI agents, events and workflows,
-templates and the operations layer) are verified against local PostgreSQL, ElasticMQ and
-a running API. Phase 6 (hardening, load testing and launch) is not started.
+**Status: all six phases complete.** Phase 6 (hardening, load testing, observability,
+backup and launch readiness) closed with the Required Final Acceptance Scenario driven
+against the live `af-south-1` stack: **29 of `plan.md`'s 34 criteria driven in one run,
+4 proven earlier by named scripts, 1 manual, none failed** — see
+[`docs/acceptance-results.md`](./docs/acceptance-results.md).
+
+What that run exercised end to end, on real AWS: a signup provisioning its own Aurora
+cluster, a template installing into it, a work order triggering a workflow, a Bedrock
+agent running against it, an approval parking the graph in Postgres, a human decision
+resuming the same thread, and a second tenant on a different cluster unable to read any of
+it — with all three services on the same task definition throughout, which is the check
+behind "no application deployment".
+
+The one manual criterion is "worker can restart": the runner drives it where
+`ecs:UpdateService` is granted and prints the command where it is not.
 
 **Subscription plans place a tenant on shared or dedicated infrastructure** — added
 after Phase 5, outside the six-phase plan. Trial and low-cost tenants share one Aurora
@@ -451,9 +461,11 @@ Events, workflows, runs and approvals. `plan.md` Appendix D is the full record.
 - **`record.find` filters cannot reference earlier steps.** Filter values are literals,
   so "find records related to what triggered this" is not expressible yet.
   `record.update` does take a `$ref` for its record id, which covers the common case.
-- **The scheduled trigger path has not run on real AWS.** `CreateSchedule` and the
-  Scheduler endpoint are exercised by synth and by the endpoint existing; ElasticMQ has
-  no scheduler. Verify on the live stack before launch.
+- ~~The scheduled trigger path has not run on real AWS.~~ **Closed in Phase 6.**
+  Acceptance criterion 24 created a schedule trigger through the API against the live
+  stack, which called `CreateSchedule` over the Scheduler VPC endpoint and landed the
+  schedule in the `bmscore-<stage>-workflows` group. What is still unproven is a schedule
+  _firing_ — that needs waiting out an interval, which the acceptance run does not.
 - **Queue and reconciler numbers were load tested and left alone** — DLQ
   `maxReceiveCount: 5`, a 5 minute visibility timeout, 45 second and 20 minute reconciler
   sweeps. At 60 workflow events a minute the queue never held a message: nothing reached a
@@ -515,9 +527,10 @@ Starter templates and the operations layer. `plan.md` Appendix E is the full rec
   Agent _throughput_ remains the largest unmeasured thing in the platform: Bedrock was
   gated until the day of the Stage B run, so no agent load test exists. The
   `bedrock-quota-pressure` and `bedrock-throttled` alarms are there because of it.
-- **The template-install state machine has not run on real AWS.** The ECS task override,
-  its IAM grants and the registry read are exercised by synth and by the local
-  in-process path only. Verify on the live stack before launch.
+- ~~The template-install state machine has not run on real AWS.~~ **Closed in Phase 6.**
+  Acceptance criterion 5 installed the Maintenance template into a live tenant through the
+  state machine (`mode: remote`), which ran the ECS task override, used its IAM grants and
+  read the registry. The six collections it created are criterion 6's evidence.
 
 ### Installing a template locally
 

@@ -88,7 +88,13 @@ interface AcceptanceBody {
   collections?: { key: string }[];
   record?: { id: string; fields?: Record<string, unknown>; updated_by?: string | null };
   runs?: { id: string; status: string }[];
-  run?: { id: string; status: string; workflow_key?: string; steps?: RunStep[] };
+  /**
+   * camelCase, unlike its siblings: `WorkflowRunRecord` is mapped out of the raw row by
+   * `toRun`, while `approvals` / `waits` / `agent_runs` are returned as raw query results
+   * and keep their snake_case column names. Reading `workflow_key` here silently yields
+   * undefined.
+   */
+  run?: { id: string; status: string; workflowKey?: string; steps?: RunStep[] };
   versions?: {
     version: number;
     definition?: { steps?: { type?: string; agent_key?: string }[] };
@@ -423,7 +429,7 @@ async function main(): Promise<void> {
   // The agent that *ran*, resolved from the workflow that ran it — not simply the first
   // agent the tenant happens to own. A re-run of this script leaves its own agent behind,
   // and picking that one would report zero grants and call the permission model broken.
-  const workflowKeyThatRan = settled.run?.workflow_key;
+  const workflowKeyThatRan = settled.run?.workflowKey;
   const workflowDetail = workflowKeyThatRan
     ? await api(a, `/api/organisations/${a.organisationId}/workflows/${workflowKeyThatRan}`)
     : undefined;
