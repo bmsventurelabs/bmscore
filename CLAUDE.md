@@ -1,0 +1,76 @@
+# bmscore
+
+Multi-tenant SaaS: each customer organisation gets a configurable operations platform —
+their own collections, fields, records, agents and workflows — without anyone deploying
+code to add them.
+
+**Read [`docs/decisions.md`](./docs/decisions.md) before changing anything.** It is short
+and it is the file that keeps you from breaking something quietly. What follows here is
+only enough to orient.
+
+## Non-negotiables
+
+1. **One organisation = one database, one login role, one bucket.** Isolation means a role
+   that reaches exactly one database — not "its own cluster", which is a plan decision.
+2. **Tenancy resolves per request through `getTenantRuntime`.** Never by routing, never by
+   a per-tenant deployment, never by a second copy of that logic.
+3. **A browser-supplied organisation id is never authorisation.**
+4. **Customer names never become SQL identifiers.** Names are metadata; identifiers are
+   generated and re-validated before they reach SQL.
+5. **Agents get tools, never SQL.** Every tool call re-verifies tenant, user, agent,
+   collection and permission. Prompt text is not authorisation.
+6. **Record mutation and outbox event commit together**; publishing happens after commit
+   and may fail.
+7. **Workflow state lives in the tenant's database**, never in worker memory.
+
+## Layout
+
+```text
+apps/       web (SvelteKit) · api (Fastify) · worker · provisioning-task
+packages/   control-plane · tenant-runtime · tenant-db · records · agents
+            workflows · events · auth · files · templates · shared
+infra/cdk/  seven stacks: network, control-plane, auth, messaging,
+            tenant-provisioning, shared-compute, observability
+scripts/    operator commands and live verification
+docs/       decisions, architecture, runbooks, results
+```
+
+## Working on it
+
+```bash
+pnpm dev:up && pnpm dev:seed-tenant     # local Postgres, DynamoDB Local, ElasticMQ
+pnpm typecheck && pnpm lint && pnpm test
+pnpm infra:synth                        # after any CDK change
+```
+
+Tests run real DDL against real PostgreSQL on purpose — a mocked pool proves the generated
+SQL matched what we expected, not that PostgreSQL accepts it.
+
+**`tsx watch` does not follow workspace packages.** Editing `packages/*/src` while a dev
+app is running changes nothing that app can see; rebuild and restart. Tests are unaffected.
+
+## Verifying against real AWS
+
+```bash
+pnpm infra:up                           # ~15 min; tear down with infra:down when done
+pnpm verify:isolation                   # the launch-blocking rule
+pnpm acceptance                         # all 34 acceptance criteria
+pnpm verify:restore                     # the tenant restore drill
+```
+
+`pnpm infra:down` also deletes tenant clusters and buckets that CloudFormation has never
+heard of. Leaving the stack up bills for every tenant Aurora cluster.
+
+## Where to look
+
+| Question                                         | File                                                                        |
+| ------------------------------------------------ | --------------------------------------------------------------------------- |
+| Why is it built this way? What must I not break? | [`docs/decisions.md`](./docs/decisions.md)                                  |
+| How does it fit together?                        | [`docs/architecture.md`](./docs/architecture.md)                            |
+| What do the numbers say?                         | [`docs/load-test-results.md`](./docs/load-test-results.md)                  |
+| What is proven, and what only looks proven?      | [`docs/acceptance-results.md`](./docs/acceptance-results.md)                |
+| It is broken at 2am                              | [`docs/runbooks/`](./docs/runbooks/)                                        |
+| The original 4,000-line spec                     | [`docs/archive/plan.md`](./docs/archive/plan.md) — history, not instruction |
+
+Code comments cite `plan.md §N` and `plan.md line N`. Those refer to the archived file,
+which is kept byte-identical so the line numbers still resolve.

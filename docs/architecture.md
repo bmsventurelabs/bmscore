@@ -3,9 +3,11 @@
 What bmscore is, how a request moves through it, and which parts were built the way they
 are because a measurement said so.
 
-The authority on _intent_ is `plan.md`. This document is the authority on _what exists_,
-and where the two differ it says so — every such difference is also recorded in the
-README's deviations table.
+This document is the authority on _what exists_. The authority on _why_ is
+[`decisions.md`](./decisions.md); the original statement of intent is archived at
+[`archive/plan.md`](./archive/plan.md) and is history rather than instruction. Where this
+document and that one differ, this one is right — and every material difference is also
+recorded in the README's deviations table.
 
 ---
 

@@ -1,8 +1,17 @@
 # bmscore — Agentic Operations Platform
 
 A multi-tenant SaaS for construction, property, mining, logistics and facilities
-operations. The full specification lives in [`plan.md`](./plan.md); this README covers
-what has been built and how to run it.
+operations. This README covers what has been built and how to run it.
+
+**Start here if you are going to change something:**
+[`docs/decisions.md`](./docs/decisions.md) — the invariants, the decisions worth knowing
+before overturning them, and the environment traps that each cost a failed deploy to
+learn. [`docs/architecture.md`](./docs/architecture.md) describes how the pieces fit.
+
+The original 4,000-line build specification is archived at
+[`docs/archive/plan.md`](./docs/archive/plan.md). Code comments cite it as `plan.md §N`;
+it is kept byte-identical so those citations still resolve. It is history rather than
+instruction — where it and the code disagree, the code is right.
 
 **Status: all six phases complete.** Phase 6 (hardening, load testing, observability,
 backup and launch readiness) closed with the Required Final Acceptance Scenario driven
