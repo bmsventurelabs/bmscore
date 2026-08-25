@@ -65,19 +65,26 @@ async function get(path: string, token?: string): Promise<Response> {
 }
 
 /**
- * Flips one character in the signature segment.
+ * Flips one character in the middle of the signature segment.
  *
  * The header and payload are left byte-identical, so the token still parses, still names
  * the right pool and still claims the right user — only the signature no longer verifies.
  * This is the forgery that a check of the *claims* alone would wave through.
+ *
+ * Deliberately not the *last* character, which is the obvious choice and a broken one: a
+ * 2048-bit RSA signature is 342 base64url characters, and 342 x 6 = 2052, so the final
+ * character's low four bits are padding that every decoder discards. Flipping it yields
+ * a different string that decodes to identical bytes — a "tampered" token that is not
+ * tampered at all, and an API that correctly accepts it looks like an API with no
+ * signature checking.
  */
 function tamperSignature(token: string): string {
   const parts = token.split('.');
   if (parts.length !== 3) throw new Error('BMSCORE_TOKEN_A is not a JWT');
   const signature = parts[2]!;
-  const last = signature.at(-1);
-  const flipped = last === 'A' ? 'B' : 'A';
-  return `${parts[0]!}.${parts[1]!}.${signature.slice(0, -1)}${flipped}`;
+  const at = Math.floor(signature.length / 2);
+  const replacement = signature[at] === 'A' ? 'B' : 'A';
+  return `${parts[0]!}.${parts[1]!}.${signature.slice(0, at)}${replacement}${signature.slice(at + 1)}`;
 }
 
 /** Re-signs nothing; swaps the payload for one naming a different subject. */
@@ -103,7 +110,11 @@ async function main(): Promise<void> {
     );
   }
 
-  const path = `/api/organisations/${organisationId}/dashboard`;
+  // Every authentication probe below runs against a route that needs a valid token and
+  // nothing else. `/dashboard` would have been the obvious choice and is the wrong one:
+  // it resolves a tenant, so a tenant that is merely provisioning answers 409 and the
+  // control check fails for a reason that has nothing to do with authentication.
+  const path = '/api/organisations';
   logger.info('verifying Cognito authorization', { api: API_URL, organisation: organisationId });
 
   console.log('\n─── Cognito authorization verification ───\n');
@@ -124,29 +135,43 @@ async function main(): Promise<void> {
   }
 
   // --- Rejections ----------------------------------------------------------
-  const rejections: { name: string; header?: string }[] = [
+  //
+  // `carriesToken` marks the probes that actually presented a bearer token. Only those
+  // are compared for a uniform body: telling a caller "you sent no Authorization header"
+  // reveals nothing it does not already know, whereas telling it *why* its token failed
+  // — expired, wrong audience, bad signature — is free reconnaissance.
+  const rejections: { name: string; header?: string; carriesToken?: boolean }[] = [
     { name: 'No Authorization header at all' },
     { name: 'An empty Authorization header', header: '' },
     { name: 'A bare token with no Bearer scheme', header: token },
     { name: 'A Bearer scheme with no token', header: 'Bearer ' },
     { name: 'A non-Bearer scheme', header: `Basic ${Buffer.from('a:b').toString('base64')}` },
-    { name: 'A token that is not a JWT', header: 'Bearer not-a-jwt' },
-    { name: 'A JWT with a tampered signature', header: `Bearer ${tamperSignature(token)}` },
-    { name: 'A JWT whose subject was swapped', header: `Bearer ${forgeSubject(token)}` },
+    { name: 'A token that is not a JWT', header: 'Bearer not-a-jwt', carriesToken: true },
+    {
+      name: 'A JWT with a tampered signature',
+      header: `Bearer ${tamperSignature(token)}`,
+      carriesToken: true,
+    },
+    {
+      name: 'A JWT whose subject was swapped',
+      header: `Bearer ${forgeSubject(token)}`,
+      carriesToken: true,
+    },
     {
       name: 'A syntactically valid JWT signed by nobody',
       header:
         'Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.' +
         `${Buffer.from(JSON.stringify({ sub: 'nobody', token_use: 'access' })).toString('base64url')}.`,
+      carriesToken: true,
     },
   ];
 
   const bodies = new Map<string, string>();
 
-  for (const { name, header } of rejections) {
+  for (const { name, header, carriesToken } of rejections) {
     const response = await get(path, header);
     record(name, response.status === 401, `status ${response.status}`);
-    if (response.status === 401) bodies.set(name, response.body);
+    if (response.status === 401 && carriesToken) bodies.set(name, response.body);
   }
 
   if (process.env.BMSCORE_ID_TOKEN_A) {
@@ -167,7 +192,7 @@ async function main(): Promise<void> {
   // --- No reconnaissance oracle --------------------------------------------
   const distinct = new Set(bodies.values());
   record(
-    'Every refusal is byte-identical, revealing nothing about why',
+    'Every rejected token is refused identically, revealing nothing about why',
     distinct.size <= 1,
     distinct.size <= 1
       ? `${String(bodies.size)} refusals, 1 distinct body: ${[...distinct][0]?.slice(0, 120) ?? ''}`

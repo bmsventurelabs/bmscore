@@ -43,7 +43,20 @@ export async function ensureLoginRole(
   return exists ? 'updated' : 'created';
 }
 
-/** `CREATE DATABASE` cannot run inside a transaction or a DO block either. */
+/**
+ * `CREATE DATABASE` cannot run inside a transaction or a DO block either.
+ *
+ * The connected role must be a *member* of `ownerRole` before it can hand a database
+ * over to it — Postgres refuses with `must be able to SET ROLE "..."` otherwise. On a
+ * dedicated cluster this never came up: RDS creates the tenant's database itself from
+ * the `DatabaseName` parameter, so nothing here runs. On a shared cluster the database
+ * is created here, by `bmscore_master`, which RDS does *not* make a superuser — so the
+ * grant is required, and every shared tenant failed to provision without it.
+ *
+ * Local development never saw it either, because the Docker Postgres superuser can set
+ * any role. This is a difference between the two tenancy modes *and* between local and
+ * AWS, which is why it survived until the shared path first ran on real infrastructure.
+ */
 export async function ensureDatabase(
   client: ClientBase,
   databaseName: string,
@@ -51,6 +64,10 @@ export async function ensureDatabase(
 ): Promise<boolean> {
   const exists = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [databaseName]);
   if ((exists.rowCount ?? 0) > 0) return false;
+
+  // Idempotent: granting a role one is already a member of is a no-op, and the
+  // connected role is the cluster master, which is entitled to grant it.
+  await executeFormatted(client, 'GRANT %I TO CURRENT_USER', [ownerRole]);
 
   const built = await client.query<{ statement: string }>(
     `SELECT format('CREATE DATABASE %I OWNER %I', $1::text, $2::text) AS statement`,

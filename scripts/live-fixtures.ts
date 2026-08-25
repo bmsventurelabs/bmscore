@@ -144,9 +144,22 @@ async function ensureOrganisation(accessToken: string, name: string): Promise<st
     headers: { authorization: `Bearer ${accessToken}` },
   });
   if (existing.ok) {
-    const body = (await existing.json()) as { organisations?: { organisation_id: string }[] };
-    const first = body.organisations?.[0]?.organisation_id;
-    if (first) return first;
+    const body = (await existing.json()) as {
+      organisations?: { organisation_id: string; tenant_status?: string }[];
+    };
+    // Reuse only a tenant that can actually serve a request. A `failed` or stranded
+    // `provisioning` tenant would make every check downstream return 409, which reads
+    // as an isolation failure and is not one — that is exactly how the unreachable
+    // shared cluster first showed up.
+    const usable = body.organisations?.find((org) => org.tenant_status === 'active');
+    if (usable) return usable.organisation_id;
+
+    const unusable = body.organisations ?? [];
+    if (unusable.length > 0) {
+      logger.warn('existing organisations are not usable; creating another', {
+        states: unusable.map((org) => `${org.organisation_id}=${org.tenant_status ?? '?'}`),
+      });
+    }
   } else if (existing.status === 401) {
     throw new Error('The API refused a freshly minted token — check COGNITO_CLIENT_ID matches.');
   }
@@ -157,7 +170,7 @@ async function ensureOrganisation(accessToken: string, name: string): Promise<st
     // Shared placement: a trial tenant needs no Aurora cluster of its own, so fixtures
     // cost nothing beyond the shared cluster and reach `active` without Step Functions
     // building anything.
-    body: JSON.stringify({ name, planKey: 'trial' }),
+    body: JSON.stringify({ name: `${name} ${new Date().toISOString().slice(11, 19)}`, planKey: 'trial' }),
   });
 
   if (!created.ok) {
