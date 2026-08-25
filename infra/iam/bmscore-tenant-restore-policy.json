@@ -1,0 +1,39 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RestoreTenantCluster",
+      "Effect": "Allow",
+      "Action": [
+        "rds:RestoreDBClusterToPointInTime",
+        "rds:RestoreDBClusterFromSnapshot",
+        "rds:CreateDBInstance",
+        "rds:AddTagsToResource",
+        "rds:DescribeDBClusterSnapshots"
+      ],
+      "Resource": [
+        "arn:aws:rds:*:594202645018:cluster:bms-*-tnt-*",
+        "arn:aws:rds:*:594202645018:db:bms-*-tnt-*",
+        "arn:aws:rds:*:594202645018:cluster-snapshot:*",
+        "arn:aws:rds:*:594202645018:subgrp:bmscore-*-tenant",
+        "arn:aws:rds:*:594202645018:pg:*",
+        "arn:aws:rds:*:594202645018:cluster-pg:*"
+      ]
+    },
+    {
+      "Sid": "DecommissionSupersededCluster",
+      "Effect": "Allow",
+      "Action": ["rds:DeleteDBCluster", "rds:DeleteDBInstance"],
+      "Resource": [
+        "arn:aws:rds:*:594202645018:cluster:bms-*-tnt-*",
+        "arn:aws:rds:*:594202645018:db:bms-*-tnt-*"
+      ]
+    },
+    {
+      "Sid": "SwitchTenantRuntime",
+      "Effect": "Allow",
+      "Action": ["dynamodb:UpdateItem"],
+      "Resource": "arn:aws:dynamodb:*:594202645018:table/bmscore-*-tenant-registry"
+    }
+  ]
+}

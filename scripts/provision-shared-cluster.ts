@@ -243,7 +243,15 @@ async function main(): Promise<void> {
         // Never 1 day, whatever the stage. A shared cluster holds many tenants, so the
         // blast radius of losing it is every one of them — this is the one place the
         // ephemeral-stage shortcut is not worth taking.
-        BackupRetentionPeriod: 7,
+        //
+        // Fourteen days matches the dedicated path, and the reason to keep them equal is
+        // sharper here than there: a tenant can move between shared and dedicated
+        // clusters, so a shorter window on one side would mean an upgrade quietly
+        // shortened a customer's recovery window.
+        BackupRetentionPeriod: 14,
+        // So a snapshot of this cluster still says which stage and which shared cluster
+        // it came from. Restores are cold-path work done under pressure.
+        CopyTagsToSnapshot: true,
         DeletionProtection: stage !== 'dev',
         EnableCloudwatchLogsExports: ['postgresql'],
         Tags: tags,

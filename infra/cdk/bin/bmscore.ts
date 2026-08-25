@@ -108,6 +108,7 @@ const observability = new ObservabilityStack(app, stackName(config.stage, 'obser
   config,
   sharedCompute,
   messaging,
+  controlPlane,
   tenantProvisioning,
 });
 

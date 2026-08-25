@@ -250,10 +250,10 @@ aws iam attach-user-policy --user-name bmscore-deployer --policy-arn arn:aws:iam
 
 Three grants, each tied to a script:
 
-| Grant                                | Needed by                                       | Why                                                                                                       |
-| ------------------------------------ | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `states:StartExecution` on `bmscore-*` | `verify:provisioning-resilience`                | Duplicate prevention is a Step Functions behaviour; proving it means starting an execution and being refused a second time. |
-| DynamoDB writes on `bmscore-*`         | `verify:provisioning-resilience`                | The conditional Tenant Registry write is the second idempotency layer, and it can only be tested by attempting it.          |
+| Grant                                  | Needed by                                        | Why                                                                                                                         |
+| -------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `states:StartExecution` on `bmscore-*` | `verify:provisioning-resilience`                 | Duplicate prevention is a Step Functions behaviour; proving it means starting an execution and being refused a second time. |
+| DynamoDB writes on `bmscore-*`         | `verify:provisioning-resilience`                 | The conditional Tenant Registry write is the second idempotency layer, and it can only be tested by attempting it.          |
 | `cognito-idp:Admin*` on any pool       | `verify:cognito`, `verify:isolation` (live mode) | Both need real access tokens for fixture users, which means creating them and signing them in.                              |
 
 ### Why the Cognito grant is not pinned to one pool
@@ -267,6 +267,38 @@ stack is recycled. That inline policy can be deleted; this one supersedes it.
 This is a real widening of scope, so it is worth being explicit: the grant is
 account-wide across user pools, and the account currently holds exactly one. Pin it to
 a specific pool id for a stage that is not torn down, where the id is stable.
+
+## Tenant restore permissions (Phase 6, Stage D)
+
+`pnpm tenant:restore` needs three things nothing else in this repository needs, and the
+failure is the same shape as the verification gap above — the deployer can create a
+tenant cluster through CloudFormation and cannot restore one directly:
+
+```
+User: arn:aws:iam::594202645018:user/bmscore-deployer is not authorized to perform:
+rds:RestoreDBClusterToPointInTime on resource: .../bms-dev-tnt-<organisationId>
+```
+
+Apply [`bmscore-tenant-restore-policy.json`](./bmscore-tenant-restore-policy.json) with
+**admin credentials**:
+
+```bash
+aws iam create-policy --policy-name BmscoreTenantRestore --policy-document file://infra/iam/bmscore-tenant-restore-policy.json
+```
+
+```bash
+aws iam attach-user-policy --user-name bmscore-deployer --policy-arn arn:aws:iam::594202645018:policy/BmscoreTenantRestore
+```
+
+| Grant                                        | Needed by                     | Why                                                                                                                 |
+| -------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `rds:RestoreDBCluster*` on `bms-*-tnt-*`     | `tenant:restore restore`      | Aurora PostgreSQL has no Backtrack, so every recovery restores into a **new** cluster. There is no in-place option. |
+| `rds:CreateDBInstance` on `bms-*-tnt-*`      | `tenant:restore restore`      | A restored Aurora cluster has no instances. Without a writer it has an endpoint that resolves and refuses.          |
+| `rds:DeleteDBCluster` on `bms-*-tnt-*`       | `tenant:restore decommission` | Removing the superseded cluster once the restore is validated — with a final snapshot, which the script forces.     |
+| `dynamodb:UpdateItem` on `*-tenant-registry` | `restore` / `rollback`        | The runtime switch is one attribute on one row. Scoped to that table alone, unlike the verification policy above.   |
+
+Scoped to `bms-*-tnt-*` deliberately: it grants nothing over shared clusters, because
+restoring a shared cluster would rewind every tenant on it and the script refuses to try.
 
 ## Shared-cluster bootstrap permissions
 

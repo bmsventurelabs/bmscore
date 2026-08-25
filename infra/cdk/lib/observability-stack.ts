@@ -32,6 +32,7 @@ import {
 } from '@bmscore/shared';
 import type { Construct } from 'constructs';
 import type { BmsCoreConfig } from './config.js';
+import type { ControlPlaneStack } from './control-plane-stack.js';
 import type { MessagingStack } from './messaging-stack.js';
 import type { SharedComputeStack } from './shared-compute-stack.js';
 import type { TenantProvisioningStack } from './tenant-provisioning-stack.js';
@@ -40,6 +41,7 @@ export interface ObservabilityStackProps extends StackProps {
   config: BmsCoreConfig;
   sharedCompute: SharedComputeStack;
   messaging: MessagingStack;
+  controlPlane: ControlPlaneStack;
   tenantProvisioning: TenantProvisioningStack;
 }
 
@@ -130,7 +132,7 @@ export class ObservabilityStack extends Stack {
 
   constructor(scope: Construct, id: string, props: ObservabilityStackProps) {
     super(scope, id, props);
-    const { config, sharedCompute, messaging, tenantProvisioning } = props;
+    const { config, sharedCompute, messaging, controlPlane, tenantProvisioning } = props;
     const stage = config.stage;
 
     // -----------------------------------------------------------------
@@ -378,7 +380,7 @@ export class ObservabilityStack extends Stack {
           'That order is deliberate — Stage B found the constraint was API task CPU, not Aurora,',
           'so the database panels are a fleet view rather than the headline.',
           '',
-          'Runbooks: `docs/runbook-restore.md` (restore) · `docs/troubleshooting.md` (everything else).',
+          'Restoring a tenant: `docs/runbooks/aurora-tenant-restore.md`.',
         ].join('\n'),
         width: 24,
         height: 4,
@@ -544,7 +546,32 @@ export class ObservabilityStack extends Stack {
             `AVG(SEARCH('{AWS/Bedrock,ModelId} MetricName="InvocationLatency"', 'Average', 300))`,
           ).with({ label: 'latency (ms)' }),
         ],
-        width: 12,
+        width: 8,
+        height: 6,
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'Tenant registry — the request-path table',
+        // Singled out from the other six because every authenticated request reads it:
+        // TenantRuntime resolves a tenant here before anything touches a tenant
+        // database. Latency on this table is latency on everything, which the fleet-wide
+        // panel beside it would average away.
+        left: [
+          controlPlane.tenantRegistry.metricSuccessfulRequestLatency({
+            period: PERIOD,
+            dimensionsMap: {
+              TableName: controlPlane.tenantRegistry.tableName,
+              Operation: 'GetItem',
+            },
+            label: 'GetItem latency (ms)',
+          }),
+        ],
+        right: [
+          controlPlane.tenantRegistry.metricConsumedReadCapacityUnits({
+            period: PERIOD,
+            label: 'read units',
+          }),
+        ],
+        width: 8,
         height: 6,
       }),
       new cloudwatch.GraphWidget({
@@ -562,7 +589,7 @@ export class ObservabilityStack extends Stack {
             `SUM(SEARCH('{AWS/DynamoDB,TableName} MetricName="ReadThrottleEvents" "${controlPlanePrefix}"', 'Sum', 300)) + SUM(SEARCH('{AWS/DynamoDB,TableName} MetricName="WriteThrottleEvents" "${controlPlanePrefix}"', 'Sum', 300))`,
           ).with({ label: 'throttles', color: cloudwatch.Color.RED }),
         ],
-        width: 12,
+        width: 8,
         height: 6,
       }),
     );

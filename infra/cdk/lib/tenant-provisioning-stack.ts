@@ -231,7 +231,31 @@ export class TenantProvisioningStack extends Stack {
           // for a normal API call — it reports "The specified KMS key [null]" instead.
           KmsKeyId: 'alias/aws/rds',
           MasterUserSecretKmsKeyId: 'alias/aws/secretsmanager',
-          BackupRetentionPeriod: config.isEphemeral ? 1 : 7,
+          /**
+           * **Fourteen days is the product's recovery window**, decided rather than
+           * inherited: plan.md §51 forbids picking a retention period without deciding
+           * the SLA, and this is that decision. One day on an ephemeral stage, which is
+           * built to be destroyed.
+           *
+           * Fourteen rather than seven because the failures worth restoring from are
+           * usually noticed late — a bad import, a mistaken bulk edit, an integration
+           * writing nonsense over a weekend. Seven days covers "we noticed this week";
+           * fourteen covers "we noticed after the month-end run". The cost is Aurora
+           * backup storage beyond the cluster's own size, which on a tenant database of
+           * a few gigabytes is cents a month per tenant.
+           *
+           * The tenant's S3 bucket carries the same window below, which is the point —
+           * a records restore to a moment the files cannot be restored to would be a
+           * recovery that produces a database referring to objects nobody kept.
+           */
+          BackupRetentionPeriod: config.isEphemeral ? 1 : 14,
+          /**
+           * Without this a snapshot is anonymous. Restores are per tenant, and an
+           * operator holding a list of snapshot ids with no `bmscore:organisation-id`
+           * on them has to map each one back through cluster names by hand — during an
+           * incident, which is when it is hardest.
+           */
+          CopyTagsToSnapshot: true,
           DeletionProtection: !config.isEphemeral,
           EnableCloudwatchLogsExports: ['postgresql'],
           Tags: tenantTagSet(config.stage),
@@ -441,6 +465,65 @@ export class TenantProvisioningStack extends Stack {
       resultPath: sfn.JsonPath.DISCARD,
     });
 
+    /**
+     * Versioning, which is the tenant's file backup — there is no other one.
+     *
+     * An Aurora restore rewinds records. Objects live here, and nothing else in this
+     * repository copies them anywhere: without versioning, an overwritten or deleted
+     * evidence photo is gone, and a database restored to yesterday points at files that
+     * no longer exist. Versioning makes an overwrite recoverable and a delete a marker
+     * rather than an erasure.
+     *
+     * Enabled on every stage, including ephemeral ones. `teardown-tenants.ts` already
+     * deletes through `ListObjectVersions`, so a versioned bucket still tears down.
+     */
+    const versionBucket = new tasks.CallAwsService(this, 'VersionTenantBucket', {
+      service: 's3',
+      action: 'putBucketVersioning',
+      parameters: {
+        'Bucket.$': '$.bucketName',
+        VersioningConfiguration: { Status: 'Enabled' },
+      },
+      iamResources: [`arn:aws:s3:::${tenantResourcePrefix}*`],
+      iamAction: 's3:PutBucketVersioning',
+      resultPath: sfn.JsonPath.DISCARD,
+    });
+
+    /**
+     * How long a superseded version survives — deliberately the same fourteen days as
+     * the cluster's `BackupRetentionPeriod` above.
+     *
+     * Two stores with different windows would give the platform a recovery point it
+     * cannot actually reach: rewinding records a fortnight while files only go back a
+     * week restores a tenant to a state that never existed. Keeping them equal means
+     * "any moment in the last fourteen days" is true of the whole tenant, not of half
+     * of it.
+     *
+     * Incomplete multipart uploads are swept at the same time. They are invisible in the
+     * console, they bill, and file uploads are the one path that creates them.
+     */
+    const bucketLifecycle = new tasks.CallAwsService(this, 'TenantBucketLifecycle', {
+      service: 's3',
+      action: 'putBucketLifecycleConfiguration',
+      parameters: {
+        'Bucket.$': '$.bucketName',
+        LifecycleConfiguration: {
+          Rules: [
+            {
+              Id: 'bmscore-noncurrent-version-window',
+              Status: 'Enabled',
+              Filter: { Prefix: '' },
+              NoncurrentVersionExpiration: { NoncurrentDays: config.isEphemeral ? 1 : 14 },
+              AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 },
+            },
+          ],
+        },
+      },
+      iamResources: [`arn:aws:s3:::${tenantResourcePrefix}*`],
+      iamAction: 's3:PutLifecycleConfiguration',
+      resultPath: sfn.JsonPath.DISCARD,
+    });
+
     // S3 has no `Tags` parameter on CreateBucket — bucket tagging is a separate API
     // call, which is why this is its own state rather than an argument above.
     const tagBucket = new tasks.CallAwsService(this, 'TagTenantBucket', {
@@ -537,6 +620,8 @@ export class TenantProvisioningStack extends Stack {
       createBucket,
       blockBucketPublicAccess,
       encryptBucket,
+      versionBucket,
+      bucketLifecycle,
       tagBucket,
       markActive,
     ]) {
@@ -601,6 +686,8 @@ export class TenantProvisioningStack extends Stack {
               .next(createBucket)
               .next(blockBucketPublicAccess)
               .next(encryptBucket)
+              .next(versionBucket)
+              .next(bucketLifecycle)
               .next(tagBucket)
               .next(templatePlaceholder)
               .next(markActive)
