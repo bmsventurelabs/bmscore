@@ -23,6 +23,9 @@ importers:
       '@aws-sdk/client-ec2':
         specifier: ^3.1117.0
         version: 3.1117.0
+      '@aws-sdk/client-ecs':
+        specifier: ^3.1117.0
+        version: 3.1117.0
       '@aws-sdk/client-rds':
         specifier: ^3.1116.0
         version: 3.1116.0
@@ -660,6 +663,10 @@ packages:
 
   '@aws-sdk/client-ec2@3.1117.0':
     resolution: {integrity: sha512-K/hGMuMZ7yYgVQql1Y8GAifAlf7z7TzjIPqz4czAJbuJJ2C5rD+FVH7cZADXspOoiOO7sKsRPVvsxGxbuSgKJw==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/client-ecs@3.1117.0':
+    resolution: {integrity: sha512-V+ADLU21nYx5nzRs6R25b+AlOEj+TM9ZTxWrVYFJ1/DxQg3MqOOpcXRK5LI99O/OCWGTXHHa8728mtZyLNNtfA==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-kendra@3.1116.0':
@@ -3024,6 +3031,17 @@ snapshots:
       '@aws-sdk/core': 3.977.9
       '@aws-sdk/credential-provider-node': 3.972.81
       '@aws-sdk/middleware-sdk-ec2': 3.972.58
+      '@aws-sdk/types': 3.974.5
+      '@smithy/core': 3.33.3
+      '@smithy/fetch-http-handler': 5.7.2
+      '@smithy/node-http-handler': 4.11.3
+      '@smithy/types': 4.17.2
+      tslib: 2.8.1
+
+  '@aws-sdk/client-ecs@3.1117.0':
+    dependencies:
+      '@aws-sdk/core': 3.977.9
+      '@aws-sdk/credential-provider-node': 3.972.81
       '@aws-sdk/types': 3.974.5
       '@smithy/core': 3.33.3
       '@smithy/fetch-http-handler': 5.7.2
