@@ -27,9 +27,11 @@ import * as sns from 'aws-cdk-lib/aws-sns';
 import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
 import {
   controlPlaneTablePrefix,
+  sharedClusterIdentifier,
   sharedClusterIdentifierPrefix,
   tenantClusterIdentifierPrefix,
 } from '@bmscore/shared';
+import { DEFAULT_SHARED_CLUSTER_ID } from '@bmscore/control-plane';
 import type { Construct } from 'constructs';
 import type { BmsCoreConfig } from './config.js';
 import type { ControlPlaneStack } from './control-plane-stack.js';
@@ -189,6 +191,12 @@ export class ObservabilityStack extends Stack {
      * `usingMetrics` is deliberately empty: a `SEARCH` expression resolves its own
      * metrics at render time, which is the only way a dashboard can show a tenant
      * provisioned an hour ago.
+     *
+     * **Dashboards only.** CloudWatch rejects `SEARCH` in an alarm outright —
+     * `SEARCH is not supported on Metric Alarms` — and wrapping it in `MAX()` or `SUM()`
+     * does not help, because the restriction is on the function appearing at all rather
+     * than on the expression returning several series. Every alarm below therefore names
+     * its metrics explicitly, which is why the shared-cluster alarm names one cluster.
      */
     const search = (expression: string, period = PERIOD): cloudwatch.MathExpression =>
       new cloudwatch.MathExpression({ expression, usingMetrics: {}, period });
@@ -317,30 +325,81 @@ export class ObservabilityStack extends Stack {
     // -----------------------------------------------------------------
     // Alarms — the two things Stage B could not measure
     // -----------------------------------------------------------------
+    /**
+     * Named cluster, not a search, and the name is not a guess: every shared tenant is
+     * placed on `DEFAULT_SHARED_CLUSTER_ID` today (`shared_clusters` exists so a pool can
+     * be added later, but nothing writes a second row and there is no placement logic).
+     *
+     * The consequence is worth stating rather than hiding: **a second shared cluster
+     * needs a second alarm.** That is the price of CloudWatch refusing search expressions
+     * in alarms — the dashboard beside it does watch every shared cluster, because
+     * dashboards may search.
+     */
     alarm('shared-cluster-connections', {
-      metric: search(
-        `MAX(${rdsSearch('DatabaseConnections', sharedClusterIdentifierPrefix(stage), 'Maximum')})`,
-      ),
+      metric: new cloudwatch.Metric({
+        namespace: 'AWS/RDS',
+        metricName: 'DatabaseConnections',
+        dimensionsMap: {
+          DBClusterIdentifier: sharedClusterIdentifier(stage, DEFAULT_SHARED_CLUSTER_ID),
+        },
+        statistic: 'Maximum',
+        period: PERIOD,
+      }),
       threshold: THRESHOLDS.sharedClusterConnections,
       evaluationPeriods: 2,
       description:
-        'A shared Aurora cluster is holding more connections than three fully-scaled tenants would explain. Many-tenant connection pressure is the one risk Stage B could not test — see docs/load-test-results.md §6.',
+        'The shared Aurora cluster is holding more connections than three fully-scaled tenants would explain. Many-tenant connection pressure is the one risk Stage B could not test — see docs/load-test-results.md §6.',
     });
 
+    /**
+     * Bedrock, watched on the account-wide aggregate rather than per model.
+     *
+     * Bedrock publishes each metric twice — once with a `ModelId` dimension and once with
+     * no dimensions at all — which is what makes an alarm possible here without knowing
+     * at deploy time which models an account may invoke. Confirmed against this account's
+     * published metrics rather than assumed from documentation.
+     *
+     * Account-wide also means *not stage-scoped*: the metric carries no stage dimension,
+     * so a dev stage sharing an account with production sees production's throttling.
+     * That is a property of Bedrock quotas, which are the account's, not ours to filter.
+     */
     alarm('bedrock-throttled', {
-      metric: search(
-        `SUM(SEARCH('{AWS/Bedrock,ModelId} MetricName="InvocationThrottles"', 'Sum', 300))`,
-      ),
+      metric: new cloudwatch.Metric({
+        namespace: 'AWS/Bedrock',
+        metricName: 'InvocationThrottles',
+        statistic: 'Sum',
+        period: PERIOD,
+      }),
       threshold: 0,
       evaluationPeriods: 1,
       description:
         'Bedrock throttled model invocations. Every starter template opens with an agent step, so this stops workflows rather than slowing them. Agent throughput has never been load tested — this alarm is the first real signal.',
     });
 
-    // Account-wide, not stage-scoped: Bedrock quotas belong to the account, so a dev
-    // stage sharing an account with production sees production's throttles and vice
-    // versa. Stated rather than filtered, because filtering it by stage is not possible
-    // — the metric carries no stage dimension.
+    /**
+     * The leading half of the same story.
+     *
+     * `InvocationThrottles` fires once the account is already being refused; this fires
+     * while it is still being served. `EstimatedTPMQuotaUsage` is Bedrock's own estimate
+     * of how much of the tokens-per-minute quota is in use, so 80% is "the next workflow
+     * burst will start failing", not "something failed".
+     *
+     * Included because agent throughput is the largest unmeasured thing in the platform:
+     * Bedrock was gated on this account until the day of the load test, so no agent load
+     * test has ever run and there is no measured headroom to reason from.
+     */
+    alarm('bedrock-quota-pressure', {
+      metric: new cloudwatch.Metric({
+        namespace: 'AWS/Bedrock',
+        metricName: 'EstimatedTPMQuotaUsage',
+        statistic: 'Maximum',
+        period: PERIOD,
+      }),
+      threshold: 80,
+      evaluationPeriods: 2,
+      description:
+        'Bedrock token-per-minute quota usage has been above 80% for ten minutes. Agent steps are about to start being throttled; request a quota increase or spread the load.',
+    });
 
     // -----------------------------------------------------------------
     // Alarms — control plane
@@ -351,15 +410,44 @@ export class ObservabilityStack extends Stack {
     // tables sits on the request path of something a user is waiting for.
     const controlPlanePrefix = controlPlaneTablePrefix(stage);
 
-    alarm('control-plane-throttled', {
-      metric: search(
-        `SUM(SEARCH('{AWS/DynamoDB,TableName} MetricName="ReadThrottleEvents" "${controlPlanePrefix}"', 'Sum', 300)) + SUM(SEARCH('{AWS/DynamoDB,TableName} MetricName="WriteThrottleEvents" "${controlPlanePrefix}"', 'Sum', 300))`,
-      ),
-      threshold: 0,
-      evaluationPeriods: 1,
-      description:
-        'A control-plane table throttled a request. Tenant resolution reads the registry on every request, so this is felt platform-wide, not in one feature.',
-    });
+    /**
+     * One alarm per direction rather than one for both, because a CloudWatch alarm may
+     * reference at most ten metrics and there are seven tables. Splitting reads from
+     * writes keeps each expression at seven and also makes the alarm that fires say
+     * something: a read throttle is felt by everyone, a write throttle by whoever was
+     * signing up or provisioning.
+     */
+    const controlPlaneTables = [
+      controlPlane.organisations,
+      controlPlane.memberships,
+      controlPlane.tenantRegistry,
+      controlPlane.provisioningJobs,
+      controlPlane.tenantUsageDaily,
+      controlPlane.templateInstallations,
+      controlPlane.sharedClusters,
+    ];
+
+    for (const [direction, metricName] of [
+      ['read', 'ReadThrottleEvents'],
+      ['write', 'WriteThrottleEvents'],
+    ] as const) {
+      const usingMetrics = Object.fromEntries(
+        controlPlaneTables.map((table, index) => [
+          `t${index}`,
+          table.metric(metricName, { statistic: 'Sum', period: PERIOD }),
+        ]),
+      );
+      alarm(`control-plane-${direction}-throttled`, {
+        metric: new cloudwatch.MathExpression({
+          expression: Object.keys(usingMetrics).join(' + '),
+          usingMetrics,
+          period: PERIOD,
+        }),
+        threshold: 0,
+        evaluationPeriods: 1,
+        description: `A control-plane table throttled a ${direction}. Tenant resolution reads the registry on every request, so a read throttle is felt platform-wide rather than in one feature.`,
+      });
+    }
 
     // -----------------------------------------------------------------
     // Dashboard 1 — the platform

@@ -12,6 +12,7 @@
     "destroy": "cdk destroy"
   },
   "dependencies": {
+    "@bmscore/control-plane": "workspace:*",
     "@bmscore/shared": "workspace:*",
     "aws-cdk-lib": "^2.266.0",
     "constructs": "^10.8.1"

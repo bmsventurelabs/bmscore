@@ -303,6 +303,9 @@ importers:
 
   infra/cdk:
     dependencies:
+      '@bmscore/control-plane':
+        specifier: workspace:*
+        version: link:../../packages/control-plane
       '@bmscore/shared':
         specifier: workspace:*
         version: link:../../packages/shared
