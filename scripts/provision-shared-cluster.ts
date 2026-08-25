@@ -265,6 +265,11 @@ async function main(): Promise<void> {
         DBInstanceClass: 'db.serverless',
         Engine: 'aurora-postgresql',
         PubliclyAccessible: false,
+        // Matches the dedicated path. A shared cluster needs this more, not less: its
+        // load is the sum of many tenants, so "which statement is expensive" cannot be
+        // inferred from the cluster's aggregate metrics alone.
+        EnablePerformanceInsights: true,
+        PerformanceInsightsRetentionPeriod: 7,
         Tags: tags,
       }),
     );

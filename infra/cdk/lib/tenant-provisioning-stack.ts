@@ -266,6 +266,13 @@ export class TenantProvisioningStack extends Stack {
           DbInstanceClass: 'db.serverless',
           Engine: 'aurora-postgresql',
           PubliclyAccessible: false,
+          // Performance Insights, on the 7-day retention that costs nothing. Aurora's
+          // CloudWatch metrics say a cluster is busy; only Performance Insights says
+          // *which statement* made it busy, which is the difference between "the load
+          // test pushed 6 ACU" and a decision about what to tune. Phase 6 needs it, and
+          // Stage D's dashboards keep needing it.
+          EnablePerformanceInsights: true,
+          PerformanceInsightsRetentionPeriod: 7,
           Tags: tenantTagSet(config.stage),
         },
         iamResources: [

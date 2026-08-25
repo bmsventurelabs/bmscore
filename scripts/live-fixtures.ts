@@ -48,6 +48,7 @@ export interface LiveParty {
   organisationId: string;
   accessToken: string;
   idToken: string;
+  planKey: 'trial' | 'pro';
 }
 
 /** The pool this stage deployed. Discovered rather than configured — dev pools are ephemeral. */
@@ -137,7 +138,11 @@ async function ensureUser(
 }
 
 /** Creates the party's organisation, or reuses the one it already owns. */
-async function ensureOrganisation(accessToken: string, name: string): Promise<string> {
+async function ensureOrganisation(
+  accessToken: string,
+  name: string,
+  planKey: 'trial' | 'pro',
+): Promise<string> {
   if (!API_URL) throw new Error('Set BMSCORE_API_URL to the deployed distribution.');
 
   const existing = await fetch(`${API_URL}/api/organisations`, {
@@ -167,10 +172,15 @@ async function ensureOrganisation(accessToken: string, name: string): Promise<st
   const created = await fetch(`${API_URL}/api/organisations`, {
     method: 'POST',
     headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
-    // Shared placement: a trial tenant needs no Aurora cluster of its own, so fixtures
-    // cost nothing beyond the shared cluster and reach `active` without Step Functions
-    // building anything.
-    body: JSON.stringify({ name: `${name} ${new Date().toISOString().slice(11, 19)}`, planKey: 'trial' }),
+    // `trial` places the tenant on the shared cluster, which costs nothing beyond the
+    // cluster already running. `pro` builds a dedicated one — needed exactly once, so
+    // the load test can measure both tenancy modes rather than assume they behave
+    // alike. Deliberately not `enterprise`: that policy has a 2 ACU floor and cannot
+    // pause, so it bills ~$47/week to sit idle. Its curve is derived from `standard`.
+    body: JSON.stringify({
+      name: `${name} ${new Date().toISOString().slice(11, 19)}`,
+      planKey,
+    }),
   });
 
   if (!created.ok) {
@@ -184,20 +194,28 @@ async function main(): Promise<void> {
   const { userPoolId, clientId } = await resolvePool();
 
   const parties: LiveParty[] = [];
-  for (const [label, name] of [
-    ['A', 'Northwind Verification'],
-    ['B', 'Karoo Verification'],
-  ] as const) {
+  // A and B are two shared tenants on one cluster — what `verify:isolation` needs, and
+  // the placement most tenants will actually have. D is dedicated, so the load test can
+  // compare the two modes instead of assuming they scale alike.
+  const wanted = [
+    ['A', 'Northwind Verification', 'trial'],
+    ['B', 'Karoo Verification', 'trial'],
+    ...(process.env.BMSCORE_FIXTURE_DEDICATED === 'true'
+      ? ([['D', 'Dedicated Load Fixture', 'pro']] as const)
+      : []),
+  ] as const;
+
+  for (const [label, name, planKey] of wanted) {
     const email = `bmscore-verify-${label.toLowerCase()}@example.invalid`;
     const { accessToken, idToken, userId } = await ensureUser(userPoolId, clientId, email);
-    const organisationId = await ensureOrganisation(accessToken, name);
-    parties.push({ label, email, userId, organisationId, accessToken, idToken });
-    logger.info('fixture ready', { label, email, organisation_id: organisationId });
+    const organisationId = await ensureOrganisation(accessToken, name, planKey);
+    parties.push({ label, email, userId, organisationId, accessToken, idToken, planKey });
+    logger.info('fixture ready', { label, email, organisation_id: organisationId, plan: planKey });
   }
 
   mkdirSync(STATE_DIR, { recursive: true });
   const file = path.join(STATE_DIR, 'live-fixtures.json');
-  writeFileSync(file, `${JSON.stringify({ userPoolId, clientId, parties }, null, 2)}\n`);
+  writeFileSync(file, `${JSON.stringify({ apiUrl: API_URL, userPoolId, clientId, parties }, null, 2)}\n`);
 
   const [a, b] = parties;
   console.log(`\nWrote ${file}\n`);

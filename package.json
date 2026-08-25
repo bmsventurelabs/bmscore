@@ -31,6 +31,7 @@
     "verify:cognito": "tsx scripts/verify-cognito-authorization.ts",
     "verify:provisioning-resilience": "tsx scripts/verify-provisioning-resilience.ts",
     "fixtures:live": "tsx scripts/live-fixtures.ts",
+    "loadtest:metrics": "tsx scripts/collect-load-test-metrics.ts",
     "bedrock:check": "tsx scripts/check-bedrock-models.ts"
   },
   "pnpm": {
@@ -40,6 +41,7 @@
   },
   "devDependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1116.0",
+    "@aws-sdk/client-cloudwatch": "^3.1117.0",
     "@aws-sdk/client-cognito-identity-provider": "^3.1116.0",
     "@aws-sdk/client-dynamodb": "^3.1116.0",
     "@aws-sdk/client-ec2": "^3.1117.0",
