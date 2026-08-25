@@ -478,5 +478,17 @@ export class SharedComputeStack extends Stack {
         ],
       }),
     );
+
+    // The fourth gate, beyond the three plan.md C9 lists. Bedrock checks the account's
+    // Marketplace subscription for the model on every invoke, and refuses without this
+    // with an AccessDeniedException that reads like a Bedrock IAM problem and is not
+    // fixed by the grant above. Verified against the live account: with it, four
+    // Anthropic models answer; without it, all four are denied.
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ['aws-marketplace:ViewSubscriptions'],
+        resources: ['*'],
+      }),
+    );
   }
 }

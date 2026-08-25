@@ -186,11 +186,43 @@ has capacity, so no single region can be named in the foundation-model ARN. Omit
 produces an `AccessDeniedException` naming a resource you never referenced — the same
 shape of error as the `rds:CreateDBCluster` subnet-group case in `plan.md` A3.4.
 
+### The fourth gate: AWS Marketplace
+
+`plan.md` C9 lists three gates. There is a fourth, and it is the one that wastes an
+afternoon: Bedrock checks the account's **Marketplace subscription** for the model on
+every invoke, and without `aws-marketplace:ViewSubscriptions` refuses with
+
+```
+Model access is denied due to IAM user or service role is not authorized to perform
+the required AWS Marketplace actions (aws-marketplace:ViewSubscriptions)
+```
+
+which reads like a Bedrock IAM problem and is not fixed by the `bedrock:InvokeModel`
+grant. It is in `bmscore-bedrock-invoke-policy.json` now, and
+`SharedComputeStack.grantBedrockAccess` attaches it to the API and worker task roles
+automatically.
+
+Verified against this account: with the grant, four Anthropic models answer a
+one-token request; without it, all four are denied. **Allow for IAM propagation** — a
+probe run immediately after attaching the policy still reported every model denied, and
+the same probe minutes later reported four available.
+
 ### Model access
 
 Bedrock also requires model access to be granted per account, under Bedrock → Model
 access in the console. `aws bedrock list-foundation-models --region af-south-1` shows
-what exists; it does not tell you what this account may invoke.
+what exists; it does not tell you what this account may invoke — gated models are
+returned identically to usable ones, which is why `pnpm bedrock:check` probes by
+invoking rather than by listing.
+
+As of Phase 6 this account runs:
+
+```
+BEDROCK_ALLOWED_MODELS=claude-haiku-4-5,claude-sonnet-4-5,claude-sonnet-4-6,claude-opus-4-5
+```
+
+`claude-sonnet-5` and `claude-opus-5` report "not enabled for this account" — the
+console gate, not IAM.
 
 ## Phase 6 verification permissions
 

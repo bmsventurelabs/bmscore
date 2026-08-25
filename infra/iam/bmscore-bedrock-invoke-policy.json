@@ -4,7 +4,10 @@
     {
       "Sid": "InvokeGlobalAnthropicInferenceProfiles",
       "Effect": "Allow",
-      "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ],
       "Resource": [
         "arn:aws:bedrock:af-south-1:594202645018:inference-profile/global.anthropic.*",
         "arn:aws:bedrock:af-south-1::foundation-model/anthropic.*",
@@ -19,6 +22,14 @@
         "bedrock:GetFoundationModel",
         "bedrock:ListInferenceProfiles",
         "bedrock:GetInferenceProfile"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "MarketplaceSubscriptionCheck",
+      "Effect": "Allow",
+      "Action": [
+        "aws-marketplace:ViewSubscriptions"
       ],
       "Resource": "*"
     }
