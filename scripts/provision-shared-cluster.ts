@@ -29,6 +29,7 @@ import {
   RDSClient,
   type DBCluster,
 } from '@aws-sdk/client-rds';
+import { DescribeSecurityGroupsCommand, EC2Client } from '@aws-sdk/client-ec2';
 import {
   ControlPlane,
   DEFAULT_SHARED_CLUSTER_ID,
@@ -72,7 +73,49 @@ const CAPACITY_RANGE: Record<CapacityPolicy, { min: number; max: number }> = {
 
 const SUBNET_GROUP = process.env.SHARED_CLUSTER_SUBNET_GROUP ?? `bmscore-${stage}-tenant`;
 
+/**
+ * The security group that lets the application reach a tenant database.
+ *
+ * Derived by convention, like the subnet group above, rather than left to an optional
+ * environment variable. It was optional, and the consequence was silent: RDS falls back
+ * to the VPC's *default* security group, which allows nothing from the ECS tasks, so the
+ * cluster came up healthy and unreachable. Every shared tenant then hung in
+ * `provisioning` until its migration task timed out — with no error naming the cause,
+ * because a TCP connection that never completes has nothing to report.
+ *
+ * `NetworkStack` names this group, and `TenantProvisioningStack` attaches it to every
+ * dedicated cluster. A shared cluster needs exactly the same reachability.
+ */
+const SECURITY_GROUP_NAME =
+  process.env.SHARED_CLUSTER_SECURITY_GROUP_NAME ?? `bmscore-${stage}-tenant-db`;
+
 const rds = new RDSClient({ region });
+const ec2 = new EC2Client({ region });
+
+/** Resolves the tenant database security group by name, failing loudly if absent. */
+async function resolveSecurityGroupId(): Promise<string> {
+  if (process.env.SHARED_CLUSTER_SECURITY_GROUP_ID) {
+    return process.env.SHARED_CLUSTER_SECURITY_GROUP_ID;
+  }
+
+  const found = await ec2.send(
+    new DescribeSecurityGroupsCommand({
+      Filters: [{ Name: 'group-name', Values: [SECURITY_GROUP_NAME] }],
+    }),
+  );
+
+  const id = found.SecurityGroups?.[0]?.GroupId;
+  if (!id) {
+    throw new Error(
+      `No security group named ${SECURITY_GROUP_NAME} in ${region}. ` +
+        'Deploy the network stack first (pnpm infra:up), or set ' +
+        'SHARED_CLUSTER_SECURITY_GROUP_ID explicitly.\n' +
+        'Without it RDS would attach the VPC default group and the cluster would be ' +
+        'unreachable from the application.',
+    );
+  }
+  return id;
+}
 
 /**
  * Discovers a usable engine version rather than pinning one.
@@ -160,12 +203,21 @@ async function main(): Promise<void> {
       capacity_policy: CAPACITY_POLICY,
       region,
       subnet_group: SUBNET_GROUP,
+      // Resolved even on a dry run: an unreachable security group is the one mistake
+      // that produces a healthy-looking cluster nothing can connect to.
+      security_group_id: await resolveSecurityGroupId(),
     });
     return;
   }
 
   const engineVersion = await discoverEngineVersion();
   logger.info('discovered engine version', { engine_version: engineVersion });
+
+  const securityGroupId = await resolveSecurityGroupId();
+  logger.info('resolved tenant database security group', {
+    security_group: SECURITY_GROUP_NAME,
+    security_group_id: securityGroupId,
+  });
 
   try {
     await rds.send(
@@ -184,9 +236,7 @@ async function main(): Promise<void> {
         },
         DBSubnetGroupName: SUBNET_GROUP,
         Port: 5432,
-        ...(process.env.SHARED_CLUSTER_SECURITY_GROUP_ID
-          ? { VpcSecurityGroupIds: [process.env.SHARED_CLUSTER_SECURITY_GROUP_ID] }
-          : {}),
+        VpcSecurityGroupIds: [securityGroupId],
         StorageEncrypted: true,
         KmsKeyId: 'alias/aws/rds',
         MasterUserSecretKmsKeyId: 'alias/aws/secretsmanager',
