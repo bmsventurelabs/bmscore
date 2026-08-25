@@ -250,11 +250,12 @@ aws iam attach-user-policy --user-name bmscore-deployer --policy-arn arn:aws:iam
 
 Three grants, each tied to a script:
 
-| Grant                                  | Needed by                                        | Why                                                                                                                         |
-| -------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `states:StartExecution` on `bmscore-*` | `verify:provisioning-resilience`                 | Duplicate prevention is a Step Functions behaviour; proving it means starting an execution and being refused a second time. |
-| DynamoDB writes on `bmscore-*`         | `verify:provisioning-resilience`                 | The conditional Tenant Registry write is the second idempotency layer, and it can only be tested by attempting it.          |
-| `cognito-idp:Admin*` on any pool       | `verify:cognito`, `verify:isolation` (live mode) | Both need real access tokens for fixture users, which means creating them and signing them in.                              |
+| Grant                                  | Needed by                                        | Why                                                                                                                                                                                                                                                      |
+| -------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `states:StartExecution` on `bmscore-*` | `verify:provisioning-resilience`                 | Duplicate prevention is a Step Functions behaviour; proving it means starting an execution and being refused a second time.                                                                                                                              |
+| DynamoDB writes on `bmscore-*`         | `verify:provisioning-resilience`                 | The conditional Tenant Registry write is the second idempotency layer, and it can only be tested by attempting it.                                                                                                                                       |
+| `cognito-idp:Admin*` on any pool       | `verify:cognito`, `verify:isolation` (live mode) | Both need real access tokens for fixture users, which means creating them and signing them in.                                                                                                                                                           |
+| `ecs:UpdateService` on `bmscore-*`     | `pnpm acceptance`                                | Criterion 15 is "worker can restart", and the honest way to test it is to restart the worker while an approval is parked and then check the approval is still there. Without this the scenario degrades that criterion to manual and prints the command. |
 
 ### Why the Cognito grant is not pinned to one pool
 

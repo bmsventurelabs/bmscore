@@ -29,6 +29,12 @@
         "cognito-idp:AdminDeleteUser"
       ],
       "Resource": "arn:aws:cognito-idp:*:594202645018:userpool/*"
+    },
+    {
+      "Sid": "RestartWorkerForAcceptance",
+      "Effect": "Allow",
+      "Action": ["ecs:UpdateService"],
+      "Resource": "arn:aws:ecs:*:594202645018:service/bmscore-*/bmscore-*"
     }
   ]
 }

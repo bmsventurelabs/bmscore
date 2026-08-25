@@ -22,7 +22,7 @@
  * Cost: two dedicated Aurora clusters for the fixture tenants, both removed by
  * `pnpm infra:down`. Wall clock is roughly 25 minutes, nearly all of it provisioning.
  */
-import { DescribeServicesCommand, ECSClient } from '@aws-sdk/client-ecs';
+import { DescribeServicesCommand, ECSClient, UpdateServiceCommand } from '@aws-sdk/client-ecs';
 import { DescribeDBClustersCommand, RDSClient } from '@aws-sdk/client-rds';
 import { ControlPlane } from '@bmscore/control-plane';
 import { createLogger, optionalEnv } from '@bmscore/shared';
@@ -88,11 +88,24 @@ interface AcceptanceBody {
   collections?: { key: string }[];
   record?: { id: string; fields?: Record<string, unknown>; updated_by?: string | null };
   runs?: { id: string; status: string }[];
-  run?: { id: string; status: string; steps?: RunStep[] };
+  run?: { id: string; status: string; workflow_key?: string; steps?: RunStep[] };
+  versions?: {
+    version: number;
+    definition?: { steps?: { type?: string; agent_key?: string }[] };
+  }[];
   steps?: RunStep[];
   agents?: { key: string }[];
   agent?: { key?: string; permissions?: unknown[]; grants?: unknown[] };
-  approvals?: { id: string; title?: string }[];
+  approvals?: { id: string; title?: string; status?: string }[];
+  /**
+   * Token spend per `agent.run` step, from `core.agent_runs`.
+   *
+   * This is criterion 11's evidence rather than a step list: the run detail reports
+   * agent activity through the attribution table, which carries the model and the token
+   * counts — "an agent ran" and "it cost this much" being the same record.
+   */
+  agent_runs?: { id: string; model?: string; status?: string; total_tokens?: number }[];
+  waits?: { id: string; step_id?: string; status?: string }[];
   workflow?: { key: string };
   version?: { version: number };
   trigger?: { id: string };
@@ -130,27 +143,84 @@ async function waitFor<T>(
   }
 }
 
+const SERVICES = [`bmscore-${stage}-api`, `bmscore-${stage}-worker`, `bmscore-${stage}-web`];
+
+async function describeServices() {
+  const described = await ecs.send(
+    new DescribeServicesCommand({ cluster: `bmscore-${stage}`, services: SERVICES }),
+  );
+  return described.services ?? [];
+}
+
 /**
- * The ECS deployment ids, before and after.
+ * The task definition each service is running, before and after.
  *
  * This is criterion 25's evidence. Everything this script does — new collections, new
  * agents, new workflows, a new schedule — is supposed to be data rather than code, and
- * the way to prove that is not to assert it but to show the running services never
- * changed underneath it.
+ * the way to prove that is not to assert it but to show the running code never changed
+ * underneath it.
+ *
+ * **Task definition, not deployment id**, and the difference matters here: criterion 15
+ * deliberately restarts the worker, which mints a new deployment id while running the
+ * exact same image. Comparing deployment ids would make one criterion fail the other.
+ * A code deploy is what changes a task definition revision.
  */
-async function deploymentIds(): Promise<Record<string, string>> {
-  const services = await ecs.send(
-    new DescribeServicesCommand({
-      cluster: `bmscore-${stage}`,
-      services: [`bmscore-${stage}-api`, `bmscore-${stage}-worker`, `bmscore-${stage}-web`],
-    }),
-  );
+async function taskDefinitions(): Promise<Record<string, string>> {
   return Object.fromEntries(
-    (services.services ?? []).map((service) => [
+    (await describeServices()).map((service) => [
       service.serviceName!,
-      (service.deployments ?? []).map((d) => `${d.id}:${d.taskDefinition}`).join(','),
+      service.taskDefinition ?? 'unknown',
     ]),
   );
+}
+
+/**
+ * Restarts the worker fleet and waits for the replacement to settle.
+ *
+ * Criterion 15 is worth driving rather than printing, because the property it tests —
+ * that a parked approval is in Postgres and not in worker memory — is exactly the kind of
+ * thing that is true right up until someone caches something. Returns the reason it could
+ * not run rather than throwing, so a missing permission degrades the criterion to manual
+ * instead of ending the scenario.
+ */
+async function restartWorker(): Promise<{ restarted: boolean; detail: string }> {
+  try {
+    await ecs.send(
+      new UpdateServiceCommand({
+        cluster: `bmscore-${stage}`,
+        service: `bmscore-${stage}-worker`,
+        forceNewDeployment: true,
+      }),
+    );
+  } catch (error) {
+    return {
+      restarted: false,
+      detail:
+        (error as { name?: string }).name === 'AccessDeniedException'
+          ? `needs ecs:UpdateService — run it yourself: aws ecs update-service --cluster bmscore-${stage} --service bmscore-${stage}-worker --force-new-deployment`
+          : `could not restart the worker: ${String((error as Error).message).slice(0, 120)}`,
+    };
+  }
+
+  const deadline = Date.now() + 8 * 60_000;
+  for (;;) {
+    const worker = (await describeServices()).find((service) =>
+      service.serviceName?.endsWith('-worker'),
+    );
+    const deployments = worker?.deployments ?? [];
+    const primary = deployments.find((deployment) => deployment.status === 'PRIMARY');
+    if (deployments.length === 1 && primary?.rolloutState === 'COMPLETED') {
+      return {
+        restarted: true,
+        detail: `worker fleet replaced and stable (${primary.runningCount ?? 0} task(s)), same task definition`,
+      };
+    }
+    if (Date.now() > deadline) {
+      return { restarted: false, detail: 'the worker restart did not stabilise within 8 minutes' };
+    }
+    logger.info('waiting', { for: 'the worker fleet to be replaced' });
+    await new Promise((resolve) => setTimeout(resolve, 15_000));
+  }
 }
 
 async function createParty(
@@ -203,8 +273,9 @@ async function createParty(
 async function main(): Promise<void> {
   if (!API_URL) throw new Error('Set BMSCORE_API_URL to the deployed distribution.');
 
+  const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, '');
   const controlPlane = ControlPlane.fromEnv();
-  const before = await deploymentIds();
+  const before = await taskDefinitions();
   const startedAt = Date.now();
 
   console.log(`\nAcceptance scenario — stage "${stage}", ${API_URL}\n`);
@@ -270,11 +341,17 @@ async function main(): Promise<void> {
       body: JSON.stringify({}),
     },
   );
+  // 409 is a pass, not a failure: on a re-run against the same fixture tenant the
+  // template is already installed, which is the state this criterion asks about. The
+  // installer's reconcile behaviour is covered by its own tests — this is not the place
+  // to prove it a second time by uninstalling something that cannot be uninstalled.
   check(
     5,
     'User installs Maintenance template',
-    installed.status === 200 || installed.status === 202,
-    `HTTP ${installed.status} ${JSON.stringify(installed.body).slice(0, 120)}`,
+    [200, 202, 409].includes(installed.status),
+    installed.status === 409
+      ? 'already installed on this fixture tenant (re-run)'
+      : `HTTP ${installed.status} ${JSON.stringify(installed.body).slice(0, 120)}`,
   );
 
   const collections = await waitFor('the template collections to exist', 5 * 60_000, async () => {
@@ -318,6 +395,10 @@ async function main(): Promise<void> {
   check(10, 'LangGraph workflow starts', Boolean(run.id), `run ${run.id} (${run.status})`);
 
   // -- 11, 12, 13, 14 -----------------------------------------------------
+  // `waiting` is a terminal state for this purpose: a run parked on an approval has done
+  // everything it can until a human acts, which is exactly the state criterion 14 is
+  // about. The vocabulary is running / waiting / succeeded / failed / cancelled — there
+  // is no "completed".
   const settled = await waitFor(
     'the run to reach a terminal or waiting state',
     8 * 60_000,
@@ -328,30 +409,36 @@ async function main(): Promise<void> {
     },
   );
 
-  const steps = settled.steps ?? settled.run?.steps ?? [];
-  const agentStep = steps.find(
-    (runStep) => runStep.step_type === 'agent.run' || runStep.type === 'agent.run',
-  );
+  const agentRuns = settled.agent_runs ?? [];
+  const succeededAgentRun = agentRuns.find((agentRun) => agentRun.status === 'succeeded');
   check(
     11,
     'Bedrock-backed agent runs',
-    Boolean(agentStep),
-    agentStep
-      ? `step "${agentStep.step_id ?? agentStep.id}" ${agentStep.status ?? ''}`
-      : 'no agent step recorded — see the deviation note in the README',
+    Boolean(succeededAgentRun),
+    succeededAgentRun
+      ? `${succeededAgentRun.model} · ${succeededAgentRun.total_tokens} tokens`
+      : `${agentRuns.length} agent run(s) recorded, none succeeded`,
   );
 
-  const agent = await api(a, `/api/organisations/${a.organisationId}/agents`);
-  const firstAgent = (agent.body.agents ?? [])[0];
-  const detail = firstAgent
-    ? await api(a, `/api/organisations/${a.organisationId}/agents/${firstAgent.key}`)
+  // The agent that *ran*, resolved from the workflow that ran it — not simply the first
+  // agent the tenant happens to own. A re-run of this script leaves its own agent behind,
+  // and picking that one would report zero grants and call the permission model broken.
+  const workflowKeyThatRan = settled.run?.workflow_key;
+  const workflowDetail = workflowKeyThatRan
+    ? await api(a, `/api/organisations/${a.organisationId}/workflows/${workflowKeyThatRan}`)
+    : undefined;
+  const agentKey = (workflowDetail?.body.definition?.steps ?? []).find(
+    (definitionStep) => definitionStep.type === 'agent.run',
+  )?.agent_key;
+  const detail = agentKey
+    ? await api(a, `/api/organisations/${a.organisationId}/agents/${agentKey}`)
     : undefined;
   const grants = detail?.body.agent?.permissions ?? detail?.body.agent?.grants ?? [];
   check(
     12,
     'Agent reads only authorised collections',
     Array.isArray(grants) && grants.length > 0 && grants.length < collections.length,
-    `${grants.length} grant(s) against ${collections.length} collections`,
+    `${agentKey ?? 'unknown agent'}: ${grants.length} grant(s) against ${collections.length} collections`,
   );
 
   const approvals = await api(a, `/api/organisations/${a.organisationId}/approvals?status=pending`);
@@ -364,12 +451,8 @@ async function main(): Promise<void> {
   );
 
   // -- 15, 16 -------------------------------------------------------------
-  mark(
-    15,
-    'Worker can restart',
-    'manual',
-    `aws ecs update-service --cluster bmscore-${stage} --service bmscore-${stage}-worker --force-new-deployment  (then re-check the approval below)`,
-  );
+  const restart = await restartWorker();
+  mark(15, 'Worker can restart', restart.restarted ? 'pass' : 'manual', restart.detail);
 
   if (approval) {
     const stillPending = await api(
@@ -379,7 +462,9 @@ async function main(): Promise<void> {
     check(
       16,
       'Approval remains waiting',
-      (stillPending.body.approvals ?? []).some((pending) => pending.id === approval.id),
+      (stillPending.body.approvals ?? []).some(
+        (pending) => String(pending.id) === String(approval.id),
+      ),
       'the interrupt is in Postgres, not in worker memory',
     );
 
@@ -387,17 +472,27 @@ async function main(): Promise<void> {
     const decided = await api(
       a,
       `/api/organisations/${a.organisationId}/approvals/${approval.id}/decide`,
-      { method: 'POST', body: JSON.stringify({ decision: 'approved', comment: 'Acceptance run' }) },
+      { method: 'POST', body: JSON.stringify({ status: 'approved', note: 'Acceptance run' }) },
     );
-    check(17, 'Manager approves', decided.status === 200, `HTTP ${decided.status}`);
+    // 202, because deciding an approval records the decision and *enqueues* the resume.
+    // The API deliberately does not resume the thread itself: an API task exiting between
+    // the write and the resume would strand an approved run with nothing to retry it.
+    check(
+      17,
+      'Manager approves',
+      decided.status === 202,
+      `HTTP ${decided.status} — resume enqueued`,
+    );
 
     const resumed = await waitFor('the run to resume and finish', 6 * 60_000, async () => {
       const again = await api(a, `/api/organisations/${a.organisationId}/workflow-runs/${run.id}`);
       const status = again.body.run?.status;
-      return status === 'completed' || status === 'failed' ? again.body : undefined;
+      return status === 'succeeded' || status === 'failed' || status === 'cancelled'
+        ? again.body
+        : undefined;
     });
     check(18, 'Same thread resumes', resumed.run?.id === run.id, `run ${run.id} resumed in place`);
-    check(19, 'Workflow completes', resumed.run?.status === 'completed', `${resumed.run?.status}`);
+    check(19, 'Workflow completes', resumed.run?.status === 'succeeded', `${resumed.run?.status}`);
 
     const after = await api(a, `${workOrders}/${recordId}`);
     check(
@@ -407,12 +502,17 @@ async function main(): Promise<void> {
       `status is now "${after.body.record?.fields?.status}"`,
     );
 
-    const runSteps = (resumed.steps ?? resumed.run?.steps ?? []).length;
+    // Compared as strings on purpose: the list endpoint returns the approval id as a
+    // number and the run detail selects `id::text`, so a strict comparison silently finds
+    // nothing and reports an audit trail that is actually there as missing.
+    const decidedApproval = (resumed.approvals ?? []).find(
+      (entry) => String(entry.id) === String(approval.id),
+    );
     check(
       20,
       'Audit trail records actions',
-      runSteps > 0 && Boolean(after.body.record?.updated_by),
-      `${runSteps} run step(s) recorded; record.updated_by = ${after.body.record?.updated_by}`,
+      decidedApproval?.status === 'approved' && Boolean(after.body.record?.updated_by),
+      `approval recorded as ${decidedApproval?.status}; ${(resumed.agent_runs ?? []).length} agent run(s) with token spend; record.updated_by = ${after.body.record?.updated_by}`,
     );
   } else {
     for (const [step, name] of [
@@ -461,7 +561,10 @@ async function main(): Promise<void> {
 
   const newWorkflow = await api(a, `/api/organisations/${a.organisationId}/workflows`, {
     method: 'POST',
-    body: JSON.stringify({ key: 'acceptance_check', name: 'Acceptance Check' }),
+    // Unique per run. "A completely new workflow" is the criterion, and a fixed key
+    // conflicts with the one the previous run created — which is a re-run artefact, not
+    // a finding about whether workflows can be created.
+    body: JSON.stringify({ key: `acceptance_check_${stamp}`, name: `Acceptance Check ${stamp}` }),
   });
   const workflowKey = newWorkflow.body.workflow?.key;
   const draft = workflowKey
@@ -559,12 +662,12 @@ async function main(): Promise<void> {
   );
 
   // -- 25 -----------------------------------------------------------------
-  const after = await deploymentIds();
+  const afterDefinitions = await taskDefinitions();
   check(
     25,
     'All work without application deployment',
-    JSON.stringify(before) === JSON.stringify(after),
-    `ECS deployment ids identical across ${Math.round((Date.now() - startedAt) / 60_000)} minutes of the above`,
+    JSON.stringify(before) === JSON.stringify(afterDefinitions),
+    `all three services on the same task definition across ${Math.round((Date.now() - startedAt) / 60_000)} minutes of the above${restart.restarted ? ', including a deliberate worker restart' : ''}`,
   );
 
   // -- 31-34 --------------------------------------------------------------
