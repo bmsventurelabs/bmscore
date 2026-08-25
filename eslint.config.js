@@ -20,6 +20,22 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    // The k6 scenarios run inside k6's own runtime, not Node. `__VU`, `__ITER` and
+    // `__ENV` are injected per virtual user, and `open()` reads a file at init time —
+    // all real, none of them Node globals. Declared rather than silenced, so a genuine
+    // typo in these files is still an error.
+    files: ['load-test/k6/**/*.js'],
+    languageOptions: {
+      globals: {
+        __VU: 'readonly',
+        __ITER: 'readonly',
+        __ENV: 'readonly',
+        open: 'readonly',
+        console: 'readonly',
+      },
+    },
+  },
+  {
     rules: {
       '@typescript-eslint/no-unused-vars': [
         'error',
