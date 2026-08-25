@@ -201,8 +201,25 @@ export class ObservabilityStack extends Stack {
     const search = (expression: string, period = PERIOD): cloudwatch.MathExpression =>
       new cloudwatch.MathExpression({ expression, usingMetrics: {}, period });
 
+    /**
+     * The name prefix is **unquoted on purpose**, and this is the one piece of search
+     * syntax worth a comment because getting it wrong fails silently.
+     *
+     * A quoted term in a CloudWatch search is an *exact* match on a token, not a prefix:
+     * `"bms-dev-tnt-"` matches a cluster called exactly that, which is no cluster at all.
+     * Unquoted, the same text is a prefix match and returns every tenant. Both forms are
+     * accepted, both render a widget, and only one of them draws any lines — verified
+     * against a live cluster with `get-metric-data` rather than by looking at a graph and
+     * assuming an empty stage was the reason it was empty.
+     *
+     * `MetricName=` stays quoted: there an exact match is exactly what is wanted.
+     */
     const rdsSearch = (metricName: string, prefix: string, stat: string): string =>
-      `SEARCH('{AWS/RDS,DBClusterIdentifier} MetricName="${metricName}" "${prefix}"', '${stat}', 60)`;
+      `SEARCH('{AWS/RDS,DBClusterIdentifier} MetricName="${metricName}" ${prefix}', '${stat}', 60)`;
+
+    /** Same rule, for the control-plane tables. */
+    const dynamoSearch = (metricName: string, prefix: string): string =>
+      `SUM(SEARCH('{AWS/DynamoDB,TableName} MetricName="${metricName}" ${prefix}', 'Sum', 300))`;
 
     // -----------------------------------------------------------------
     // Alarms — the front door
@@ -665,16 +682,16 @@ export class ObservabilityStack extends Stack {
       new cloudwatch.GraphWidget({
         title: 'Control plane (DynamoDB)',
         left: [
-          search(
-            `SUM(SEARCH('{AWS/DynamoDB,TableName} MetricName="ConsumedReadCapacityUnits" "${controlPlanePrefix}"', 'Sum', 300))`,
-          ).with({ label: 'read units' }),
-          search(
-            `SUM(SEARCH('{AWS/DynamoDB,TableName} MetricName="ConsumedWriteCapacityUnits" "${controlPlanePrefix}"', 'Sum', 300))`,
-          ).with({ label: 'write units' }),
+          search(dynamoSearch('ConsumedReadCapacityUnits', controlPlanePrefix)).with({
+            label: 'read units',
+          }),
+          search(dynamoSearch('ConsumedWriteCapacityUnits', controlPlanePrefix)).with({
+            label: 'write units',
+          }),
         ],
         right: [
           search(
-            `SUM(SEARCH('{AWS/DynamoDB,TableName} MetricName="ReadThrottleEvents" "${controlPlanePrefix}"', 'Sum', 300)) + SUM(SEARCH('{AWS/DynamoDB,TableName} MetricName="WriteThrottleEvents" "${controlPlanePrefix}"', 'Sum', 300))`,
+            `${dynamoSearch('ReadThrottleEvents', controlPlanePrefix)} + ${dynamoSearch('WriteThrottleEvents', controlPlanePrefix)}`,
           ).with({ label: 'throttles', color: cloudwatch.Color.RED }),
         ],
         width: 8,

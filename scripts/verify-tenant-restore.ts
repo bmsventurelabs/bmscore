@@ -175,12 +175,20 @@ async function main(): Promise<void> {
   if (created.status !== 201) {
     throw new Error(`Creating the drill collection failed: ${created.status}`);
   }
-  const collectionKey = (created.body.collection as { key: string }).key;
+  // Field *keys*, not names: the API derives `marker` from a field named `Marker`, and
+  // record writes are keyed by the key. Reading it back from the create response rather
+  // than assuming the derivation keeps the drill honest about which one it is using.
+  const collection = created.body.collection as {
+    key: string;
+    fields: { key: string; name: string }[];
+  };
+  const collectionKey = collection.key;
+  const markerKey = collection.fields.find((field) => field.name === 'Marker')!.key;
   const recordsPath = `/api/organisations/${party.organisationId}/collections/${collectionKey}/records`;
 
   const before = await call(party, recordsPath, {
     method: 'POST',
-    body: JSON.stringify({ Marker: 'before-the-restore-point' }),
+    body: JSON.stringify({ [markerKey]: 'before-the-restore-point' }),
   });
   if (before.status !== 201) throw new Error(`Writing R1 failed: ${before.status}`);
   const r1WrittenAt = new Date();
@@ -200,7 +208,7 @@ async function main(): Promise<void> {
 
   const after = await call(party, recordsPath, {
     method: 'POST',
-    body: JSON.stringify({ Marker: 'after-the-restore-point' }),
+    body: JSON.stringify({ [markerKey]: 'after-the-restore-point' }),
   });
   if (after.status !== 201) throw new Error(`Writing R2 failed: ${after.status}`);
   record('R2 written after the restore point', true, new Date().toISOString());
@@ -221,8 +229,8 @@ async function main(): Promise<void> {
     method: 'POST',
     body: JSON.stringify({}),
   });
-  const markers = ((query.body.records as { values: Record<string, unknown> }[] | undefined) ?? [])
-    .map((row) => String(row.values.Marker ?? ''))
+  const markers = ((query.body.records as { fields: Record<string, unknown> }[] | undefined) ?? [])
+    .map((row) => String(row.fields[markerKey] ?? ''))
     .sort();
 
   record(
