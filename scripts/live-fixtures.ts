@@ -198,8 +198,15 @@ async function main(): Promise<void> {
   // the placement most tenants will actually have. D is dedicated, so the load test can
   // compare the two modes instead of assuming they scale alike.
   const wanted = [
-    ['A', 'Northwind Verification', 'trial'],
-    ['B', 'Karoo Verification', 'trial'],
+    // The shared pair is what `verify:isolation` needs, but it is only free while a
+    // shared cluster is already running — bootstrapping one costs ten minutes and an
+    // idling Aurora instance. `verify:restore` needs neither of them, so it can opt out.
+    ...(process.env.BMSCORE_FIXTURE_SHARED === 'false'
+      ? ([] as const)
+      : ([
+          ['A', 'Northwind Verification', 'trial'],
+          ['B', 'Karoo Verification', 'trial'],
+        ] as const)),
     ...(process.env.BMSCORE_FIXTURE_DEDICATED === 'true'
       ? ([['D', 'Dedicated Load Fixture', 'pro']] as const)
       : []),
@@ -217,15 +224,17 @@ async function main(): Promise<void> {
   const file = path.join(STATE_DIR, 'live-fixtures.json');
   writeFileSync(file, `${JSON.stringify({ apiUrl: API_URL, userPoolId, clientId, parties }, null, 2)}\n`);
 
-  const [a, b] = parties;
   console.log(`\nWrote ${file}\n`);
-  console.log('Export these for the verification scripts:\n');
-  console.log(`export BMSCORE_API_URL='${API_URL ?? ''}'`);
-  console.log(`export BMSCORE_TOKEN_A='${a!.accessToken}'`);
-  console.log(`export BMSCORE_ORG_A='${a!.organisationId}'`);
-  console.log(`export BMSCORE_ID_TOKEN_A='${a!.idToken}'`);
-  console.log(`export BMSCORE_TOKEN_B='${b!.accessToken}'`);
-  console.log(`export BMSCORE_ORG_B='${b!.organisationId}'\n`);
+  const [a, b] = parties;
+  if (a && b) {
+    console.log('Export these for the verification scripts:\n');
+    console.log(`export BMSCORE_API_URL='${API_URL ?? ''}'`);
+    console.log(`export BMSCORE_TOKEN_A='${a.accessToken}'`);
+    console.log(`export BMSCORE_ORG_A='${a.organisationId}'`);
+    console.log(`export BMSCORE_ID_TOKEN_A='${a.idToken}'`);
+    console.log(`export BMSCORE_TOKEN_B='${b.accessToken}'`);
+    console.log(`export BMSCORE_ORG_B='${b.organisationId}'\n`);
+  }
 }
 
 main().catch((error: unknown) => {

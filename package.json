@@ -31,6 +31,7 @@
     "verify:isolation": "tsx scripts/verify-tenant-isolation.ts",
     "verify:cognito": "tsx scripts/verify-cognito-authorization.ts",
     "verify:provisioning-resilience": "tsx scripts/verify-provisioning-resilience.ts",
+    "verify:restore": "tsx scripts/verify-tenant-restore.ts",
     "fixtures:live": "tsx scripts/live-fixtures.ts",
     "loadtest:metrics": "tsx scripts/collect-load-test-metrics.ts",
     "bedrock:check": "tsx scripts/check-bedrock-models.ts"
