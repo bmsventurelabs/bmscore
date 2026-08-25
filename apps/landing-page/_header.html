@@ -1,0 +1,29 @@
+<!--
+  Reference only. Each page carries its own <head> and header so the site can
+  be hosted as flat files with no build step. When adding a page, copy the two
+  blocks below and change only the marked values.
+
+  ── <head> ───────────────────────────────────────────────────────────────
+  Per-page values: <title>, meta description, canonical, og:url, og:title,
+  og:description, twitter:title, twitter:description, and the BreadcrumbList
+  JSON-LD. Everything else is identical across all pages.
+
+  Rules that are easy to break:
+    • <html lang="en-ZA">, not "en".
+    • Titles stay under 60 characters, descriptions 140–160.
+    • canonical and og:url must point at this page, never at another.
+    • The inline classList.add('js') script must stay in <head>, above the
+      stylesheet: it is what stops [data-reveal] elements flashing visible
+      before script.js loads, and what keeps them visible if JS never runs.
+    • <script src="script.js" defer> goes last, before </body>.
+
+  ── header ───────────────────────────────────────────────────────────────
+  Copy the <a class="skip-link"> and <header class="site-header"> blocks from
+  index.html verbatim, then add class="active" and aria-current="page" to the
+  one nav link matching this page. contact.html has no active link,
+  because it is not in the primary nav.
+
+  Assets: bms-logo.png is for light backgrounds only. bms-logo-light.png has a
+  navy "M" with no block behind it, so it disappears on a navy background.
+  Do not use it inside .band or .cta.
+-->

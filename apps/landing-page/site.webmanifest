@@ -1,0 +1,14 @@
+{
+  "name": "BMS Venture Labs",
+  "short_name": "BMS",
+  "description": "AI-powered operations software for teams with real work to get done.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "lang": "en-ZA",
+  "background_color": "#fbfaf8",
+  "theme_color": "#00335d",
+  "icons": [
+    { "src": "/icon.png", "sizes": "449x446", "type": "image/png", "purpose": "any" }
+  ]
+}
