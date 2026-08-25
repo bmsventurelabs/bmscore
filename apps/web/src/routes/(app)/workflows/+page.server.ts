@@ -28,7 +28,7 @@ function keyFrom(name: string): string {
 export const actions: Actions = {
   create: async ({ locals, request, url }) => {
     const session = requireSession(locals.session, url.pathname);
-    const org = url.searchParams.get('org');
+    const org = url.searchParams.get('org') ?? session.organisationId;
     if (!org) return fail(400, { error: 'No organisation selected' });
 
     const form = await request.formData();
@@ -51,7 +51,7 @@ export const actions: Actions = {
 
   run: async ({ locals, request, url }) => {
     const session = requireSession(locals.session, url.pathname);
-    const org = url.searchParams.get('org');
+    const org = url.searchParams.get('org') ?? session.organisationId;
     if (!org) return fail(400, { error: 'No organisation selected' });
 
     const form = await request.formData();

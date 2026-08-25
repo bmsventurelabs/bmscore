@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { orgAction } from '$lib/url';
   import * as Card from '$lib/components/ui/card/index.js';
   import * as Alert from '$lib/components/ui/alert/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -87,5 +88,5 @@
 <NewCollectionDialog
   bind:open={dialogOpen}
   collections={data.collections}
-  action="?/create&org={org}"
+  action={orgAction('create', org)}
 />

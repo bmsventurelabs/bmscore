@@ -33,7 +33,7 @@ export const actions: Actions = {
    */
   save: async ({ locals, request, url, params }) => {
     const session = requireSession(locals.session, url.pathname);
-    const org = url.searchParams.get('org');
+    const org = url.searchParams.get('org') ?? session.organisationId;
     if (!org) return fail(400, { error: 'No organisation selected' });
 
     const form = await request.formData();
@@ -55,7 +55,7 @@ export const actions: Actions = {
 
   publish: async ({ locals, request, url, params }) => {
     const session = requireSession(locals.session, url.pathname);
-    const org = url.searchParams.get('org');
+    const org = url.searchParams.get('org') ?? session.organisationId;
     if (!org) return fail(400, { error: 'No organisation selected' });
 
     const form = await request.formData();
@@ -73,7 +73,7 @@ export const actions: Actions = {
 
   addTrigger: async ({ locals, request, url, params }) => {
     const session = requireSession(locals.session, url.pathname);
-    const org = url.searchParams.get('org');
+    const org = url.searchParams.get('org') ?? session.organisationId;
     if (!org) return fail(400, { error: 'No organisation selected' });
 
     const form = await request.formData();
@@ -105,7 +105,7 @@ export const actions: Actions = {
 
   removeTrigger: async ({ locals, request, url, params }) => {
     const session = requireSession(locals.session, url.pathname);
-    const org = url.searchParams.get('org');
+    const org = url.searchParams.get('org') ?? session.organisationId;
     if (!org) return fail(400, { error: 'No organisation selected' });
 
     const form = await request.formData();

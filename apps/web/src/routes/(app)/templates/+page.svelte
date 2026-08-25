@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { orgAction } from '$lib/url';
   import { enhance } from '$app/forms';
   import { invalidateAll } from '$app/navigation';
-  import { page } from '$app/state';
   import { onDestroy } from 'svelte';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
@@ -13,7 +13,8 @@
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
 
-  const org = $derived(page.url.searchParams.get('org') ?? '');
+  // Layout data, not the URL — see the note in $lib/url.ts.
+  const org = $derived(data.selected.organisation_id);
   const canInstall = $derived(data.role === 'owner' || data.role === 'admin');
   const installing = $derived(data.templates.some((template) => template.status === 'installing'));
 
@@ -35,8 +36,8 @@
   <div>
     <h1 class="text-2xl font-semibold tracking-tight">Templates</h1>
     <p class="text-muted-foreground mt-1 text-sm">
-      A starting point you can edit. Everything a template creates — collections, fields,
-      the agent, the workflow — behaves exactly like something you built by hand.
+      A starting point you can edit. Everything a template creates — collections, fields, the agent,
+      the workflow — behaves exactly like something you built by hand.
     </p>
   </div>
 </div>
@@ -104,7 +105,7 @@
           <Button href="/data?org={org}" variant="outline" size="sm">Open data</Button>
         {:else if canInstall}
           <!-- `?/install` alone would replace the query string and drop `org`. -->
-          <form method="POST" action="?/install&org={org}" use:enhance>
+          <form method="POST" action={orgAction('install', org)} use:enhance>
             <input type="hidden" name="templateKey" value={template.key} />
             <Button type="submit" size="sm" disabled={template.status === 'installing'}>
               <DownloadIcon class="size-4" />

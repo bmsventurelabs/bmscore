@@ -9,6 +9,7 @@
    * route, which holds the token itself — the trust boundary is unchanged, only the
    * transport differs.
    */
+  import { orgAction } from '$lib/url';
   import { enhance } from '$app/forms';
   import { invalidateAll } from '$app/navigation';
   import * as Sheet from '$lib/components/ui/sheet/index.js';
@@ -146,7 +147,7 @@
 
     <form
       method="POST"
-      action={isNew ? `?/createRecord&org=${org}` : `?/updateRecord&org=${org}`}
+      action={orgAction(isNew ? 'createRecord' : 'updateRecord', org)}
       use:enhance={() => {
         submitting = true;
         return async ({ update }) => {
@@ -274,7 +275,7 @@
     </form>
 
     {#if !isNew && record}
-      <form method="POST" action="?/deleteRecord&org={org}" class="border-t p-4">
+      <form method="POST" action={orgAction('deleteRecord', org)} class="border-t p-4">
         <input type="hidden" name="recordId" value={record.id} />
         <Button type="submit" variant="ghost" size="sm" class="text-destructive">
           <Trash2Icon class="size-4" />

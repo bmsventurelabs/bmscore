@@ -7,6 +7,7 @@
    * belong on the edit page next to the grid that shows every collection with its
    * current state — a second permission surface here would be a smaller, lossier copy.
    */
+  import { orgAction } from '$lib/url';
   import { enhance } from '$app/forms';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -35,7 +36,7 @@
   <Dialog.Content class="sm:max-w-lg">
     <form
       method="POST"
-      action="?/create&org={org}"
+      action={orgAction('create', org)}
       use:enhance={() => {
         submitting = true;
         return async ({ update }) => {

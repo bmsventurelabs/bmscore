@@ -1,6 +1,6 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
-  import { page } from '$app/state';
+  import { orgAction } from '$lib/url';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
   import PlusIcon from '@lucide/svelte/icons/plus';
@@ -10,7 +10,10 @@
   let { data, form }: { data: PageData; form: ActionData } = $props();
   let creating = $state(false);
 
-  const org = $derived(page.url.searchParams.get('org') ?? '');
+  // From layout data, never from the URL: `resolveOrganisation` validates the requested
+  // org against the user's memberships and silently falls back when it does not match, so
+  // a hand-edited `?org=` renders one organisation while the forms post another.
+  const org = $derived(data.selected.organisation_id);
 </script>
 
 <div class="flex items-start justify-between gap-4">
@@ -34,7 +37,12 @@
 {/if}
 
 {#if creating}
-  <form method="POST" action="?/create" use:enhance class="bg-card mt-6 rounded-lg border p-4">
+  <form
+    method="POST"
+    action={orgAction('create', org)}
+    use:enhance
+    class="bg-card mt-6 rounded-lg border p-4"
+  >
     <label class="block text-sm font-medium" for="name">Name</label>
     <input
       id="name"
@@ -84,7 +92,7 @@
           {/if}
 
           {#if workflow.currentVersion !== null}
-            <form method="POST" action="?/run" use:enhance>
+            <form method="POST" action={orgAction('run', org)} use:enhance>
               <input type="hidden" name="key" value={workflow.key} />
               <Button type="submit" variant="outline" size="sm">
                 <PlayIcon class="size-3.5" /> Run

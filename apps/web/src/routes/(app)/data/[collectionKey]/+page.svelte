@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
+  import { orgAction, withParams as withParamsOn } from '$lib/url';
   import * as Table from '$lib/components/ui/table/index.js';
   import * as Alert from '$lib/components/ui/alert/index.js';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
@@ -24,15 +25,9 @@
   const sortDirection = $derived(page.url.searchParams.get('dir') === 'desc' ? 'desc' : 'asc');
 
   /** Navigation that preserves the rest of the query string. */
-  function withParams(changes: Record<string, string | null>): string {
-    const params = new URLSearchParams(page.url.searchParams);
-    for (const [key, value] of Object.entries(changes)) {
-      if (value === null) params.delete(key);
-      else params.set(key, value);
-    }
-    params.set('org', org);
-    return `${page.url.pathname}?${params.toString()}`;
-  }
+  const withParams = $derived((changes: Record<string, string | null>) =>
+    withParamsOn(page.url, changes, org),
+  );
 
   function toggleSort(fieldKey: string) {
     const nextDirection = sortField === fieldKey && sortDirection === 'asc' ? 'desc' : 'asc';
@@ -80,7 +75,7 @@
           {#each fields as field (field.key)}
             <DropdownMenu.Item closeOnSelect={false}>
               {#snippet child({ props })}
-                <form method="POST" action="?/deleteField&org={org}" {...props}>
+                <form method="POST" action={orgAction('deleteField', org)} {...props}>
                   <input type="hidden" name="fieldKey" value={field.key} />
                   <button type="submit" class="w-full text-left">Delete “{field.name}”</button>
                 </form>
@@ -90,7 +85,7 @@
           <DropdownMenu.Separator />
           <DropdownMenu.Item variant="destructive" closeOnSelect={false}>
             {#snippet child({ props })}
-              <form method="POST" action="?/deleteCollection&org={org}" {...props}>
+              <form method="POST" action={orgAction('deleteCollection', org)} {...props}>
                 <button type="submit" class="w-full text-left">Delete collection</button>
               </form>
             {/snippet}
@@ -208,5 +203,5 @@
 <AddFieldDialog
   bind:open={addFieldOpen}
   collections={data.collections}
-  action="?/addField&org={org}"
+  action={orgAction('addField', org)}
 />

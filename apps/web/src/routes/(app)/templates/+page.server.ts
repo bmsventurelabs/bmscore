@@ -20,7 +20,7 @@ export const load: PageServerLoad = async ({ locals, url, parent }) => {
 export const actions: Actions = {
   install: async ({ locals, request, url }) => {
     const session = requireSession(locals.session, url.pathname);
-    const org = url.searchParams.get('org');
+    const org = url.searchParams.get('org') ?? session.organisationId;
     if (!org) return fail(400, { error: 'No organisation selected' });
 
     const form = await request.formData();

@@ -6,6 +6,7 @@
    * ask it something, adjust. Splitting them across routes would put a navigation
    * between every iteration of the only workflow that matters here.
    */
+  import { orgAction } from '$lib/url';
   import { enhance } from '$app/forms';
   import * as Card from '$lib/components/ui/card/index.js';
   import * as Alert from '$lib/components/ui/alert/index.js';
@@ -76,10 +77,10 @@
     </div>
 
     <div class="flex gap-2">
-      <form method="POST" action="?/publish&org={org}" use:enhance>
+      <form method="POST" action={orgAction('publish', org)} use:enhance>
         <Button type="submit" disabled={!hasUnpublished}>Publish</Button>
       </form>
-      <form method="POST" action="?/archive&org={org}" use:enhance>
+      <form method="POST" action={orgAction('archive', org)} use:enhance>
         <Button type="submit" variant="outline">Archive</Button>
       </form>
     </div>
@@ -99,7 +100,7 @@
 
   <div class="grid gap-6 lg:grid-cols-2">
     <!-- Builder -->
-    <form method="POST" action="?/save&org={org}" use:enhance class="space-y-6">
+    <form method="POST" action={orgAction('save', org)} use:enhance class="space-y-6">
       <input
         type="hidden"
         name="collectionKeys"

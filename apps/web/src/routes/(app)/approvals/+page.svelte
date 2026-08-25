@@ -7,13 +7,14 @@
    * because a resumed run can take as long as its remaining steps do.
    */
   import { enhance } from '$app/forms';
-  import { page } from '$app/state';
+  import { orgAction } from '$lib/url';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
   import type { ActionData, PageData } from './$types';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
-  const org = $derived(page.url.searchParams.get('org') ?? '');
+  // Layout data, not the URL — see the note in $lib/url.ts.
+  const org = $derived(data.selected.organisation_id);
 
   const pending = $derived(data.approvals.filter((a) => a.status === 'pending'));
   const decided = $derived(data.approvals.filter((a) => a.status !== 'pending'));
@@ -65,7 +66,7 @@
 
         <form
           method="POST"
-          action="?/decide"
+          action={orgAction('decide', org)}
           use:enhance
           class="mt-3 flex flex-wrap items-end gap-2"
         >

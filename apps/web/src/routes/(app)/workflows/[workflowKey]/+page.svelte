@@ -9,7 +9,7 @@
    */
   import { untrack } from 'svelte';
   import { enhance } from '$app/forms';
-  import { page } from '$app/state';
+  import { orgAction } from '$lib/url';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
   import PlusIcon from '@lucide/svelte/icons/plus';
@@ -20,7 +20,8 @@
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
 
-  const org = $derived(page.url.searchParams.get('org') ?? '');
+  // Layout data, not the URL — see the note in $lib/url.ts.
+  const org = $derived(data.selected.organisation_id);
 
   const STEP_TYPES = [
     { value: 'record.find', label: 'Find records' },
@@ -160,13 +161,13 @@
   </div>
 
   <div class="flex shrink-0 gap-2">
-    <form method="POST" action="?/save" use:enhance>
+    <form method="POST" action={orgAction('save', org)} use:enhance>
       <input type="hidden" name="definition" value={definitionJson} />
       <Button type="submit" variant="outline">Save draft</Button>
     </form>
 
     {#if data.latest_version !== null}
-      <form method="POST" action="?/publish" use:enhance>
+      <form method="POST" action={orgAction('publish', org)} use:enhance>
         <input type="hidden" name="version" value={data.latest_version} />
         <Button type="submit">Publish v{data.latest_version}</Button>
       </form>
@@ -386,7 +387,7 @@
             >
           {/if}
         </div>
-        <form method="POST" action="?/removeTrigger" use:enhance>
+        <form method="POST" action={orgAction('removeTrigger', org)} use:enhance>
           <input type="hidden" name="id" value={trigger.id} />
           <Button type="submit" variant="ghost" size="sm" aria-label="Remove trigger">
             <TrashIcon class="size-3.5" />
@@ -397,7 +398,12 @@
   </ul>
 {/if}
 
-<form method="POST" action="?/addTrigger" use:enhance class="bg-card mt-3 rounded-lg border p-4">
+<form
+  method="POST"
+  action={orgAction('addTrigger', org)}
+  use:enhance
+  class="bg-card mt-3 rounded-lg border p-4"
+>
   <div class="grid gap-3 sm:grid-cols-4">
     <label class="text-sm">
       <span class="font-medium">Type</span>

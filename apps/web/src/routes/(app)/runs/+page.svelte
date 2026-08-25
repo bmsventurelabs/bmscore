@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { page } from '$app/state';
   import { Badge } from '$lib/components/ui/badge';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
-  const org = $derived(page.url.searchParams.get('org') ?? '');
+  // Layout data, not the URL — see the note in $lib/url.ts.
+  const org = $derived(data.selected.organisation_id);
 
   const tone = (status: string) =>
     status === 'failed' ? 'destructive' : status === 'succeeded' ? 'default' : 'secondary';

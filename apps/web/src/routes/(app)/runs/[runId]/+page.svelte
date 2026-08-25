@@ -7,12 +7,12 @@
    * than from the LangGraph checkpoint, so a stuck run can be read here and in SQL and
    * the two agree.
    */
-  import { page } from '$app/state';
   import { Badge } from '$lib/components/ui/badge';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
-  const org = $derived(page.url.searchParams.get('org') ?? '');
+  // Layout data, not the URL — see the note in $lib/url.ts.
+  const org = $derived(data.selected.organisation_id);
 
   const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
   const tone = (status: string) =>

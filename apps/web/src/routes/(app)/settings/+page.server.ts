@@ -24,8 +24,7 @@ export const load: PageServerLoad = async ({ locals, url, parent }) => {
   const failed = [detailResult, usageResult].find(
     (result): result is PromiseRejectedResult => result.status === 'rejected',
   );
-  const error =
-    failed && failed.reason instanceof ApiRequestError ? failed.reason.message : null;
+  const error = failed && failed.reason instanceof ApiRequestError ? failed.reason.message : null;
 
   return { detail, usage, error };
 };

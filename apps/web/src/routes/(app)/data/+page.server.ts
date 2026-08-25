@@ -24,7 +24,7 @@ export const actions: Actions = {
    */
   create: async ({ locals, request, url, cookies: _cookies }) => {
     const session = requireSession(locals.session, url.pathname);
-    const org = url.searchParams.get('org');
+    const org = url.searchParams.get('org') ?? session.organisationId;
     if (!org) return fail(400, { error: 'No organisation selected' });
 
     const form = await request.formData();
@@ -50,7 +50,7 @@ export const actions: Actions = {
 
   delete: async ({ locals, request, url }) => {
     const session = requireSession(locals.session, url.pathname);
-    const org = url.searchParams.get('org');
+    const org = url.searchParams.get('org') ?? session.organisationId;
     if (!org) return fail(400, { error: 'No organisation selected' });
 
     const form = await request.formData();

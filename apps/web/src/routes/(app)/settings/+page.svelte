@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { page } from '$app/state';
   import * as Card from '$lib/components/ui/card/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import LayersIcon from '@lucide/svelte/icons/layers';
 
   let { data } = $props();
 
-  const org = $derived(page.url.searchParams.get('org') ?? data.selected.organisation_id);
+  // Layout data, not the URL — see the note in $lib/url.ts.
+  const org = $derived(data.selected.organisation_id);
 
   /** Capacity is infrastructure; the label is what an operator actually chose. */
   const CAPACITY_LABELS: Record<string, string> = {

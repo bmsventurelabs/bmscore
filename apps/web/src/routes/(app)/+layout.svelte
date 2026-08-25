@@ -1,5 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
+  import { orgSwitchHref } from '$lib/url';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
   import { Separator } from '$lib/components/ui/separator/index.js';
@@ -43,7 +44,9 @@
     class="flex shrink-0 flex-col gap-1 border-b border-sidebar-border bg-sidebar p-3 md:h-screen md:w-60 md:border-r md:border-b-0"
   >
     <div class="flex items-center justify-between gap-2">
-      <a href="/dashboard" class="px-2 py-1 text-sm font-semibold tracking-tight">bmscore</a>
+      <a href={orgHref('/dashboard')} class="px-2 py-1 text-sm font-semibold tracking-tight"
+        >bmscore</a
+      >
       <Button variant="ghost" size="icon" onclick={toggleMode} aria-label="Toggle theme">
         <SunIcon class="size-4 dark:hidden" />
         <MoonIcon class="hidden size-4 dark:block" />
@@ -66,7 +69,7 @@
         {#each data.organisations as org (org.organisation_id)}
           <DropdownMenu.Item>
             {#snippet child({ props })}
-              <a {...props} href="{page.url.pathname}?org={org.organisation_id}">
+              <a {...props} href={orgSwitchHref(page.url.pathname, org.organisation_id)}>
                 <span class="truncate">{org.name}</span>
                 {#if org.organisation_id === data.selected.organisation_id}
                   <span class="ml-auto text-xs text-muted-foreground">current</span>
