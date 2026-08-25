@@ -21,6 +21,8 @@ import {
 import {
   DeleteBucketCommand,
   DeleteObjectsCommand,
+  GetBucketTaggingCommand,
+  ListBucketsCommand,
   ListObjectVersionsCommand,
   S3Client,
   type ObjectIdentifier,
@@ -39,6 +41,9 @@ const region = process.env.AWS_REGION ?? 'af-south-1';
 const dryRun = process.argv.includes('--dry-run');
 const prefix = `bms-${stage}-tnt-`;
 
+/** What the provisioning workflow stamps on everything it creates. */
+const MANAGED_BY_TAG = 'tenant-provisioning';
+
 const rds = new RDSClient({ region });
 const s3 = new S3Client({ region });
 const secrets = new SecretsManagerClient({ region });
@@ -48,7 +53,7 @@ function isManagedTenantCluster(cluster: DBCluster): boolean {
   const tags = cluster.TagList ?? [];
   return (
     id.startsWith(prefix) &&
-    tags.some((tag) => tag.Key === 'bmscore:managed-by' && tag.Value === 'tenant-provisioning') &&
+    tags.some((tag) => tag.Key === 'bmscore:managed-by' && tag.Value === MANAGED_BY_TAG) &&
     tags.some((tag) => tag.Key === 'bmscore:stage' && tag.Value === stage)
   );
 }
@@ -139,10 +144,53 @@ async function emptyAndDeleteBucket(bucket: string): Promise<void> {
   logger.info('deleted tenant bucket', { bucket });
 }
 
-async function deleteTenantBuckets(clusterIds: readonly string[]): Promise<void> {
-  // Bucket and cluster share the same derived name, so the cluster list tells us
-  // exactly which buckets are ours without scanning every bucket in the account.
-  for (const bucket of clusterIds) {
+/**
+ * Every tenant bucket for this stage, found by scanning rather than derived from the
+ * cluster list.
+ *
+ * It used to be derived: bucket and cluster share the same generated name, so iterating
+ * the clusters named every bucket without a full scan. That was exactly right while
+ * `plan.md` §2 held — one organisation, one Aurora cluster — and it silently stopped
+ * being right when shared plans arrived. **A shared tenant has no cluster of its own**,
+ * so its bucket was never in the list and never deleted. Three were found orphaned after
+ * the first real teardown; they survive every cycle, and each one is a tenant's files.
+ *
+ * Same root cause as the shared cluster blocking the subnet group: the shared-plan work
+ * invalidated an assumption teardown quietly depended on, and nothing noticed because
+ * nobody had torn a stage down since.
+ *
+ * Both conditions are required, as everywhere else in this script: the name proves the
+ * stage, the tag proves we created it.
+ */
+async function tenantBuckets(): Promise<string[]> {
+  const listed = await s3.send(new ListBucketsCommand({}));
+  const ours: string[] = [];
+
+  for (const bucket of listed.Buckets ?? []) {
+    const name = bucket.Name;
+    if (!name?.startsWith(prefix)) continue;
+
+    try {
+      const tagging = await s3.send(new GetBucketTaggingCommand({ Bucket: name }));
+      const managedBy = tagging.TagSet?.find((t) => t.Key === 'bmscore:managed-by')?.Value;
+      if (managedBy === MANAGED_BY_TAG) ours.push(name);
+    } catch (error) {
+      // A bucket with no tags at all raises NoSuchTagSet. It is not ours to delete.
+      const code = (error as { name?: string }).name;
+      if (code !== 'NoSuchTagSet' && code !== 'NoSuchBucket') {
+        logger.warn('could not read bucket tags', { bucket: name, error });
+      }
+    }
+  }
+
+  return ours;
+}
+
+async function deleteTenantBuckets(): Promise<void> {
+  const buckets = await tenantBuckets();
+  logger.info('found tenant buckets', { count: buckets.length });
+
+  for (const bucket of buckets) {
     if (dryRun) {
       logger.info('[dry-run] would delete bucket', { bucket });
       continue;
@@ -230,7 +278,7 @@ async function main(): Promise<void> {
   logger.info('tearing down tenant resources', { stage, region, dry_run: dryRun });
 
   const clusterIds = await deleteTenantClusters();
-  await deleteTenantBuckets(clusterIds);
+  await deleteTenantBuckets();
   await deleteTenantSecrets();
 
   if (!dryRun) await waitForClustersGone(clusterIds);
