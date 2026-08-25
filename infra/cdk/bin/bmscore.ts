@@ -106,6 +106,9 @@ const sharedCompute = new SharedComputeStack(app, stackName(config.stage, 'share
 const observability = new ObservabilityStack(app, stackName(config.stage, 'observability'), {
   env,
   config,
+  sharedCompute,
+  messaging,
+  tenantProvisioning,
 });
 
 // Explicit, so `cdk deploy --all` orders correctly even where CDK cannot infer it

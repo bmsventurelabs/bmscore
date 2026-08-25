@@ -27,6 +27,16 @@ export interface BmsCoreConfig {
   bedrockAllowedModels: string;
   /** Overrides the catalogue default. Must be one of the allowed keys. */
   bedrockDefaultModel: string;
+  /**
+   * Where alarms go. Empty means the alarm topic is still created and every alarm still
+   * fires into it — there is simply nobody subscribed yet.
+   *
+   * Deliberately not defaulted to an address: a subscription that silently goes to the
+   * wrong inbox is worse than an obviously empty one, and SNS email subscriptions must
+   * be confirmed by the recipient anyway. Set it with
+   * `-c alarmEmail=ops@example.com`, or `BMSCORE_ALARM_EMAIL`.
+   */
+  alarmEmail: string;
 }
 
 export function resolveConfig(scope: Construct): BmsCoreConfig {
@@ -54,7 +64,13 @@ export function resolveConfig(scope: Construct): BmsCoreConfig {
     process.env.BEDROCK_DEFAULT_MODEL ??
     '';
 
+  const alarmEmail =
+    (scope.node.tryGetContext('alarmEmail') as string | undefined) ??
+    process.env.BMSCORE_ALARM_EMAIL ??
+    '';
+
   return {
+    alarmEmail,
     bedrockAllowedModels,
     bedrockDefaultModel,
     stage,

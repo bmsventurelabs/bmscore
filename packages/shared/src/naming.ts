@@ -16,9 +16,21 @@ import { assertValidId } from './ids.js';
 /** Short prefix keeps derived names comfortably inside the 63-character limits. */
 const PREFIX = 'bms';
 
+/**
+ * Everything a dedicated tenant cluster's identifier starts with.
+ *
+ * Exported because CloudWatch cannot be told about tenants one at a time: clusters are
+ * created by the provisioning state machine long after a deploy, so the dashboards and
+ * alarms in `ObservabilityStack` match them with a `SEARCH()` over this prefix. Deriving
+ * it here keeps that search and the names it must match in one place.
+ */
+export function tenantClusterIdentifierPrefix(stage: string): string {
+  return `${PREFIX}-${stage}-tnt-`;
+}
+
 export function tenantClusterIdentifier(stage: string, organisationId: string): string {
   assertValidId(organisationId, 'organisationId');
-  return `${PREFIX}-${stage}-tnt-${organisationId}`;
+  return `${tenantClusterIdentifierPrefix(stage)}${organisationId}`;
 }
 
 export function tenantWriterIdentifier(stage: string, organisationId: string): string {
@@ -80,7 +92,12 @@ export function tenantAppRole(organisationId: string): string {
  * `scripts/provision-shared-cluster.ts` and outlives every tenant placed on it.
  */
 export function sharedClusterIdentifier(stage: string, sharedClusterId: string): string {
-  return `${PREFIX}-${stage}-shr-${sharedClusterId}`;
+  return `${sharedClusterIdentifierPrefix(stage)}${sharedClusterId}`;
+}
+
+/** As `tenantClusterIdentifierPrefix`, for the clusters that carry many tenants. */
+export function sharedClusterIdentifierPrefix(stage: string): string {
+  return `${PREFIX}-${stage}-shr-`;
 }
 
 export function sharedClusterWriterIdentifier(stage: string, sharedClusterId: string): string {
@@ -136,6 +153,17 @@ export function tenantResourceTags(
   };
 }
 
+/**
+ * What every control-plane table name starts with.
+ *
+ * Exported for the same reason the cluster prefixes are: `ObservabilityStack` watches
+ * the tables as a set with a CloudWatch `SEARCH()`, and a hand-typed prefix there would
+ * be a second definition of a name this function already owns.
+ */
+export function controlPlaneTablePrefix(stage: string): string {
+  return `bmscore-${stage}-`;
+}
+
 /** DynamoDB control-plane table names, resolved from the stage. */
 export function controlPlaneTableName(
   stage: string,
@@ -148,5 +176,5 @@ export function controlPlaneTableName(
     | 'template-installations'
     | 'shared-clusters',
 ): string {
-  return `bmscore-${stage}-${table}`;
+  return `${controlPlaneTablePrefix(stage)}${table}`;
 }

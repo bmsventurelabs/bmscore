@@ -174,6 +174,16 @@ export type _GrantsAreComplete = EveryControlPlaneTableIsGranted<UngrantedContro
 export class SharedComputeStack extends Stack {
   readonly distribution: cloudfront.Distribution;
   readonly loadBalancer: elbv2.ApplicationLoadBalancer;
+  /**
+   * Exposed for ObservabilityStack, which needs the real constructs rather than
+   * hand-written metric dimensions: `service.metricCpuUtilization()` cannot drift from
+   * the service it was taken from, whereas a `ServiceName` string quietly can.
+   */
+  readonly apiService: ecs.FargateService;
+  readonly webService: ecs.FargateService;
+  readonly workerService: ecs.FargateService;
+  readonly apiTargetGroup: elbv2.ApplicationTargetGroup;
+  readonly webTargetGroup: elbv2.ApplicationTargetGroup;
 
   constructor(scope: Construct, id: string, props: SharedComputeStackProps) {
     super(scope, id, props);
@@ -383,7 +393,7 @@ export class SharedComputeStack extends Stack {
       open: false,
     });
 
-    listener.addTargets('WebTarget', {
+    const webTargetGroup = listener.addTargets('WebTarget', {
       port: 3000,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targets: [webService],
@@ -482,7 +492,6 @@ export class SharedComputeStack extends Stack {
       scaleOutCooldown: Duration.minutes(1),
     });
 
-
     // -----------------------------------------------------------------
     // CloudFront — one distribution, two behaviours, one origin domain.
     // Same-origin means no CORS and no cross-site cookie problems for the
@@ -524,6 +533,12 @@ export class SharedComputeStack extends Stack {
       httpVersion: cloudfront.HttpVersion.HTTP2_AND_3,
       enableLogging: false,
     });
+
+    this.apiService = apiService;
+    this.webService = webService;
+    this.workerService = workerService;
+    this.apiTargetGroup = apiTargetGroup;
+    this.webTargetGroup = webTargetGroup;
 
     new CfnOutput(this, 'DistributionDomainName', {
       value: `https://${this.distribution.distributionDomainName}`,
