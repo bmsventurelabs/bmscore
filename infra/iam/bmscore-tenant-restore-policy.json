@@ -23,10 +23,11 @@
     {
       "Sid": "DecommissionSupersededCluster",
       "Effect": "Allow",
-      "Action": ["rds:DeleteDBCluster", "rds:DeleteDBInstance"],
+      "Action": ["rds:DeleteDBCluster", "rds:DeleteDBInstance", "rds:CreateDBClusterSnapshot"],
       "Resource": [
         "arn:aws:rds:*:594202645018:cluster:bms-*-tnt-*",
-        "arn:aws:rds:*:594202645018:db:bms-*-tnt-*"
+        "arn:aws:rds:*:594202645018:db:bms-*-tnt-*",
+        "arn:aws:rds:*:594202645018:cluster-snapshot:*"
       ]
     },
     {

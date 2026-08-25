@@ -290,12 +290,12 @@ aws iam create-policy --policy-name BmscoreTenantRestore --policy-document file:
 aws iam attach-user-policy --user-name bmscore-deployer --policy-arn arn:aws:iam::594202645018:policy/BmscoreTenantRestore
 ```
 
-| Grant                                        | Needed by                     | Why                                                                                                                 |
-| -------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `rds:RestoreDBCluster*` on `bms-*-tnt-*`     | `tenant:restore restore`      | Aurora PostgreSQL has no Backtrack, so every recovery restores into a **new** cluster. There is no in-place option. |
-| `rds:CreateDBInstance` on `bms-*-tnt-*`      | `tenant:restore restore`      | A restored Aurora cluster has no instances. Without a writer it has an endpoint that resolves and refuses.          |
-| `rds:DeleteDBCluster` on `bms-*-tnt-*`       | `tenant:restore decommission` | Removing the superseded cluster once the restore is validated — with a final snapshot, which the script forces.     |
-| `dynamodb:UpdateItem` on `*-tenant-registry` | `restore` / `rollback`        | The runtime switch is one attribute on one row. Scoped to that table alone, unlike the verification policy above.   |
+| Grant                                                 | Needed by                     | Why                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rds:RestoreDBCluster*` on `bms-*-tnt-*`              | `tenant:restore restore`      | Aurora PostgreSQL has no Backtrack, so every recovery restores into a **new** cluster. There is no in-place option.                                                                                                                                           |
+| `rds:CreateDBInstance` on `bms-*-tnt-*`               | `tenant:restore restore`      | A restored Aurora cluster has no instances. Without a writer it has an endpoint that resolves and refuses.                                                                                                                                                    |
+| `rds:DeleteDBCluster` + `rds:CreateDBClusterSnapshot` | `tenant:restore decommission` | Removing the superseded cluster once the restore is validated. Both actions, not just the delete: the script forces a final snapshot and RDS authorises that separately — the drill found this half way through a decommission, with the writer already gone. |
+| `dynamodb:UpdateItem` on `*-tenant-registry`          | `restore` / `rollback`        | The runtime switch is one attribute on one row. Scoped to that table alone, unlike the verification policy above.                                                                                                                                             |
 
 Scoped to `bms-*-tnt-*` deliberately: it grants nothing over shared clusters, because
 restoring a shared cluster would rewind every tenant on it and the script refuses to try.

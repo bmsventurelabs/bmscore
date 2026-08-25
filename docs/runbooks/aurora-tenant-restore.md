@@ -217,6 +217,64 @@ already runs that dump/restore machinery, and then use this runbook.
 
 ## Drill evidence
 
-Acceptance criterion 33 requires the procedure to be _proven_, not documented.
+Acceptance criterion 33 requires the procedure to be _proven_, not documented. It was run
+on the live `dev` stack in `af-south-1` on **2026-08-25**, against a real dedicated tenant
+created through the ordinary public API. Reproduce it with `pnpm verify:restore`.
 
-<!-- DRILL EVIDENCE -->
+**Method.** Two records either side of a chosen point in time. A restore that returns data
+proves nothing on its own — the question is whether it landed on the moment asked for, so
+R1 had to come back and R2 had to be gone.
+
+```text
+R1 written           10:38:03Z
+restore point        10:38:50Z   <- Aurora's own LatestRestorableTime, not a number we chose
+R2 written           10:40:3xZ
+restore requested    10:40:38Z   pnpm tenant:restore <org> restore --to 2026-08-25T10:38:50.401Z
+tenant switched      10:49:56Z
+```
+
+| Check                                                       | Result                                           |
+| ----------------------------------------------------------- | ------------------------------------------------ |
+| R1 written before the restore point                         | pass                                             |
+| Restore point read from Aurora rather than invented         | pass — `LatestRestorableTime`                    |
+| R2 written after the restore point                          | pass                                             |
+| Tenant switched to a new cluster                            | pass — `...ymgedj` to `...ymgedj-r202608251040`  |
+| The application reads the restored cluster                  | pass — HTTP 200, no redeploy, no new credentials |
+| R1 survived                                                 | pass                                             |
+| **R2 is gone — the restore landed on the requested moment** | pass                                             |
+
+**7/7.**
+
+**Recovery time: 9 minutes** wall clock, from issuing the command to the tenant serving
+requests from the restored cluster — roughly four minutes of Aurora restore, four of
+writer creation, seconds of registry patch. Budget longer for a real tenant: this database
+was minutes old and nearly empty, and restore time scales with volume size.
+
+**The two properties this depends on both held, unmodified.** The application read the
+restored cluster with the credentials it already had — the Postgres role came back with
+the database — and nothing was redeployed or restarted, because the connection manager
+dropped the pool whose endpoint had changed.
+
+### What the drill caught
+
+Running it was worth more than writing it. Three things only a live run found:
+
+1. **CloudWatch refuses `SEARCH` in alarms**, including inside `MAX()` or `SUM()`. Three
+   observability alarms rolled the stack back on first deploy. Dashboards may search;
+   alarms may not.
+2. **A quoted search prefix is an exact match, not a prefix.** Every tenant-database
+   widget was quietly returning nothing, which looks exactly like an idle stage.
+3. **`decommission` needs `rds:CreateDBClusterSnapshot`**, not only `rds:DeleteDBCluster`.
+   RDS authorises the forced final snapshot as its own action, and the drill hit it half
+   way through — writer already deleted, cluster delete refused. The policy in
+   `infra/iam/` now grants both.
+
+### Not covered by this drill
+
+- **Restoring days back rather than minutes.** The fixture cluster was minutes old, so the
+  restore point was too. The mechanism is identical at fourteen days; the duration is not.
+- **A large tenant.** Restore time scales with volume size and this volume was empty.
+- **The decommission guard against another tenant's cluster.** The "wrong identifier"
+  guard was exercised only against a cluster that does not exist; proving the tag check
+  refuses a _different tenant's_ live cluster needs two tenants and a deliberate mistake.
+- **A shared tenant**, which this procedure explicitly cannot serve — see above.
