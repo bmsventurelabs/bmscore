@@ -26,7 +26,7 @@
 
 <svelte:head><title>Home · bmscore</title></svelte:head>
 
-<div class="mx-auto max-w-4xl space-y-6 p-6">
+<div class="mx-auto max-w-4xl space-y-6">
   <div>
     <h1 class="text-2xl font-semibold tracking-tight">{data.selected.name}</h1>
     <p class="text-sm text-muted-foreground">Signed in as {data.selected.role}</p>

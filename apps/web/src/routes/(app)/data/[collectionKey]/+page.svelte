@@ -43,7 +43,12 @@
 
 <svelte:head><title>{data.collection.name} · bmscore</title></svelte:head>
 
-<div class="flex h-full flex-col">
+<!--
+  The one screen that opts out of the layout's page padding: it is a full-height grid
+  with its own sticky header and footer, so it has to reach the viewport edge. The
+  negative margin cancels `<main>`'s `p-6 lg:p-8` exactly.
+-->
+<div class="-m-6 flex h-full flex-col lg:-m-8">
   <header class="flex flex-wrap items-start justify-between gap-3 border-b p-4">
     <div>
       <h1 class="text-xl font-semibold tracking-tight">{data.collection.name}</h1>

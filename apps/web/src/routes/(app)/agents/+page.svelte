@@ -19,7 +19,7 @@
 
 <svelte:head><title>Agents · bmscore</title></svelte:head>
 
-<div class="mx-auto max-w-4xl space-y-6 p-6">
+<div class="mx-auto max-w-4xl space-y-6">
   <div class="flex items-start justify-between gap-4">
     <div>
       <h1 class="text-2xl font-semibold tracking-tight">Agents</h1>

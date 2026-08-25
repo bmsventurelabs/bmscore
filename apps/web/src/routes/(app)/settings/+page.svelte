@@ -45,7 +45,7 @@
 
 <svelte:head><title>Settings · bmscore</title></svelte:head>
 
-<div class="mx-auto max-w-2xl space-y-6 p-6">
+<div class="mx-auto max-w-2xl space-y-6">
   <h1 class="text-2xl font-semibold tracking-tight">Settings</h1>
 
   <Card.Root>

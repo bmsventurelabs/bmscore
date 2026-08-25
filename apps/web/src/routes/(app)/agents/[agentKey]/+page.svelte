@@ -45,7 +45,7 @@
 
 <svelte:head><title>{agent.name} · Agents · bmscore</title></svelte:head>
 
-<div class="mx-auto max-w-5xl space-y-6 p-6">
+<div class="mx-auto max-w-5xl space-y-6">
   <div>
     <a
       href="/agents?org={org}"
