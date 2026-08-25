@@ -122,6 +122,23 @@ export class TenantConnectionManager {
    * if they somehow resolved to the same host (plan.md line 525, "tenant pool
    * isolation"), and the key must change if a tenant is ever moved to a new cluster.
    */
+  /**
+   * Pool sizing was load tested in Phase 6 Stage B and left alone — with one caveat that
+   * matters more than the numbers (`docs/load-test-results.md`).
+   *
+   * Under 200 concurrent virtual users the shared cluster peaked at **13 connections**,
+   * against a default of 5 per tenant per process. Comfortable, and no reason to change.
+   *
+   * The caveat: that run used **two** tenants, and pools are per *tenant*, not per
+   * cluster. Twenty active tenants across an API task and a worker is 200 connections
+   * worst case, and Aurora Serverless v2's `max_connections` scales with ACU — so a
+   * shared cluster idling at 0.5 ACU has a low ceiling precisely when many trial tenants
+   * might wake at once. Lazy opening and idle eviction make that an upper bound rather
+   * than a prediction, but it is untested, because two tenants cannot test it.
+   *
+   * Raise these only alongside a many-tenant test. Raising them now would increase the
+   * worst case against a limit nobody has measured.
+   */
   async getPool(runtime: TenantRuntime): Promise<pg.Pool> {
     if (this.closed) {
       throw new ServiceUnavailableError('Connection manager is shutting down');

@@ -12,6 +12,7 @@ import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import type * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
+import * as appscaling from 'aws-cdk-lib/aws-applicationautoscaling';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as logs from 'aws-cdk-lib/aws-logs';
@@ -39,6 +40,86 @@ export interface SharedComputeStackProps extends StackProps {
   webImage: ecs.ContainerImage;
   workerImage: ecs.ContainerImage;
 }
+
+/**
+ * Service sizing, derived from the Stage B load test (`docs/load-test-results.md`).
+ *
+ * plan.md line 2634 requires these to come from measurement rather than invention, so
+ * each is stated with what it was derived from — including the ones deliberately left
+ * where they were, because "no evidence to change this" is also a result.
+ *
+ * The measurement, briefly: one API task at 0.5 vCPU served ~120 req/s with p95 42 ms,
+ * and bent at ~218 req/s where p95 reached 203 ms. API CPU tracked that curve exactly,
+ * rising 15% -> 85%. Aurora never exceeded 5 ACU of a 16 ACU ceiling with commit latency
+ * flat at 0.78 ms. **The database was never the constraint; one task's CPU was.**
+ *
+ * Against the agreed target — roughly 20 organisations and 200 concurrent users, about
+ * 40 req/s at one action every five seconds — a single task already has ~3x headroom.
+ * So none of this is a capacity change. It is an availability change: every service ran
+ * `desiredCount: 1`, which makes one task failing a total outage and every deployment a
+ * gap in service, at 33% CPU utilisation.
+ */
+const SIZING = {
+  /**
+   * Two tasks minimum, so losing one degrades rather than ends the service, and a
+   * deployment has somewhere to shift traffic. Not derived from throughput — one task
+   * covers the target — but from there being one of it.
+   */
+  apiMinTasks: 2,
+  workerMinTasks: 2,
+  webMinTasks: 2,
+
+  /**
+   * Ceilings, not targets. 10x the agreed target is ~400 req/s, which needs 3-4 tasks
+   * at the measured ~120 req/s each; 6 leaves room above that without allowing a
+   * runaway to scale into a bill nobody chose.
+   */
+  apiMaxTasks: 6,
+  workerMaxTasks: 4,
+  webMaxTasks: 4,
+
+  /**
+   * Scale out at 60% CPU. The knee sat between 47% and 77% CPU, so 60% is inside the
+   * region where latency is still flat — a target set at 80% would only add capacity
+   * after users had already felt it.
+   */
+  cpuTargetPercent: 60,
+
+  /**
+   * ALB requests per task per minute: 100 req/s x 60, well under the measured ~120 req/s
+   * comfortable ceiling. CPU alone is a lagging signal for a burst; request count leads it.
+   */
+  apiRequestsPerTarget: 6_000,
+
+  /**
+   * Memory, left where it was — and worth recording *why*, because the measurement said
+   * to lower it and Fargate says it cannot be lowered.
+   *
+   * At 85% CPU the API task used 25% of its 1024 MiB, so it looked over-provisioned on
+   * the axis that was not the constraint. But Fargate only accepts discrete CPU/memory
+   * pairs, and 512 CPU units (0.5 vCPU) has a *minimum* of 1024 MiB. Setting 512 fails
+   * validation outright:
+   *
+   *     Cpu 512 is not compatible with Memory 512 for Fargate
+   *
+   * So the headroom is imposed by the platform rather than chosen by us, and there is no
+   * saving here to take. Dropping to 256 CPU to unlock 512 MiB would halve the one
+   * resource that *is* the bottleneck, to save roughly a third of a cent an hour.
+   */
+  apiMemoryMiB: 1024,
+  workerMemoryMiB: 512,
+  webMemoryMiB: 512,
+
+  /**
+   * CPU unchanged at 512 (0.5 vCPU) for the API. It *is* the constraint, so the
+   * temptation is to raise it — but scaling out is what the measurement supports:
+   * throughput scaled almost perfectly to 50 VUs, so more tasks convert directly into
+   * more capacity, and they also buy the redundancy a bigger single task does not.
+   */
+  apiCpu: 512,
+  workerCpu: 256,
+  webCpu: 256,
+} as const;
 
 /**
  * Every control-plane table an application task may reach.
@@ -119,8 +200,8 @@ export class SharedComputeStack extends Stack {
     // -----------------------------------------------------------------
     const apiTaskDef = new ecs.FargateTaskDefinition(this, 'ApiTaskDef', {
       family: `bmscore-${config.stage}-api`,
-      cpu: 512,
-      memoryLimitMiB: 1024,
+      cpu: SIZING.apiCpu,
+      memoryLimitMiB: SIZING.apiMemoryMiB,
       runtimePlatform: {
         cpuArchitecture: ecs.CpuArchitecture.ARM64,
         operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
@@ -177,7 +258,7 @@ export class SharedComputeStack extends Stack {
       serviceName: `bmscore-${config.stage}-api`,
       cluster: props.cluster,
       taskDefinition: apiTaskDef,
-      desiredCount: 1,
+      desiredCount: SIZING.apiMinTasks,
       assignPublicIp: false,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
       securityGroups: [props.appSecurityGroup],
@@ -197,8 +278,8 @@ export class SharedComputeStack extends Stack {
     // -----------------------------------------------------------------
     const webTaskDef = new ecs.FargateTaskDefinition(this, 'WebTaskDef', {
       family: `bmscore-${config.stage}-web`,
-      cpu: 256,
-      memoryLimitMiB: 512,
+      cpu: SIZING.webCpu,
+      memoryLimitMiB: SIZING.webMemoryMiB,
       runtimePlatform: {
         cpuArchitecture: ecs.CpuArchitecture.ARM64,
         operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
@@ -230,7 +311,7 @@ export class SharedComputeStack extends Stack {
       serviceName: `bmscore-${config.stage}-web`,
       cluster: props.cluster,
       taskDefinition: webTaskDef,
-      desiredCount: 1,
+      desiredCount: SIZING.webMinTasks,
       assignPublicIp: false,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
       securityGroups: [props.appSecurityGroup],
@@ -243,8 +324,8 @@ export class SharedComputeStack extends Stack {
     // -----------------------------------------------------------------
     const workerTaskDef = new ecs.FargateTaskDefinition(this, 'WorkerTaskDef', {
       family: `bmscore-${config.stage}-worker`,
-      cpu: 256,
-      memoryLimitMiB: 512,
+      cpu: SIZING.workerCpu,
+      memoryLimitMiB: SIZING.workerMemoryMiB,
       runtimePlatform: {
         cpuArchitecture: ecs.CpuArchitecture.ARM64,
         operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
@@ -271,11 +352,11 @@ export class SharedComputeStack extends Stack {
     // here now, so the worker needs the same model access the API has.
     this.grantBedrockAccess(workerTaskDef.taskRole, props);
 
-    new ecs.FargateService(this, 'WorkerService', {
+    const workerService = new ecs.FargateService(this, 'WorkerService', {
       serviceName: `bmscore-${config.stage}-worker`,
       cluster: props.cluster,
       taskDefinition: workerTaskDef,
-      desiredCount: 1,
+      desiredCount: SIZING.workerMinTasks,
       assignPublicIp: false,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
       securityGroups: [props.appSecurityGroup],
@@ -310,7 +391,7 @@ export class SharedComputeStack extends Stack {
       deregistrationDelay: Duration.seconds(30),
     });
 
-    listener.addTargets('ApiTarget', {
+    const apiTargetGroup = listener.addTargets('ApiTarget', {
       priority: 10,
       conditions: [elbv2.ListenerCondition.pathPatterns(['/api/*', '/health', '/health/*'])],
       port: 3000,
@@ -320,6 +401,87 @@ export class SharedComputeStack extends Stack {
       // Long enough for in-flight requests to complete during a deploy.
       deregistrationDelay: Duration.seconds(30),
     });
+
+    // -----------------------------------------------------------------
+    // Autoscaling (plan.md line 2634: "SQS scaling rules")
+    // -----------------------------------------------------------------
+    //
+    // The worker scales on *queue depth*, not CPU, and the load test is why. At 60
+    // workflow events a minute the worker sat at 11% CPU with the queue empty — it
+    // spends its time long-polling, not computing. A CPU-targeted policy would
+    // therefore never fire, however deep the backlog grew, because a worker blocked on
+    // ReceiveMessage looks exactly like an idle one.
+    //
+    // Backlog per task is the signal that actually leads: it rises the moment producers
+    // outpace consumers, before any resource metric moves.
+    const workerScaling = workerService.autoScaleTaskCount({
+      minCapacity: SIZING.workerMinTasks,
+      maxCapacity: SIZING.workerMaxTasks,
+    });
+
+    workerScaling.scaleOnMetric('WorkerQueueBacklog', {
+      metric: props.messaging.workflowQueue.metricApproximateNumberOfMessagesVisible({
+        period: Duration.minutes(1),
+        statistic: 'Maximum',
+      }),
+      // Steps are deliberately coarse. FIFO ordering is per message group (tenant +
+      // record), so extra tasks only help when the backlog spans many groups — which is
+      // the case worth scaling for, and is what a large backlog implies.
+      scalingSteps: [
+        { upper: 10, change: 0 },
+        { lower: 50, change: +1 },
+        { lower: 500, change: +2 },
+      ],
+      adjustmentType: appscaling.AdjustmentType.CHANGE_IN_CAPACITY,
+      cooldown: Duration.minutes(2),
+      evaluationPeriods: 2,
+    });
+
+    // CPU as a second signal, for the case queue depth cannot see: a small number of
+    // genuinely expensive runs — an agent step calling Bedrock — that keeps tasks busy
+    // without the queue ever growing.
+    workerScaling.scaleOnCpuUtilization('WorkerCpu', {
+      targetUtilizationPercent: SIZING.cpuTargetPercent,
+      scaleInCooldown: Duration.minutes(5),
+      scaleOutCooldown: Duration.minutes(1),
+    });
+
+    const apiScaling = apiService.autoScaleTaskCount({
+      minCapacity: SIZING.apiMinTasks,
+      maxCapacity: SIZING.apiMaxTasks,
+    });
+
+    // Request count leads CPU. The load test showed API CPU tracking load closely, but
+    // a burst arrives before CPU has averaged up to meet it, and ECS scaling takes
+    // minutes to land a task. Both are wired: whichever notices first wins.
+    apiScaling.scaleOnRequestCount('ApiRequests', {
+      requestsPerTarget: SIZING.apiRequestsPerTarget,
+      targetGroup: apiTargetGroup,
+      scaleInCooldown: Duration.minutes(5),
+      scaleOutCooldown: Duration.minutes(1),
+    });
+
+    apiScaling.scaleOnCpuUtilization('ApiCpu', {
+      targetUtilizationPercent: SIZING.cpuTargetPercent,
+      // Scale out fast, scale in slowly. Removing a task too eagerly after a lull costs
+      // a cold start on the next burst; keeping one a few minutes longer costs cents.
+      scaleInCooldown: Duration.minutes(5),
+      scaleOutCooldown: Duration.minutes(1),
+    });
+
+    const webScaling = webService.autoScaleTaskCount({
+      minCapacity: SIZING.webMinTasks,
+      maxCapacity: SIZING.webMaxTasks,
+    });
+
+    // The web tier is a thin SvelteKit renderer and never exceeded 0.05% CPU under any
+    // load the API felt. It scales for redundancy, not for throughput.
+    webScaling.scaleOnCpuUtilization('WebCpu', {
+      targetUtilizationPercent: SIZING.cpuTargetPercent,
+      scaleInCooldown: Duration.minutes(5),
+      scaleOutCooldown: Duration.minutes(1),
+    });
+
 
     // -----------------------------------------------------------------
     // CloudFront — one distribution, two behaviours, one origin domain.

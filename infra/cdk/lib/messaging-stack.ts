@@ -31,6 +31,19 @@ export interface MessagingStackProps extends StackProps {
  * timeout, which is a Phase 6 load-testing question. Five is chosen only to be clearly
  * more than a blip and clearly less than a loop.
  */
+/**
+ * Load tested in Phase 6 Stage B and deliberately unchanged — see
+ * `docs/load-test-results.md`.
+ *
+ * At 60 workflow events a minute the queue never held a message: backlog 0, oldest
+ * message age 0, worker at 11% CPU. Nothing was redelivered, so nothing reached a
+ * second attempt, let alone a fifth. There is no measured basis for moving this, and
+ * changing it to look thorough would replace one unvalidated number with another.
+ *
+ * The number that *would* justify revisiting it is a real redelivery rate under load,
+ * which needs failure injected during a run — Stage A tests the mechanism, Stage B
+ * tested the throughput, and the combination has not been run.
+ */
 const MAX_RECEIVE_COUNT = 5;
 
 /**
@@ -40,6 +53,16 @@ const MAX_RECEIVE_COUNT = 5;
  * and a model call is slow. Set too low, a long run is redelivered while the first
  * attempt is still working — which the idempotency key makes safe but wasteful. Also a
  * placeholder pending measurement of real agent latency.
+ */
+/**
+ * Also unchanged, and this one has a measurement behind it.
+ *
+ * The visibility timeout must exceed how long a handler takes, or SQS redelivers work
+ * that is still in progress. Measured event-to-terminal time was a median of 1.9 s and
+ * a p95 of 2.6 s, so five minutes is roughly 100x the observed p95 — extravagant, and
+ * correctly so: a workflow step may call Bedrock, and `agent.run` has still never been
+ * measured under load. Tightening this against a distribution that excludes the slowest
+ * step the product has would be sizing to the wrong number.
  */
 const VISIBILITY_TIMEOUT = Duration.minutes(5);
 
