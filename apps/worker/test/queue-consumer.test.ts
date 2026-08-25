@@ -122,7 +122,7 @@ describe('DLQ', () => {
     await eventually(async () => {
       dlq.push(...(await queue.drainDlq()));
       return dlq.length > 0;
-    }, 30_000);
+    }, 50_000);
 
     await subject.stop();
 
@@ -179,7 +179,7 @@ describe('worker crash and restart', () => {
     const replacement = consumer();
     replacement.start();
 
-    await eventually(() => handleMessage.mock.calls.length >= 2, 30_000);
+    await eventually(() => handleMessage.mock.calls.length >= 2, 50_000);
     await replacement.stop();
 
     expect(handleMessage.mock.calls[1]?.[1]).toMatchObject({ eventId: 1 });

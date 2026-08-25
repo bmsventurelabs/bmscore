@@ -170,10 +170,19 @@ async function queueArn(client: SQSClient, queueUrl: string): Promise<string> {
   return arn;
 }
 
-/** Polls `check` until it returns true, or the budget expires. */
+/**
+ * Polls `check` until it returns true, or the budget expires.
+ *
+ * The budget is generous on purpose. Every wait here is for real wall-clock SQS
+ * behaviour — a visibility timeout lapsing, a redrive policy tripping — and `pnpm test`
+ * runs this project alongside several others that are each hammering PostgreSQL. A
+ * budget tuned for an idle machine makes the suite flaky under exactly the conditions
+ * CI runs it in, and a flaky suite is one people learn to re-run rather than read.
+ * Still well inside the 90s `testTimeout`, so a genuine hang still fails the test.
+ */
 export async function eventually(
   check: () => boolean | Promise<boolean>,
-  timeoutMs = 20_000,
+  timeoutMs = 45_000,
   intervalMs = 100,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
