@@ -23,26 +23,6 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    // apps/landing-page is a plain static site — HTML and browser JavaScript, no
-    // package.json, and not a pnpm workspace member. Its script runs in a browser, so
-    // `document` and friends are real globals rather than mistakes. Declared rather
-    // than ignored: linting it is more useful to whoever owns it than skipping it.
-    files: ['apps/landing-page/**/*.js'],
-    languageOptions: {
-      globals: {
-        document: 'readonly',
-        window: 'readonly',
-        navigator: 'readonly',
-        fetch: 'readonly',
-        console: 'readonly',
-        matchMedia: 'readonly',
-        requestAnimationFrame: 'readonly',
-        setTimeout: 'readonly',
-        IntersectionObserver: 'readonly',
-      },
-    },
-  },
-  {
     // The k6 scenarios run inside k6's own runtime, not Node. `__VU`, `__ITER` and
     // `__ENV` are injected per virtual user, and `open()` reads a file at init time —
     // all real, none of them Node globals. Declared rather than silenced, so a genuine

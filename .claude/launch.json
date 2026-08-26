@@ -42,18 +42,6 @@
         "src/index.ts"
       ],
       "port": 3001
-    },
-    {
-      "name": "landing",
-      "runtimeExecutable": "python3",
-      "runtimeArgs": [
-        "-m",
-        "http.server",
-        "5199",
-        "--directory",
-        "/Users/nmathaga/Documents/BMS/projects/bmscore/apps/landing-page"
-      ],
-      "port": 5199
     }
   ]
 }
