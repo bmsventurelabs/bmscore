@@ -68,7 +68,7 @@ beforeAll(async () => {
   runner = new WorkflowRunner({ connections: tenant.connections, recordEngine: records, agents });
 
   workOrders = await schema.createCollection(
-    tenant.runtime,
+    tenant.scope,
     CreateCollectionSchema.parse({
       name: 'Work Orders',
       fields: [
@@ -87,7 +87,18 @@ afterAll(async () => {
 
 /** Triage → condition → approval → close. The acceptance scenario, in miniature. */
 async function publishTriageWorkflow(key: string): Promise<void> {
-  const workflow = await createWorkflow(db(), { key, name: 'Fault triage' });
+  // The agent runner is stubbed in this suite — what is under test is parking and
+  // resuming, not a model — but publishing now validates that every referenced agent
+  // actually exists and is reachable, so the row has to be real even though nothing
+  // ever runs it.
+  await tenant.client.query(
+    `INSERT INTO core.agents (workspace_id, key, name, status, agent_type)
+     VALUES ($1, 'maintenance_coordinator', 'Maintenance Coordinator', 'published', 'standard')
+     ON CONFLICT (workspace_id, key) DO NOTHING`,
+    [tenant.scope.workspaceId],
+  );
+
+  const workflow = await createWorkflow(db(), tenant.scope.workspaceId, { key, name: 'Fault triage' });
 
   const definition = WorkflowDefinitionSchema.parse({
     steps: [
@@ -123,7 +134,7 @@ async function publishTriageWorkflow(key: string): Promise<void> {
   });
 
   const version = await saveDraft(db(), workflow.id, definition, 'tester');
-  await publishVersion(db(), workflow.id, version.version);
+  await publishVersion(db(), workflow.id, version.version, tenant.scope);
 }
 
 describe('approval interrupt and resume', () => {
@@ -131,14 +142,14 @@ describe('approval interrupt and resume', () => {
     await publishTriageWorkflow('triage');
 
     const order = await records.createRecord(
-      tenant.runtime,
+      tenant.scope,
       workOrders.key,
       { title: 'Pump failure', priority: 'Critical', status: 'Open' },
       context,
     );
 
     const started = await runner.startRun({
-      runtime: tenant.runtime,
+      scope: tenant.scope,
       workflowKey: 'triage',
       trigger: { type: 'record.created', collection: workOrders.key, record_id: order.id },
       actor,
@@ -150,13 +161,13 @@ describe('approval interrupt and resume', () => {
     expect(agentCalls.at(-1)?.workflowRunId).toBe(started.runId);
 
     // The pending approval exists and names the step that raised it.
-    const pending = await approvals.list(db(), { status: 'pending' });
+    const pending = await approvals.list(db(), tenant.scope.workspaceId, { status: 'pending' });
     expect(pending).toHaveLength(1);
     expect(pending[0]?.stepId).toBe('ask_manager');
     expect(pending[0]?.workflowRunId).toBe(started.runId);
 
     // The work order is untouched while the run waits.
-    const midway = await records.getRecord(tenant.runtime, workOrders.key, order.id);
+    const midway = await records.getRecord(tenant.scope, workOrders.key, order.id);
     expect(midway.fields.status).toBe('Open');
 
     // A worker restart: nothing about the parked run lives in this object's memory, so
@@ -167,7 +178,7 @@ describe('approval interrupt and resume', () => {
       agents,
     });
 
-    const decision = await approvals.decide(db(), pending[0]!.id, {
+    const decision = await approvals.decide(db(), tenant.scope.workspaceId, pending[0]!.id, {
       status: 'approved',
       decidedBy: 'manager@example.com',
       note: 'Go ahead',
@@ -175,7 +186,7 @@ describe('approval interrupt and resume', () => {
     expect(decision.workflowRunId).toBe(started.runId);
 
     const status = await restarted.resumeRun(
-      tenant.runtime,
+      tenant.scope,
       started.runId,
       { status: 'approved', decidedBy: 'manager@example.com' },
       actor,
@@ -183,7 +194,7 @@ describe('approval interrupt and resume', () => {
 
     expect(status).toBe('succeeded');
 
-    const closed = await records.getRecord(tenant.runtime, workOrders.key, order.id);
+    const closed = await records.getRecord(tenant.scope, workOrders.key, order.id);
     expect(closed.fields.status).toBe('Closed');
 
     // The node reran from its beginning on resume (LangGraph's documented behaviour), so
@@ -201,7 +212,7 @@ describe('idempotency', () => {
     await publishTriageWorkflow('triage_retry');
 
     const order = await records.createRecord(
-      tenant.runtime,
+      tenant.scope,
       workOrders.key,
       { title: 'Belt worn', priority: 'Critical', status: 'Open' },
       context,
@@ -215,14 +226,14 @@ describe('idempotency', () => {
     const key = 'outbox:99';
 
     const first = await runner.startRun({
-      runtime: tenant.runtime,
+      scope: tenant.scope,
       workflowKey: 'triage_retry',
       trigger,
       actor,
       idempotencyKey: key,
     });
     const second = await runner.startRun({
-      runtime: tenant.runtime,
+      scope: tenant.scope,
       workflowKey: 'triage_retry',
       trigger,
       actor,
@@ -243,9 +254,9 @@ describe('idempotency', () => {
 
 describe('wait for record change', () => {
   it('parks until the watched field matches, then resumes', async () => {
-    const workflow = await createWorkflow(db(), { key: 'inspection', name: 'Inspection' });
+    const workflow = await createWorkflow(db(), tenant.scope.workspaceId, { key: 'inspection', name: 'Inspection' });
     const order = await records.createRecord(
-      tenant.runtime,
+      tenant.scope,
       workOrders.key,
       { title: 'Awaiting inspection', priority: 'Low', status: 'Open' },
       context,
@@ -272,10 +283,10 @@ describe('wait for record change', () => {
       ],
     });
     const version = await saveDraft(db(), workflow.id, definition, 'tester');
-    await publishVersion(db(), workflow.id, version.version);
+    await publishVersion(db(), workflow.id, version.version, tenant.scope);
 
     const started = await runner.startRun({
-      runtime: tenant.runtime,
+      scope: tenant.scope,
       workflowKey: 'inspection',
       trigger: { type: 'manual' },
       actor,
@@ -284,7 +295,7 @@ describe('wait for record change', () => {
 
     // A change that does not satisfy the condition must leave it parked.
     await records.updateRecord(
-      tenant.runtime,
+      tenant.scope,
       workOrders.key,
       order.id,
       { priority: 'Critical' },
@@ -292,16 +303,16 @@ describe('wait for record change', () => {
     );
     expect(
       await runner.evaluateWaits(
-        tenant.runtime,
+        tenant.scope,
         { collection: workOrders.key, recordId: order.id, fields: ['priority'] },
         actor,
       ),
     ).toBe(0);
-    expect((await runner.getRun(tenant.runtime, started.runId)).status).toBe('waiting');
+    expect((await runner.getRun(tenant.scope, started.runId)).status).toBe('waiting');
 
     // The change it was waiting for.
     await records.updateRecord(
-      tenant.runtime,
+      tenant.scope,
       workOrders.key,
       order.id,
       { status: 'Closed' },
@@ -309,14 +320,14 @@ describe('wait for record change', () => {
     );
     expect(
       await runner.evaluateWaits(
-        tenant.runtime,
+        tenant.scope,
         { collection: workOrders.key, recordId: order.id, fields: ['status'] },
         actor,
       ),
     ).toBe(1);
 
-    expect((await runner.getRun(tenant.runtime, started.runId)).status).toBe('succeeded');
-    const finished = await records.getRecord(tenant.runtime, workOrders.key, order.id);
+    expect((await runner.getRun(tenant.scope, started.runId)).status).toBe('succeeded');
+    const finished = await records.getRecord(tenant.scope, workOrders.key, order.id);
     expect(finished.fields.title).toBe('Inspection passed');
   }, 90_000);
 });

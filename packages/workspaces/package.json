@@ -1,0 +1,30 @@
+{
+  "name": "@bmscore/workspaces",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --force",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@bmscore/control-plane": "workspace:*",
+    "@bmscore/shared": "workspace:*",
+    "@bmscore/tenant-runtime": "workspace:*",
+    "pg": "^8.23.0"
+  },
+  "devDependencies": {
+    "@bmscore/tenant-db": "workspace:*",
+    "@types/pg": "^8.23.1",
+    "vitest": "^4.1.11"
+  }
+}

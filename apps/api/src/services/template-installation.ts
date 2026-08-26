@@ -20,6 +20,7 @@ import { MetadataCache } from '@bmscore/records';
 import { TemplateInstaller, type TemplateKey } from '@bmscore/templates';
 import { optionalEnv } from '@bmscore/shared';
 import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import type { AppContext } from '../context.js';
 
 let cachedClient: SFNClient | undefined;
@@ -34,6 +35,15 @@ export interface TemplateInstallationInput {
   tenantId: string;
   templateKey: TemplateKey;
   runtime: TenantRuntime;
+  /**
+   * The workspace to install into.
+   *
+   * The remote path still sends only the runtime's identifiers to Step Functions, which
+   * is a gap this leaves open deliberately: the state machine's payload has no workspace
+   * in it yet, so an AWS install lands in whatever workspace the task resolves. Local
+   * installs honour this. Closing it is part of making templates workspace-addressed.
+   */
+  scope: WorkspaceScope;
   requestedBy: string;
 }
 
@@ -118,7 +128,7 @@ async function installInProcess(
       logger: context.logger,
     });
 
-    await installer.install(input.runtime, input.templateKey, {
+    await installer.install(input.scope, input.templateKey, {
       actor: { type: 'system', id: 'template-installer' },
       requestId: `install-${input.templateKey}`,
     });

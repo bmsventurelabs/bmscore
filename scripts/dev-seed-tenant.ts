@@ -42,6 +42,15 @@ import {
   setupLangGraphPersistence,
 } from '@bmscore/tenant-db';
 import { generateDevKeyPair, DevTokenIssuer, type DevKeyPair } from '@bmscore/auth';
+import {
+  boundQueryable,
+  CreateCollectionSchema,
+  MetadataCache,
+  SchemaManager,
+} from '@bmscore/records';
+import { SecretsManagerCredentialsProvider, TenantConnectionManager } from '@bmscore/tenant-db';
+import { toTenantRuntime } from '@bmscore/tenant-runtime';
+import { createWorkspace, grantShare, resolveSystemScope } from '@bmscore/workspaces';
 import { createLogger, newId, tenantAppRole, tenantDatabaseName } from '@bmscore/shared';
 
 const logger = createLogger({ service: 'dev-seed' });
@@ -96,6 +105,8 @@ interface Fixture {
   userId: string;
   email: string;
   planKey: PlanKey;
+  /** Seed a second workspace, a same-keyed collection in it, and a share back. */
+  secondWorkspace?: boolean;
 }
 
 /**
@@ -114,6 +125,9 @@ const FIXTURES: Fixture[] = [
     userId: 'dev-user-a',
     email: 'a@example.test',
     planKey: 'pro',
+    // Only the `pro` fixture gets a second workspace, and that is itself the point:
+    // `trial` allows exactly one, so seeding both would have quietly hidden the plan cap.
+    secondWorkspace: true,
   },
   {
     organisationName: 'Karoo Logistics',
@@ -122,6 +136,106 @@ const FIXTURES: Fixture[] = [
     planKey: 'trial',
   },
 ];
+
+/**
+ * A second workspace, with a collection whose key collides with one in `general`, and a
+ * read-only share back into `general`.
+ *
+ * Without this, nothing locally has more than one workspace, so every cross-workspace
+ * path — the metadata filter, the share ceiling, the agent-grant intersection, the
+ * trigger predicate — is exercised only by tests and never by anyone clicking around.
+ * The leak channels stay theoretical, which is exactly how one of them survives.
+ *
+ * Goes through `SchemaManager` rather than raw SQL for the same reason `TemplateInstaller`
+ * does: a collection seeded by hand is not a collection the product made, and it would
+ * drift from one the moment the DDL changed.
+ */
+async function seedSecondWorkspace(
+  entry: TenantRegistryEntry,
+  actorId: string,
+): Promise<{ workspaceKey: string; sharedCollection: string }> {
+  const runtime = toTenantRuntime(entry);
+  const connections = new TenantConnectionManager({
+    credentialsProvider: new SecretsManagerCredentialsProvider(),
+    maxConnectionsPerPool: 2,
+  });
+
+  try {
+    // Short TTL: this creates collections in a loop and must see each one immediately.
+    const metadata = new MetadataCache({ ttlMs: 1 });
+    const schema = new SchemaManager({ connections, metadata, logger });
+    const context = { actor: { type: 'user' as const, id: actorId } };
+    const mutation = { actorId };
+
+    // Check-then-create, not create-and-recover. `createWorkspace` allocates a *fresh*
+    // key through `uniqueKey`, so a second seed run would happily make `operations_2`
+    // rather than failing — and the seeder's whole contract is that re-running converges
+    // on the same fixtures instead of accumulating them. Same reasoning, and the same
+    // shape, as `TemplateInstaller`.
+    const client = await connections.connect(runtime);
+    let workspaceKey: string;
+    try {
+      const existing = await client.query<{ key: string }>(
+        `SELECT key FROM core.workspaces WHERE NOT is_default ORDER BY id LIMIT 1`,
+      );
+      const found = existing.rows[0]?.key;
+
+      if (found) {
+        workspaceKey = found;
+      } else {
+        await client.query('BEGIN');
+        try {
+          const created = await createWorkspace(client, runtime, { name: 'Operations' }, mutation);
+          await client.query('COMMIT');
+          workspaceKey = created.key;
+        } catch (error) {
+          await client.query('ROLLBACK');
+          throw error;
+        }
+      }
+    } finally {
+      client.release();
+    }
+
+    const db = boundQueryable(connections, runtime);
+    const defaultScope = await resolveSystemScope(db, runtime);
+    const opsRow = await db.query<{ id: string }>(
+      `SELECT id::text AS id FROM core.workspaces WHERE key = $1`,
+      [workspaceKey],
+    );
+    const opsScope = await resolveSystemScope(db, runtime, Number(opsRow.rows[0]?.id));
+
+    // The same key in both workspaces — the property per-workspace keys exist for.
+    for (const scope of [defaultScope, opsScope]) {
+      const already = await schema.listCollections(scope);
+      if (already.some((collection) => collection.key === 'customers')) continue;
+      await schema.createCollection(
+        scope,
+        CreateCollectionSchema.parse({
+          name: 'Customers',
+          fields: [{ name: 'Company', type: 'text' }],
+        }),
+        context,
+      );
+    }
+
+    // One read-only share, so the AND rule has something to bite on locally.
+    const shared = await schema.getCollection(opsScope, 'customers');
+    await grantShare(
+      db,
+      {
+        collectionId: shared.id,
+        granteeWorkspaceId: defaultScope.workspaceId,
+        canRead: true,
+      },
+      mutation,
+    ).catch(() => undefined);
+
+    return { workspaceKey, sharedCollection: shared.key };
+  } finally {
+    await connections.drain();
+  }
+}
 
 // ---------------------------------------------------------------------------
 // DynamoDB Local: create the control-plane tables CDK would create in AWS.
@@ -468,6 +582,10 @@ async function main(): Promise<void> {
       .create(tenant)
       .catch(() => controlPlane.tenantRegistry.patch(organisationId, tenant));
 
+    const extras = fixture.secondWorkspace
+      ? await seedSecondWorkspace(tenant, fixture.userId)
+      : undefined;
+
     tokens[fixture.userId] = await issuer.issue({
       userId: fixture.userId,
       email: fixture.email,
@@ -484,6 +602,9 @@ async function main(): Promise<void> {
       name: fixture.organisationName,
       database: databaseName,
       migrations: applied.length,
+      ...(extras
+        ? { second_workspace: extras.workspaceKey, shared_collection: extras.sharedCollection }
+        : {}),
     });
   }
 

@@ -19,7 +19,7 @@
  */
 import type { PoolClient } from 'pg';
 import type { Logger } from '@bmscore/shared';
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import type { TenantConnectionManager } from '@bmscore/tenant-db';
 import {
   CollectionInUseError,
@@ -65,6 +65,19 @@ export interface SchemaManagerOptions {
 /** Why a managed index exists — `core.managed_indexes.reason` (plan.md §18). */
 type IndexReason = 'unique_field' | 'relationship_target';
 
+/**
+ * Schema changes, scoped to a workspace.
+ *
+ * One rule governs every method here, and it is worth stating once because the two halves
+ * differ: **metadata reads follow shares; DDL follows ownership.**
+ *
+ * `listCollections` and `getCollection` go through `MetadataCache`, so they show a
+ * collection shared in from another workspace — you need its fields to render its
+ * records. Everything that changes a schema loads collections filtered to
+ * `scope.workspaceId` instead, so a share can never be used to add a field to, rename or
+ * drop somebody else's collection. Sharing grants access to *records*; the shape of the
+ * collection stays the owning workspace's business.
+ */
 export class SchemaManager {
   private readonly connections: TenantConnectionManager;
   private readonly metadata: MetadataCache;
@@ -80,12 +93,12 @@ export class SchemaManager {
   // Reads
   // -------------------------------------------------------------------------
 
-  async listCollections(runtime: TenantRuntime): Promise<CollectionMetadata[]> {
-    return this.metadata.list(runtime, boundQueryable(this.connections, runtime));
+  async listCollections(scope: WorkspaceScope): Promise<CollectionMetadata[]> {
+    return this.metadata.list(scope, boundQueryable(this.connections, scope.runtime));
   }
 
-  async getCollection(runtime: TenantRuntime, collectionKey: string): Promise<CollectionMetadata> {
-    return this.metadata.get(runtime, boundQueryable(this.connections, runtime), collectionKey);
+  async getCollection(scope: WorkspaceScope, collectionKey: string): Promise<CollectionMetadata> {
+    return this.metadata.get(scope, boundQueryable(this.connections, scope.runtime), collectionKey);
   }
 
   // -------------------------------------------------------------------------
@@ -93,12 +106,16 @@ export class SchemaManager {
   // -------------------------------------------------------------------------
 
   async createCollection(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     input: CreateCollectionInput,
     context: MutationContext,
   ): Promise<CollectionMetadata> {
-    const created = await withTransaction(this.connections, runtime, async (client) => {
-      const existing = await loadCollections(client);
+    const created = await withTransaction(this.connections, scope.runtime, async (client) => {
+      // Own workspace only, twice over. Keys are unique per workspace, so allocating
+      // against the whole tenant would suffix `customers_2` onto a workspace that has no
+      // `customers`; and a collection may only ever be created in the workspace the
+      // caller is in.
+      const existing = await loadCollections(client, { workspaceId: scope.workspaceId });
       const takenKeys = new Set(existing.map((collection) => collection.key));
 
       const key = uniqueKey(slugify(input.name), takenKeys);
@@ -106,9 +123,9 @@ export class SchemaManager {
       const physicalTable = collectionTableName(id);
 
       await client.query(
-        `INSERT INTO core.collections (id, key, name, description, physical_table)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [id, key, input.name, input.description ?? null, physicalTable],
+        `INSERT INTO core.collections (id, workspace_id, key, name, description, physical_table)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [id, scope.workspaceId, key, input.name, input.description ?? null, physicalTable],
       );
 
       // The five system columns every collection carries. They are fixed, so their
@@ -125,6 +142,7 @@ export class SchemaManager {
 
       const collection: CollectionMetadata = {
         id,
+        workspaceId: scope.workspaceId,
         key,
         name: input.name,
         description: input.description ?? null,
@@ -158,10 +176,10 @@ export class SchemaManager {
       return collection;
     });
 
-    this.metadata.invalidate(runtime.tenantId);
+    this.metadata.invalidate(scope.runtime.tenantId);
     this.logger?.info('collection created', {
-      tenant_id: runtime.tenantId,
-      organisation_id: runtime.organisationId,
+      tenant_id: scope.runtime.tenantId,
+      organisation_id: scope.runtime.organisationId,
       collection_key: created.key,
       physical_table: created.physicalTable,
     });
@@ -172,13 +190,13 @@ export class SchemaManager {
   }
 
   async renameCollection(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collectionKey: string,
     input: RenameInput,
     context: MutationContext,
   ): Promise<CollectionMetadata> {
-    await withTransaction(this.connections, runtime, async (client) => {
-      const collection = await this.requireCollection(client, collectionKey);
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const collection = await this.requireCollection(client, scope, collectionKey);
 
       await client.query(
         `UPDATE core.collections
@@ -204,17 +222,17 @@ export class SchemaManager {
       });
     });
 
-    this.metadata.invalidate(runtime.tenantId);
-    return this.getCollection(runtime, collectionKey);
+    this.metadata.invalidate(scope.runtime.tenantId);
+    return this.getCollection(scope, collectionKey);
   }
 
   async deleteCollection(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collectionKey: string,
     context: MutationContext,
   ): Promise<void> {
-    await withTransaction(this.connections, runtime, async (client) => {
-      const all = await loadCollections(client);
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const all = await loadCollections(client, { workspaceId: scope.workspaceId });
       const collection = all.find((candidate) => candidate.key === collectionKey);
       if (!collection) throw new CollectionNotFoundError(collectionKey);
 
@@ -263,10 +281,10 @@ export class SchemaManager {
       });
     });
 
-    this.metadata.invalidate(runtime.tenantId);
+    this.metadata.invalidate(scope.runtime.tenantId);
     this.logger?.info('collection deleted', {
-      tenant_id: runtime.tenantId,
-      organisation_id: runtime.organisationId,
+      tenant_id: scope.runtime.tenantId,
+      organisation_id: scope.runtime.organisationId,
       collection_key: collectionKey,
     });
   }
@@ -288,12 +306,12 @@ export class SchemaManager {
    * install pass back over it harmlessly.
    */
   async createDefaultView(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collectionKey: string,
     context: MutationContext,
   ): Promise<ViewMetadata> {
-    return withTransaction(this.connections, runtime, async (client) => {
-      const collection = await this.requireCollection(client, collectionKey);
+    return withTransaction(this.connections, scope.runtime, async (client) => {
+      const collection = await this.requireCollection(client, scope, collectionKey);
 
       const inserted = await client.query<ViewRow>(
         `INSERT INTO core.views (collection_id, key, name, view_type, definition)
@@ -332,16 +350,16 @@ export class SchemaManager {
   // -------------------------------------------------------------------------
 
   async addField(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collectionKey: string,
     input: NewFieldInput,
     context: MutationContext,
   ): Promise<FieldMetadata> {
     const { field, collection, needsConcurrentIndex } = await withTransaction(
       this.connections,
-      runtime,
+      scope.runtime,
       async (client) => {
-        const all = await loadCollections(client);
+        const all = await loadCollections(client, { workspaceId: scope.workspaceId });
         const target = all.find((candidate) => candidate.key === collectionKey);
         if (!target) throw new CollectionNotFoundError(collectionKey);
 
@@ -372,24 +390,24 @@ export class SchemaManager {
       },
     );
 
-    this.metadata.invalidate(runtime.tenantId);
+    this.metadata.invalidate(scope.runtime.tenantId);
 
     if (needsConcurrentIndex) {
-      await this.createUniqueIndexConcurrently(runtime, collection, field);
+      await this.createUniqueIndexConcurrently(scope, collection, field);
     }
 
     return field;
   }
 
   async renameField(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collectionKey: string,
     fieldKey: string,
     input: RenameInput,
     context: MutationContext,
   ): Promise<FieldMetadata> {
-    await withTransaction(this.connections, runtime, async (client) => {
-      const collection = await this.requireCollection(client, collectionKey);
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const collection = await this.requireCollection(client, scope, collectionKey);
       const field = fieldByKey(collection, fieldKey);
       if (!field) throw new FieldNotFoundError(fieldKey, collectionKey);
 
@@ -408,21 +426,21 @@ export class SchemaManager {
       });
     });
 
-    this.metadata.invalidate(runtime.tenantId);
-    const refreshed = await this.getCollection(runtime, collectionKey);
+    this.metadata.invalidate(scope.runtime.tenantId);
+    const refreshed = await this.getCollection(scope, collectionKey);
     const field = fieldByKey(refreshed, fieldKey);
     if (!field) throw new FieldNotFoundError(fieldKey, collectionKey);
     return field;
   }
 
   async deleteField(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collectionKey: string,
     fieldKey: string,
     context: MutationContext,
   ): Promise<void> {
-    await withTransaction(this.connections, runtime, async (client) => {
-      const collection = await this.requireCollection(client, collectionKey);
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const collection = await this.requireCollection(client, scope, collectionKey);
       const field = fieldByKey(collection, fieldKey);
       if (!field) throw new FieldNotFoundError(fieldKey, collectionKey);
 
@@ -459,7 +477,7 @@ export class SchemaManager {
       });
     });
 
-    this.metadata.invalidate(runtime.tenantId);
+    this.metadata.invalidate(scope.runtime.tenantId);
   }
 
   // -------------------------------------------------------------------------
@@ -468,9 +486,10 @@ export class SchemaManager {
 
   private async requireCollection(
     client: PoolClient,
+    scope: WorkspaceScope,
     collectionKey: string,
   ): Promise<CollectionMetadata> {
-    const all = await loadCollections(client);
+    const all = await loadCollections(client, { workspaceId: scope.workspaceId });
     const found = all.find((candidate) => candidate.key === collectionKey);
     if (!found) throw new CollectionNotFoundError(collectionKey);
     return found;
@@ -479,8 +498,17 @@ export class SchemaManager {
   /**
    * Creates one field: its physical storage, its metadata row and any index it earns.
    *
-   * `lookup` is the set of collections visible for relationship resolution — passed in
-   * rather than re-read so a collection being created can reference itself.
+   * `lookup` is the set of collections a relationship may point at — passed in rather
+   * than re-read so a collection being created can reference itself.
+   *
+   * **It is always the caller's own workspace, never a shared collection**, and that is
+   * a deliberate limitation rather than an oversight. A relationship field builds a
+   * junction table with hard `ON DELETE CASCADE` foreign keys between two `data.*`
+   * tables, and `loadLinks` reads the *target's* label column to render a link. A share
+   * is a revocable grant; a foreign key is not. Allowing a relationship across a share
+   * would mean revoking that share leaves Sales holding a cascading FK into a table it
+   * can no longer see, with label resolution still working — that is, it would make
+   * "revoking a share revokes access" false.
    */
   private async addFieldInTransaction(
     client: PoolClient,
@@ -640,11 +668,11 @@ export class SchemaManager {
    * the catalogue looking like a working index, so it is dropped explicitly here.
    */
   private async createUniqueIndexConcurrently(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collection: CollectionMetadata,
     field: FieldMetadata,
   ): Promise<void> {
-    const db = boundQueryable(this.connections, runtime);
+    const db = boundQueryable(this.connections, scope.runtime);
     const indexName = uniqueIndexName(collection.id, field.id);
     const statement = uniqueIndexStatement(collection, field, indexName, true);
 
@@ -672,7 +700,7 @@ export class SchemaManager {
         .catch(() => undefined);
 
       this.logger?.warn('concurrent unique index build failed', {
-        tenant_id: runtime.tenantId,
+        tenant_id: scope.runtime.tenantId,
         collection_key: collection.key,
         field_key: field.key,
         error,

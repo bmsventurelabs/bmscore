@@ -55,6 +55,14 @@ export interface FieldMetadata {
 
 export interface CollectionMetadata {
   id: number;
+  /**
+   * The workspace this collection belongs to.
+   *
+   * Carried on the metadata rather than looked up, because every reachability decision
+   * needs it and a second query to answer "whose is this?" would be one more place to
+   * forget. `ReachableSet` reads exactly this field plus `id`.
+   */
+  workspaceId: number;
   key: string;
   name: string;
   description: string | null;

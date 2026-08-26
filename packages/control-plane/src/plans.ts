@@ -45,6 +45,24 @@ export type PlanKey = z.infer<typeof PlanKeySchema>;
 export const PlanStatusSchema = z.enum(['active', 'trialing', 'downgraded']);
 export type PlanStatus = z.infer<typeof PlanStatusSchema>;
 
+/**
+ * What a plan caps.
+ *
+ * Every plan names a real number. There is no `null`, no `Infinity` and no "unlimited":
+ * a single comparison with no special case is worth more than a marketing word, and an
+ * uncapped tier is a capacity claim nobody has load tested. Raising `enterprise` is a
+ * one-line edit if a customer ever needs it.
+ *
+ * This is the first cap the platform actually enforces, and it enforces exactly one
+ * thing — how many workspaces a tenant may *create*. It is deliberately not a general
+ * quota system: the runtime-capacity gap (one tenant monopolising the worker fleet)
+ * belongs to `TenantExecutionPolicy` and is untouched by this.
+ */
+export interface PlanLimits {
+  /** Workspaces the tenant may create. Checked at creation only; never enforced retroactively. */
+  workspaces: number;
+}
+
 export interface PlanDefinition {
   key: PlanKey;
   name: string;
@@ -56,6 +74,8 @@ export interface PlanDefinition {
    * bootstrap, not of any tenant sitting on it.
    */
   capacityPolicy: CapacityPolicy;
+  /** What this plan caps. See {@link PlanLimits}. */
+  limits: PlanLimits;
   isTrial: boolean;
   /** Only meaningful when `isTrial`. Nothing enforces expiry yet — see the README gaps. */
   trialDays?: number;
@@ -67,6 +87,7 @@ export const SUBSCRIPTION_PLANS: Record<PlanKey, PlanDefinition> = {
     name: 'Trial',
     infraMode: 'shared',
     capacityPolicy: 'economy',
+    limits: { workspaces: 1 },
     isTrial: true,
     trialDays: 14,
   },
@@ -75,6 +96,7 @@ export const SUBSCRIPTION_PLANS: Record<PlanKey, PlanDefinition> = {
     name: 'Free',
     infraMode: 'shared',
     capacityPolicy: 'economy',
+    limits: { workspaces: 1 },
     isTrial: false,
   },
   starter: {
@@ -82,6 +104,7 @@ export const SUBSCRIPTION_PLANS: Record<PlanKey, PlanDefinition> = {
     name: 'Starter',
     infraMode: 'shared',
     capacityPolicy: 'economy',
+    limits: { workspaces: 3 },
     isTrial: false,
   },
   pro: {
@@ -89,6 +112,7 @@ export const SUBSCRIPTION_PLANS: Record<PlanKey, PlanDefinition> = {
     name: 'Pro',
     infraMode: 'dedicated',
     capacityPolicy: 'standard',
+    limits: { workspaces: 10 },
     isTrial: false,
   },
   enterprise: {
@@ -96,6 +120,7 @@ export const SUBSCRIPTION_PLANS: Record<PlanKey, PlanDefinition> = {
     name: 'Enterprise',
     infraMode: 'dedicated',
     capacityPolicy: 'enterprise',
+    limits: { workspaces: 50 },
     isTrial: false,
   },
 };

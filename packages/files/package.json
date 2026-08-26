@@ -23,6 +23,7 @@
     "@bmscore/shared": "workspace:*",
     "@bmscore/tenant-db": "workspace:*",
     "@bmscore/tenant-runtime": "workspace:*",
+    "@bmscore/workspaces": "workspace:*",
     "zod": "^4.4.3"
   },
   "devDependencies": {

@@ -22,6 +22,7 @@
     "@bmscore/tenant-db": "workspace:*",
     "@bmscore/tenant-runtime": "workspace:*",
     "@bmscore/workflows": "workspace:*",
+    "@bmscore/workspaces": "workspace:*",
     "@langchain/aws": "^1.4.4",
     "@langchain/core": "^1.2.9",
     "@langchain/langgraph": "^1.4.12",

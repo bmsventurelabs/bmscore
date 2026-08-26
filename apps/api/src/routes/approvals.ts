@@ -16,10 +16,11 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { boundQueryable } from '@bmscore/records';
 import type { AppContext } from '../context.js';
-import { resolveTenant } from '../tenant-access.js';
+import { resolveWorkspace } from '../tenant-access.js';
 
 interface OrgParams {
   organisationId: string;
+  workspaceKey: string;
 }
 interface ApprovalParams extends OrgParams {
   approvalId: string;
@@ -37,14 +38,19 @@ const DecideSchema = z.object({
 export const approvalRoutes = (context: AppContext): FastifyPluginAsync =>
   async function routes(fastify) {
     const auth = { preHandler: fastify.requireAuth };
-    const base = '/organisations/:organisationId/approvals';
+    const base = '/organisations/:organisationId/workspaces/:workspaceKey/approvals';
 
     fastify.get<{ Params: OrgParams; Querystring: ApprovalQuery }>(base, auth, async (request) => {
-      const { runtime } = await resolveTenant(context, request, request.params.organisationId);
-      const db = boundQueryable(context.connections, runtime);
+      const { scope } = await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
+      );
+      const db = boundQueryable(context.connections, scope.runtime);
 
       return {
-        approvals: await context.approvals.list(db, {
+        approvals: await context.approvals.list(db, scope.workspaceId, {
           ...(request.query.status ? { status: request.query.status } : {}),
           ...(request.query.limit ? { limit: Number(request.query.limit) } : {}),
         }),
@@ -55,18 +61,19 @@ export const approvalRoutes = (context: AppContext): FastifyPluginAsync =>
       `${base}/:approvalId/decide`,
       auth,
       async (request, reply) => {
-        const { runtime, actor } = await resolveTenant(
+        const { scope, actor } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
         );
-        const db = boundQueryable(context.connections, runtime);
+        const db = boundQueryable(context.connections, scope.runtime);
         const body = DecideSchema.parse(request.body);
 
         // Recorded first. If the enqueue below fails, the decision still stands and the
         // run stays parked — recoverable. The reverse order could resume a run against
         // a decision that was never persisted.
-        const result = await context.approvals.decide(db, Number(request.params.approvalId), {
+        const result = await context.approvals.decide(db, scope.workspaceId, Number(request.params.approvalId), {
           status: body.status,
           decidedBy: actor.id,
           ...(body.note ? { note: body.note } : {}),
@@ -75,8 +82,8 @@ export const approvalRoutes = (context: AppContext): FastifyPluginAsync =>
         if (result.workflowRunId !== null) {
           await context.eventPublisher.publish({
             type: 'workflow_resume',
-            tenantId: runtime.tenantId,
-            organisationId: runtime.organisationId,
+            tenantId: scope.tenantId,
+            organisationId: scope.organisationId,
             workflowRunId: result.workflowRunId,
             resume: {
               status: body.status,

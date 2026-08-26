@@ -19,6 +19,7 @@ import { fileRoutes } from './routes/files.js';
 import { organisationRoutes } from './routes/organisations.js';
 import { recordRoutes } from './routes/records.js';
 import { templateRoutes } from './routes/templates.js';
+import { workspaceRoutes } from './routes/workspaces.js';
 
 export async function buildApp(context: AppContext): Promise<FastifyInstance> {
   const fastify = Fastify({
@@ -62,6 +63,7 @@ export async function buildApp(context: AppContext): Promise<FastifyInstance> {
 
   await fastify.register(organisationRoutes(context), { prefix: '/api' });
   await fastify.register(dashboardRoutes(context), { prefix: '/api' });
+  await fastify.register(workspaceRoutes(context), { prefix: '/api' });
   await fastify.register(collectionRoutes(context), { prefix: '/api' });
   await fastify.register(recordRoutes(context), { prefix: '/api' });
   await fastify.register(fileRoutes(context), { prefix: '/api' });

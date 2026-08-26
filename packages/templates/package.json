@@ -22,7 +22,8 @@
     "@bmscore/shared": "workspace:*",
     "@bmscore/tenant-db": "workspace:*",
     "@bmscore/tenant-runtime": "workspace:*",
-    "@bmscore/workflows": "workspace:*"
+    "@bmscore/workflows": "workspace:*",
+    "@bmscore/workspaces": "workspace:*"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",

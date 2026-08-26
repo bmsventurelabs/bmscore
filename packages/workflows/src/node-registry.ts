@@ -16,7 +16,7 @@
  */
 import { interrupt } from '@langchain/langgraph';
 import type { Logger } from '@bmscore/shared';
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import type { TenantConnectionManager } from '@bmscore/tenant-db';
 import { ListQuerySchema, type Actor, type RecordEngine } from '@bmscore/records';
 import type { WorkflowStep } from './definition.js';
@@ -26,7 +26,7 @@ import type { WorkflowStateType } from './state.js';
 import type { AgentRunner, ApprovalDecision } from './types.js';
 
 export interface WorkflowNodeContext {
-  runtime: TenantRuntime;
+  scope: WorkspaceScope;
   runId: number;
   connections: TenantConnectionManager;
   recordEngine: RecordEngine;
@@ -57,7 +57,7 @@ export function buildNode(step: WorkflowStep, context: WorkflowNodeContext): Wor
     case 'record.find':
       return async () => {
         const page = await context.recordEngine.listRecords(
-          context.runtime,
+          context.scope,
           step.collection,
           ListQuerySchema.parse({ filters: step.filters, limit: step.limit }),
         );
@@ -67,7 +67,7 @@ export function buildNode(step: WorkflowStep, context: WorkflowNodeContext): Wor
     case 'record.create':
       return async (state) => {
         const record = await context.recordEngine.createRecord(
-          context.runtime,
+          context.scope,
           step.collection,
           resolveValues(step.values, scopeOf(state)),
           { actor: context.actor, requestId: context.requestId },
@@ -80,7 +80,7 @@ export function buildNode(step: WorkflowStep, context: WorkflowNodeContext): Wor
         const scope = scopeOf(state);
         const recordId = requireId(resolveValue(step.record_id, scope), step.id);
         const record = await context.recordEngine.updateRecord(
-          context.runtime,
+          context.scope,
           step.collection,
           recordId,
           resolveValues(step.values, scope),
@@ -104,7 +104,7 @@ export function buildNode(step: WorkflowStep, context: WorkflowNodeContext): Wor
         // already had rather than starting a fresh one.
         const result = await context.agents.run(
           {
-            runtime: context.runtime,
+            scope: context.scope,
             agentKey: step.agent_key,
             threadId: `workflow:${String(context.runId)}:${step.id}`,
             actor: context.actor,
@@ -140,10 +140,11 @@ export function buildNode(step: WorkflowStep, context: WorkflowNodeContext): Wor
 
         // Safe to repeat: this is the statement that reruns on every resume.
         await context.connections.query(
-          context.runtime,
+          context.scope.runtime,
           `INSERT INTO core.approvals
-             (workflow_run_id, step_id, title, description, status, requested_by, payload)
-           VALUES ($1, $2, $3, $4, 'pending', $5, $6::jsonb)
+             (workspace_id, workflow_run_id, step_id, title, description, status,
+              requested_by, payload)
+           VALUES ($7, $1, $2, $3, $4, 'pending', $5, $6::jsonb)
            ON CONFLICT (workflow_run_id, step_id) WHERE workflow_run_id IS NOT NULL
            DO NOTHING`,
           [
@@ -153,6 +154,7 @@ export function buildNode(step: WorkflowStep, context: WorkflowNodeContext): Wor
             description,
             context.actor.id,
             JSON.stringify({ step_id: step.id }),
+            context.scope.workspaceId,
           ],
         );
 
@@ -177,7 +179,7 @@ export function buildNode(step: WorkflowStep, context: WorkflowNodeContext): Wor
         // The wait row *is* the durable state: no process stays in memory while a
         // workflow waits (plan.md lines 1497-1509). Safe to repeat, as above.
         await context.connections.query(
-          context.runtime,
+          context.scope.runtime,
           `INSERT INTO core.workflow_waits
              (workflow_run_id, step_id, wait_type, wait_key, status, payload)
            VALUES ($1, $2, 'record', $3, 'waiting', $4::jsonb)
@@ -185,7 +187,7 @@ export function buildNode(step: WorkflowStep, context: WorkflowNodeContext): Wor
           [
             context.runId,
             step.id,
-            waitKey(step.collection, recordId, step.field),
+            waitKey(context.scope.workspaceId, step.collection, recordId, step.field),
             JSON.stringify({ equals: expected, field: step.field }),
           ],
         );
@@ -220,8 +222,22 @@ export function buildNode(step: WorkflowStep, context: WorkflowNodeContext): Wor
 }
 
 /** The key a `record.updated` event is matched against to wake a wait. */
-export function waitKey(collection: string, recordId: string, field: string): string {
-  return `${collection}:${recordId}:${field}`;
+/**
+ * The durable identity of one record wait.
+ *
+ * Prefixed with the workspace. Collection keys are unique *per workspace* rather than per
+ * tenant, and record ids are per-table `BIGSERIAL`s — so `collection:recordId` was only
+ * ever unique because keys were tenant-wide. Without the prefix, Sales `work_orders#5`
+ * and Operations `work_orders#5` would resolve to one another's waits, and
+ * `evaluateWaits` matches on a LIKE over exactly this string.
+ */
+export function waitKey(
+  workspaceId: number,
+  collection: string,
+  recordId: string,
+  field: string,
+): string {
+  return `${String(workspaceId)}:${collection}:${recordId}:${field}`;
 }
 
 function requireId(value: unknown, stepId: string): string {

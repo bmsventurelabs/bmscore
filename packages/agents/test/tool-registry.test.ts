@@ -51,7 +51,7 @@ beforeAll(async () => {
   const recordEngine = new RecordEngine({ connections: tenant.connections, metadata });
 
   const workOrders = await schema.createCollection(
-    tenant.runtime,
+    tenant.scope,
     CreateCollectionSchema.parse({
       name: 'Work Orders',
       fields: [
@@ -64,7 +64,7 @@ beforeAll(async () => {
   );
 
   const assets = await schema.createCollection(
-    tenant.runtime,
+    tenant.scope,
     CreateCollectionSchema.parse({
       name: 'Assets',
       fields: [{ name: 'Asset Name', type: 'text' }],
@@ -74,7 +74,7 @@ beforeAll(async () => {
 
   // The collection the agent is never granted. Everything about it must stay invisible.
   const payroll = await schema.createCollection(
-    tenant.runtime,
+    tenant.scope,
     CreateCollectionSchema.parse({
       name: 'Payroll',
       fields: [
@@ -86,20 +86,20 @@ beforeAll(async () => {
   );
 
   await recordEngine.createRecord(
-    tenant.runtime,
+    tenant.scope,
     'work_orders',
     { title: 'Chiller leaking', status: 'Open', priority: 'Critical' },
     context,
   );
   await recordEngine.createRecord(
-    tenant.runtime,
+    tenant.scope,
     'work_orders',
     { title: 'Replace tubes', status: 'Open', priority: 'Low' },
     context,
   );
-  await recordEngine.createRecord(tenant.runtime, 'assets', { asset_name: 'Chiller A' }, context);
+  await recordEngine.createRecord(tenant.scope, 'assets', { asset_name: 'Chiller A' }, context);
   await recordEngine.createRecord(
-    tenant.runtime,
+    tenant.scope,
     'payroll',
     { employee: 'Thandi', salary: 642000 },
     context,
@@ -129,7 +129,7 @@ beforeAll(async () => {
   expect(payroll.id).toBeGreaterThan(0);
 
   tools = buildTools({
-    runtime: tenant.runtime,
+    scope: tenant.scope,
     permissions,
     recordEngine,
     metadata,
@@ -274,7 +274,7 @@ describe('workflow tools', () => {
     );
 
     const built = buildTools({
-      runtime: tenant.runtime,
+      scope: tenant.scope,
       permissions,
       recordEngine: new RecordEngine({
         connections: tenant.connections,

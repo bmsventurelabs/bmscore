@@ -21,6 +21,7 @@
     "@bmscore/shared": "workspace:*",
     "@bmscore/tenant-db": "workspace:*",
     "@bmscore/tenant-runtime": "workspace:*",
+    "@bmscore/workspaces": "workspace:*",
     "lru-cache": "^11.5.2",
     "pg": "^8.23.0",
     "zod": "^4.4.3"

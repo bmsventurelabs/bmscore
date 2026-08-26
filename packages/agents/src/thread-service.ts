@@ -11,6 +11,7 @@ import { NotFoundError } from '@bmscore/shared';
 import type { Logger } from '@bmscore/shared';
 import { newId } from '@bmscore/shared';
 import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import type { TenantConnectionManager } from '@bmscore/tenant-db';
 import { boundQueryable, type Queryable } from '@bmscore/records';
 import type { AgentThread, CreateThreadInput } from './types.js';
@@ -66,19 +67,21 @@ export class ThreadService {
    * inside a tenant as well as between tenants.
    */
   async listThreads(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     agentKey: string,
     userId: string,
   ): Promise<AgentThread[]> {
-    const result = await this.db(runtime).query<ThreadRow>(
-      `${SELECT_THREADS} WHERE a.key = $1 AND t.created_by = $2 ORDER BY t.updated_at DESC LIMIT 100`,
-      [agentKey, userId],
+    const result = await this.db(scope.runtime).query<ThreadRow>(
+      `${SELECT_THREADS}
+        WHERE a.key = $1 AND t.created_by = $2 AND t.workspace_id = $3
+        ORDER BY t.updated_at DESC LIMIT 100`,
+      [agentKey, userId, scope.workspaceId],
     );
     return result.rows.map(toThread);
   }
 
   async createThread(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     agentKey: string,
     userId: string,
     input: CreateThreadInput,
@@ -87,12 +90,13 @@ export class ThreadService {
     // guessable, and does not leak how many conversations a tenant has had.
     const externalThreadId = newId();
 
-    const result = await this.db(runtime).query<ThreadRow>(
-      `INSERT INTO core.agent_threads (agent_id, external_thread_id, title, created_by)
-       SELECT id, $2, $3, $4 FROM core.agents WHERE key = $1
+    const result = await this.db(scope.runtime).query<ThreadRow>(
+      `INSERT INTO core.agent_threads
+         (workspace_id, agent_id, external_thread_id, title, created_by)
+       SELECT $5, id, $2, $3, $4 FROM core.agents WHERE key = $1 AND workspace_id = $5
        RETURNING id::text AS id, agent_id::text AS agent_id, external_thread_id,
                  title, created_by, status, created_at, updated_at`,
-      [agentKey, externalThreadId, input.title ?? null, userId],
+      [agentKey, externalThreadId, input.title ?? null, userId, scope.workspaceId],
     );
 
     const row = result.rows[0];
@@ -100,7 +104,7 @@ export class ThreadService {
     if (!row) throw new NotFoundError(`No such agent: "${agentKey}"`);
 
     this.logger?.debug('agent thread created', {
-      tenant_id: runtime.tenantId,
+      tenant_id: scope.runtime.tenantId,
       agent_key: agentKey,
     });
     return toThread(row);
@@ -112,16 +116,22 @@ export class ThreadService {
    * The ownership check is the security boundary for the streaming route: a thread id
    * from the URL is never proof of anything, exactly as a browser-supplied organisation
    * id is not (plan.md line 328).
+   *
+   * The workspace predicate matters here more than anywhere else in this file. Thread
+   * ids arrive from the *client*, so without it a id copied out of another workspace
+   * would resolve on the strength of the agent key and the owner alone.
    */
   async requireOwnedThread(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     agentKey: string,
     threadId: string,
     userId: string,
   ): Promise<AgentThread> {
-    const result = await this.db(runtime).query<ThreadRow>(
-      `${SELECT_THREADS} WHERE a.key = $1 AND t.external_thread_id = $2 AND t.created_by = $3`,
-      [agentKey, threadId, userId],
+    const result = await this.db(scope.runtime).query<ThreadRow>(
+      `${SELECT_THREADS}
+        WHERE a.key = $1 AND t.external_thread_id = $2 AND t.created_by = $3
+          AND t.workspace_id = $4`,
+      [agentKey, threadId, userId, scope.workspaceId],
     );
 
     const row = result.rows[0];
@@ -131,17 +141,17 @@ export class ThreadService {
 
   /** Bumps `updated_at` so the thread list orders by recency, and titles it if unnamed. */
   async touchThread(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     threadId: string,
     firstMessage?: string,
   ): Promise<void> {
     const title = firstMessage ? firstMessage.slice(0, 120) : null;
-    await this.db(runtime).query(
+    await this.db(scope.runtime).query(
       `UPDATE core.agent_threads
           SET updated_at = now(),
               title = COALESCE(title, $2)
-        WHERE external_thread_id = $1`,
-      [threadId, title],
+        WHERE external_thread_id = $1 AND workspace_id = $3`,
+      [threadId, title, scope.workspaceId],
     );
   }
 }

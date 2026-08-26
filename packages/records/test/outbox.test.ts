@@ -68,7 +68,7 @@ beforeAll(async () => {
   });
 
   vehicles = await schema.createCollection(
-    tenant.runtime,
+    tenant.scope,
     CreateCollectionSchema.parse({
       name: 'Vehicles',
       fields: [
@@ -87,19 +87,19 @@ afterAll(async () => {
 describe('mutations produce events', () => {
   it('writes one outbox row per mutation and publishes it', async () => {
     const created = await records.createRecord(
-      tenant.runtime,
+      tenant.scope,
       vehicles.key,
       { registration: 'CA 111-111', status: 'active' },
       context,
     );
     await records.updateRecord(
-      tenant.runtime,
+      tenant.scope,
       vehicles.key,
       created.id,
       { status: 'in_repair' },
       context,
     );
-    await records.deleteRecord(tenant.runtime, vehicles.key, created.id, context);
+    await records.deleteRecord(tenant.scope, vehicles.key, created.id, context);
 
     const rows = await outboxRows();
     expect(rows.map((row) => row.event_type)).toEqual([
@@ -136,7 +136,7 @@ describe('atomicity', () => {
     // A required field left unset fails inside the transaction, after the metadata
     // lookup and before commit.
     await expect(
-      records.createRecord(tenant.runtime, vehicles.key, { status: 'active' }, context),
+      records.createRecord(tenant.scope, vehicles.key, { status: 'active' }, context),
     ).rejects.toThrow();
 
     expect((await outboxRows()).length).toBe(before);
@@ -148,7 +148,7 @@ describe('publish failure', () => {
     publisher.failNext = true;
 
     const created = await records.createRecord(
-      tenant.runtime,
+      tenant.scope,
       vehicles.key,
       { registration: 'CA 222-222', status: 'active' },
       context,
@@ -161,7 +161,7 @@ describe('publish failure', () => {
     expect(row?.status).toBe('pending');
 
     // And the record itself is really there — the write was never in doubt.
-    const readBack = await records.getRecord(tenant.runtime, vehicles.key, created.id);
+    const readBack = await records.getRecord(tenant.scope, vehicles.key, created.id);
     expect(readBack.fields.registration).toBe('CA 222-222');
   });
 });

@@ -9,6 +9,8 @@
  */
 import { ConflictError, NotFoundError } from '@bmscore/shared';
 import type { Queryable } from '@bmscore/records';
+import type { WorkspaceScope } from '@bmscore/workspaces';
+import { validateReferences } from './validate-references.js';
 import {
   TriggerConfigSchema,
   WorkflowDefinitionSchema,
@@ -79,17 +81,25 @@ function toSummary(row: RawWorkflow): WorkflowSummary {
   };
 }
 
-export async function listWorkflows(db: Queryable): Promise<WorkflowSummary[]> {
+export async function listWorkflows(
+  db: Queryable,
+  workspaceId: number,
+): Promise<WorkflowSummary[]> {
   const result = await db.query<RawWorkflow>(
-    `SELECT ${WORKFLOW_COLUMNS} FROM core.workflows ORDER BY name`,
+    `SELECT ${WORKFLOW_COLUMNS} FROM core.workflows WHERE workspace_id = $1 ORDER BY name`,
+    [workspaceId],
   );
   return result.rows.map(toSummary);
 }
 
-export async function getWorkflowByKey(db: Queryable, key: string): Promise<WorkflowSummary> {
+export async function getWorkflowByKey(
+  db: Queryable,
+  key: string,
+  workspaceId: number,
+): Promise<WorkflowSummary> {
   const result = await db.query<RawWorkflow>(
-    `SELECT ${WORKFLOW_COLUMNS} FROM core.workflows WHERE key = $1`,
-    [key],
+    `SELECT ${WORKFLOW_COLUMNS} FROM core.workflows WHERE key = $1 AND workspace_id = $2`,
+    [key, workspaceId],
   );
   const row = result.rows[0];
   if (!row) throw new NotFoundError(`No such workflow: "${key}"`);
@@ -98,14 +108,17 @@ export async function getWorkflowByKey(db: Queryable, key: string): Promise<Work
 
 export async function createWorkflow(
   db: Queryable,
+  workspaceId: number,
   input: { key: string; name: string; description?: string | null },
 ): Promise<WorkflowSummary> {
   const result = await db.query<RawWorkflow>(
-    `INSERT INTO core.workflows (key, name, description)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (key) DO NOTHING
+    // The conflict target follows the constraint: keys are unique per workspace, so two
+    // departments may each have a `dispatch` workflow.
+    `INSERT INTO core.workflows (workspace_id, key, name, description)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (workspace_id, key) DO NOTHING
      RETURNING ${WORKFLOW_COLUMNS}`,
-    [input.key, input.name, input.description ?? null],
+    [workspaceId, input.key, input.name, input.description ?? null],
   );
 
   const row = result.rows[0];
@@ -163,12 +176,35 @@ export async function saveDraft(
   };
 }
 
-/** Makes a version live. */
+/**
+ * Makes a version live.
+ *
+ * Validates the definition's references first — see `validate-references.ts` for why this
+ * happens at publish rather than at save.
+ *
+ * `scope` is **required**, deliberately. It was briefly optional, so that a caller with
+ * no user context need not fabricate one, and that immediately bit: an existing caller
+ * passing a stray fourth argument had it silently absorbed, and validation then ran
+ * against a workspace of `undefined` and rejected everything. An optional parameter that
+ * quietly skips a security check is the same shape of mistake as an optional
+ * `workspaceId` on `TenantRuntime` — it makes the check something you can forget rather
+ * than something you must decide.
+ */
 export async function publishVersion(
   db: Queryable,
   workflowId: number,
   version: number,
+  scope: WorkspaceScope,
 ): Promise<void> {
+  const pending = await db.query<{ definition: unknown }>(
+    `SELECT definition FROM core.workflow_versions WHERE workflow_id = $1 AND version = $2`,
+    [workflowId, version],
+  );
+  const definition = pending.rows[0]?.definition;
+  if (definition) {
+    await validateReferences(db, scope, WorkflowDefinitionSchema.parse(definition));
+  }
+
   const result = await db.query(
     `UPDATE core.workflows w
         SET current_version = $2, updated_at = now()
@@ -188,8 +224,9 @@ export async function publishVersion(
 export async function getPublishedDefinition(
   db: Queryable,
   workflowKey: string,
+  workspaceId: number,
 ): Promise<{ workflow: WorkflowSummary; version: number; definition: WorkflowDefinition }> {
-  const workflow = await getWorkflowByKey(db, workflowKey);
+  const workflow = await getWorkflowByKey(db, workflowKey, workspaceId);
 
   if (workflow.currentVersion === null) {
     throw new ConflictError(
@@ -348,6 +385,7 @@ export async function deleteTrigger(db: Queryable, triggerId: number): Promise<v
  */
 export async function findMatchingTriggers(
   db: Queryable,
+  workspaceId: number,
   eventType: string,
   collection: string,
   changedFields: readonly string[],
@@ -356,7 +394,8 @@ export async function findMatchingTriggers(
     `SELECT ${TRIGGER_COLUMNS}
        FROM core.workflow_triggers t
        JOIN core.workflows w ON w.id = t.workflow_id
-      WHERE t.is_enabled
+      WHERE w.workspace_id = $4
+        AND t.is_enabled
         AND w.is_enabled
         AND w.current_version IS NOT NULL
         AND t.trigger_type = $1
@@ -371,7 +410,7 @@ export async function findMatchingTriggers(
           )
         )
       ORDER BY t.id`,
-    [eventType, collection, [...changedFields]],
+    [eventType, collection, [...changedFields], workspaceId],
   );
 
   return result.rows.map(toTrigger);

@@ -15,7 +15,7 @@ import type { Role } from '@bmscore/control-plane';
 import { isTemplateKey, listTemplates, type TemplateKey } from '@bmscore/templates';
 import { BadRequestError, ConflictError } from '@bmscore/shared';
 import type { AppContext } from '../context.js';
-import { resolveTenant } from '../tenant-access.js';
+import { resolveDefaultWorkspace } from '../tenant-access.js';
 import { requireUser } from '../plugins/auth.js';
 import { startTemplateInstallation } from '../services/template-installation.js';
 
@@ -92,7 +92,10 @@ export const templateRoutes = (context: AppContext): FastifyPluginAsync =>
 
         // Requires an *active* tenant — the default `allowStatuses` — because the
         // installer connects to the tenant database directly.
-        const { runtime } = await resolveTenant(
+        // Installs into the default workspace until this route takes a workspace
+        // segment of its own. Installing a template is the most powerful write in the
+        // product, so it is the first thing that should become workspace-addressed.
+        const { scope } = await resolveDefaultWorkspace(
           context,
           request,
           params.organisationId,
@@ -119,9 +122,10 @@ export const templateRoutes = (context: AppContext): FastifyPluginAsync =>
 
         const result = await startTemplateInstallation(context, {
           organisationId: params.organisationId,
-          tenantId: runtime.tenantId,
+          tenantId: scope.runtime.tenantId,
           templateKey,
-          runtime,
+          runtime: scope.runtime,
+          scope,
           requestedBy: user.userId,
         });
 

@@ -34,6 +34,7 @@
  */
 import { ForbiddenError } from '@bmscore/shared';
 import type { Queryable } from '@bmscore/records';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 
 export const AGENT_ACTIONS = ['read', 'create', 'update', 'delete'] as const;
 export type AgentAction = (typeof AGENT_ACTIONS)[number];
@@ -65,6 +66,7 @@ const LOAD_WORKFLOW_SQL = `
 
 const LOAD_SQL = `
   SELECT p.collection_id::text AS collection_id,
+         c.workspace_id::text  AS workspace_id,
          c.key                 AS collection_key,
          p.can_read,
          p.can_create,
@@ -174,13 +176,42 @@ export class PermissionSet {
   }
 }
 
+/**
+ * Resolves one agent's grants **within a workspace**.
+ *
+ * This is where the composition rule lives, and it is the single highest-risk thing in
+ * the workspace feature: **an agent grant and a workspace share are AND-ed, never OR-ed.**
+ *
+ *   - A collection in the agent's own workspace passes through at its stored grant.
+ *   - A collection in another workspace passes through only if a share names it, and
+ *     then only at `min(grant, share)`. An agent granted read *and write* on a
+ *     collection its workspace can see read-only gets read.
+ *   - A collection in another workspace with no share is **dropped entirely**, not
+ *     zeroed — so it never appears in `readableCollections()`, never reaches the system
+ *     prompt, and `list_collections` cannot mention it. Zeroing it would leave the key
+ *     visible and turn the tool list into an enumeration oracle.
+ *
+ * It happens here rather than in `assertCan` because `PermissionSet` would then have to
+ * carry the `ReachableSet` as state and every future construction site could omit it;
+ * and rather than in the tools because there are nine of them and `request_approval` has
+ * no collection to check, so the pattern would be inconsistent from the first day.
+ * `loadPermissions` has exactly one production caller, once per run, and one call site
+ * cannot be forgotten.
+ *
+ * The intersection is done at **run** time, not only when the grant was written, because
+ * a share can be revoked afterwards. `setPermissions` validates too, but that is there to
+ * give an administrator an error rather than a silent no-op; this is the security
+ * boundary.
+ */
 export async function loadPermissions(
   db: Queryable,
+  scope: WorkspaceScope,
   agentId: number,
   options: { canRequestApproval?: boolean } = {},
 ): Promise<PermissionSet> {
   const result = await db.query<{
     collection_id: string;
+    workspace_id: string;
     collection_key: string;
     can_read: boolean;
     can_create: boolean;
@@ -194,15 +225,32 @@ export async function loadPermissions(
     can_start: boolean;
   }>(LOAD_WORKFLOW_SQL, [agentId]);
 
-  return new PermissionSet(
-    result.rows.map((row) => ({
-      collectionId: Number(row.collection_id),
-      collectionKey: row.collection_key,
+  const grants: CollectionGrant[] = [];
+  for (const row of result.rows) {
+    const resource = {
+      id: Number(row.collection_id),
+      workspaceId: Number(row.workspace_id),
+    };
+
+    const effective = scope.reachable.intersect(resource, {
       canRead: row.can_read,
       canCreate: row.can_create,
       canUpdate: row.can_update,
       canDelete: row.can_delete,
-    })),
+    });
+
+    // Unreachable: dropped, not zeroed. See the note above.
+    if (!effective) continue;
+
+    grants.push({
+      collectionId: resource.id,
+      collectionKey: row.collection_key,
+      ...effective,
+    });
+  }
+
+  return new PermissionSet(
+    grants,
     workflows.rows.map((row) => ({
       workflowId: Number(row.workflow_id),
       workflowKey: row.workflow_key,

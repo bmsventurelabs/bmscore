@@ -13,6 +13,8 @@ import pg from 'pg';
 import { randomBytes } from 'node:crypto';
 import { createLogger } from '@bmscore/shared';
 import { runTenantMigrations, setupLangGraphPersistence } from '@bmscore/tenant-db';
+import { boundQueryable } from '@bmscore/records';
+import { resolveSystemScope, type WorkspaceScope } from '@bmscore/workspaces';
 import type { TenantRuntime } from '@bmscore/tenant-runtime';
 import { SecretsManagerCredentialsProvider, TenantConnectionManager } from '@bmscore/tenant-db';
 
@@ -29,6 +31,8 @@ const UNREACHABLE =
 
 export interface TestTenant {
   runtime: TenantRuntime;
+  /** The tenant's default workspace, resolved from the real database. */
+  scope: WorkspaceScope;
   connections: TenantConnectionManager;
   /** Direct client on the tenant database, for assertions about the real catalogue. */
   client: pg.Client;
@@ -111,8 +115,11 @@ export async function createTestTenant(label: string): Promise<TestTenant> {
     status: 'active',
   };
 
+  const scope = await resolveSystemScope(boundQueryable(connections, runtime), runtime);
+
   return {
     runtime,
+    scope,
     connections,
     client,
     databaseName,

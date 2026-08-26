@@ -47,12 +47,24 @@ importers:
       '@bmscore/control-plane':
         specifier: workspace:*
         version: link:packages/control-plane
+      '@bmscore/records':
+        specifier: workspace:*
+        version: link:packages/records
       '@bmscore/shared':
         specifier: workspace:*
         version: link:packages/shared
       '@bmscore/tenant-db':
         specifier: workspace:*
         version: link:packages/tenant-db
+      '@bmscore/tenant-runtime':
+        specifier: workspace:*
+        version: link:packages/tenant-runtime
+      '@bmscore/workflows':
+        specifier: workspace:*
+        version: link:packages/workflows
+      '@bmscore/workspaces':
+        specifier: workspace:*
+        version: link:packages/workspaces
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.9.0(jiti@2.7.0))
@@ -122,6 +134,9 @@ importers:
       '@bmscore/workflows':
         specifier: workspace:*
         version: link:../../packages/workflows
+      '@bmscore/workspaces':
+        specifier: workspace:*
+        version: link:../../packages/workspaces
       '@fastify/cors':
         specifier: ^11.3.0
         version: 11.3.0
@@ -177,6 +192,9 @@ importers:
       '@bmscore/workflows':
         specifier: workspace:*
         version: link:../../packages/workflows
+      '@bmscore/workspaces':
+        specifier: workspace:*
+        version: link:../../packages/workspaces
       pg:
         specifier: ^8.23.0
         version: 8.23.0
@@ -272,6 +290,9 @@ importers:
       '@bmscore/workflows':
         specifier: workspace:*
         version: link:../../packages/workflows
+      '@bmscore/workspaces':
+        specifier: workspace:*
+        version: link:../../packages/workspaces
     devDependencies:
       tsx:
         specifier: ^4.23.12
@@ -319,6 +340,9 @@ importers:
       '@bmscore/workflows':
         specifier: workspace:*
         version: link:../workflows
+      '@bmscore/workspaces':
+        specifier: workspace:*
+        version: link:../workspaces
       '@langchain/aws':
         specifier: ^1.4.4
         version: 1.4.4(@langchain/core@1.2.9)
@@ -410,6 +434,9 @@ importers:
         specifier: ^8.23.0
         version: 8.23.0
     devDependencies:
+      '@bmscore/workspaces':
+        specifier: workspace:*
+        version: link:../workspaces
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
@@ -437,6 +464,9 @@ importers:
       '@bmscore/tenant-runtime':
         specifier: workspace:*
         version: link:../tenant-runtime
+      '@bmscore/workspaces':
+        specifier: workspace:*
+        version: link:../workspaces
       zod:
         specifier: ^4.4.3
         version: 4.4.3
@@ -459,6 +489,9 @@ importers:
       '@bmscore/tenant-runtime':
         specifier: workspace:*
         version: link:../tenant-runtime
+      '@bmscore/workspaces':
+        specifier: workspace:*
+        version: link:../workspaces
       lru-cache:
         specifier: ^11.5.2
         version: 11.5.2
@@ -506,6 +539,9 @@ importers:
       '@bmscore/workflows':
         specifier: workspace:*
         version: link:../workflows
+      '@bmscore/workspaces':
+        specifier: workspace:*
+        version: link:../workspaces
     devDependencies:
       '@types/pg':
         specifier: ^8.23.1
@@ -578,6 +614,9 @@ importers:
       '@bmscore/tenant-runtime':
         specifier: workspace:*
         version: link:../tenant-runtime
+      '@bmscore/workspaces':
+        specifier: workspace:*
+        version: link:../workspaces
       '@langchain/langgraph':
         specifier: ^1.4.12
         version: 1.4.12(@langchain/core@1.2.9)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(svelte@5.56.10(@typescript-eslint/types@8.67.0))(zod@4.4.3)
@@ -591,6 +630,31 @@ importers:
         specifier: ^4.4.3
         version: 4.4.3
     devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@types/node@24.13.3)(vite@8.2.2(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12))
+
+  packages/workspaces:
+    dependencies:
+      '@bmscore/control-plane':
+        specifier: workspace:*
+        version: link:../control-plane
+      '@bmscore/shared':
+        specifier: workspace:*
+        version: link:../shared
+      '@bmscore/tenant-runtime':
+        specifier: workspace:*
+        version: link:../tenant-runtime
+      pg:
+        specifier: ^8.23.0
+        version: 8.23.0
+    devDependencies:
+      '@bmscore/tenant-db':
+        specifier: workspace:*
+        version: link:../tenant-db
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1

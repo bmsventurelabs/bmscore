@@ -14,6 +14,7 @@
  */
 import type { ControlPlane } from '@bmscore/control-plane';
 import { resolveSystemTenantRuntime } from '@bmscore/tenant-runtime';
+import { resolveSystemScope } from '@bmscore/workspaces';
 import type { Actor } from '@bmscore/records';
 import { boundQueryable } from '@bmscore/records';
 import { findMatchingTriggers } from '@bmscore/workflows';
@@ -52,21 +53,26 @@ async function handleRecordEvent(
 ): Promise<void> {
   const runtime = await runtimeFor(context.controlPlane, message.organisationId);
   const db = boundQueryable(context.connections, runtime);
+  // The worker has no user, so there is no membership to check — but it is still bound
+  // by the workspace's shares, because a workflow running unattended writes wherever its
+  // steps reach. The workspace comes from the event itself rather than being guessed:
+  // the mutation that produced it knew which workspace it was in.
+  const scope = await resolveSystemScope(db, runtime, message.payload.workspace_id);
   const { collection, record_id: recordId, fields } = message.payload;
 
-  const triggers = await findMatchingTriggers(db, message.eventType, collection, fields ?? []);
+  const triggers = await findMatchingTriggers(db, scope.workspaceId, message.eventType, collection, fields ?? []);
 
   for (const trigger of triggers) {
     const workflow = await context.connections.query<{ key: string }>(
       runtime,
-      `SELECT key FROM core.workflows WHERE id = $1`,
-      [trigger.workflowId],
+      `SELECT key FROM core.workflows WHERE id = $1 AND workspace_id = $2`,
+      [trigger.workflowId, scope.workspaceId],
     );
     const key = workflow.rows[0]?.key;
     if (!key) continue;
 
     const result = await context.workflows.startRun({
-      runtime,
+      scope,
       workflowKey: key,
       trigger: {
         type: message.eventType,
@@ -89,7 +95,7 @@ async function handleRecordEvent(
   }
 
   const resumed = await context.workflows.evaluateWaits(
-    runtime,
+    scope,
     { collection, recordId, ...(fields ? { fields } : {}) },
     SYSTEM_ACTOR,
   );
@@ -111,9 +117,11 @@ async function handleScheduleFire(
 ): Promise<void> {
   const runtime = await runtimeFor(context.controlPlane, message.organisationId);
 
-  const workflow = await context.connections.query<{ key: string }>(
+  // The workspace comes from the workflow the trigger belongs to — one extra column on a
+  // query that already had to run, rather than a guess.
+  const workflow = await context.connections.query<{ key: string; workspace_id: string }>(
     runtime,
-    `SELECT w.key
+    `SELECT w.key, w.workspace_id::text AS workspace_id
        FROM core.workflows w
        JOIN core.workflow_triggers t ON t.workflow_id = w.id
       WHERE t.id = $1 AND t.is_enabled AND w.is_enabled`,
@@ -131,8 +139,14 @@ async function handleScheduleFire(
     return;
   }
 
-  const result = await context.workflows.startRun({
+  const scope = await resolveSystemScope(
+    boundQueryable(context.connections, runtime),
     runtime,
+    Number(workflow.rows[0]?.workspace_id),
+  );
+
+  const result = await context.workflows.startRun({
+    scope,
     workflowKey: key,
     trigger: { type: 'schedule', scheduled_time: message.scheduledTime },
     actor: SYSTEM_ACTOR,
@@ -161,8 +175,29 @@ async function handleWorkflowResume(
 ): Promise<void> {
   const runtime = await runtimeFor(context.controlPlane, message.organisationId);
 
+  // Resolved through the run's own workflow, so a resume always lands in the workspace
+  // the run started in.
+  const db = boundQueryable(context.connections, runtime);
+  const owner = await db.query<{ workspace_id: string }>(
+    `SELECT w.workspace_id::text AS workspace_id
+       FROM core.workflow_runs r
+       JOIN core.workflows w ON w.id = r.workflow_id
+      WHERE r.id = $1`,
+    [message.workflowRunId],
+  );
+  const workspaceId = owner.rows[0]?.workspace_id;
+  if (!workspaceId) {
+    context.logger.info('resume for a workflow run that no longer exists', {
+      tenant_id: runtime.tenantId,
+      workflow_run_id: message.workflowRunId,
+    });
+    return;
+  }
+
+  const scope = await resolveSystemScope(db, runtime, Number(workspaceId));
+
   const status = await context.workflows.resumeRun(
-    runtime,
+    scope,
     message.workflowRunId,
     message.resume,
     SYSTEM_ACTOR,

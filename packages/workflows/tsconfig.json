@@ -22,6 +22,9 @@
     },
     {
       "path": "../tenant-runtime"
+    },
+    {
+      "path": "../workspaces"
     }
   ]
 }

@@ -200,6 +200,17 @@ export function buildFilter(
 }
 
 /** Relationship and file values live outside the row, so they filter by EXISTS. */
+/**
+ * Relationship (`links_to`) and file filters, which live in sidecar tables rather than a
+ * column on the row.
+ *
+ * **Why no workspace predicate appears here.** The junction table belongs to a field on
+ * `collection`, which the caller already resolved through a scope, and `SchemaManager`
+ * only ever lets a relationship point inside the owning workspace. So the target is
+ * reachable by construction and `links_to` cannot be used to probe another workspace's
+ * records. That premise is load-bearing: if cross-workspace relationships are ever
+ * allowed, this function needs a reachability check before it needs anything else.
+ */
 function buildSidecarFilter(field: FieldMetadata, filter: Filter, params: Params): string {
   if (field.fieldType === 'relationship') {
     const junction = qualified(DATA_SCHEMA, relationshipTableName(field.id));

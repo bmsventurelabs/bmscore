@@ -20,6 +20,7 @@
     "@bmscore/tenant-db": "workspace:*",
     "@bmscore/tenant-runtime": "workspace:*",
     "@bmscore/workflows": "workspace:*",
+    "@bmscore/workspaces": "workspace:*",
     "pg": "^8.23.0",
     "zod": "^4.4.3"
   },

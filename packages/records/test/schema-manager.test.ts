@@ -34,7 +34,7 @@ afterAll(async () => {
 describe('createCollection', () => {
   it('creates a real typed table, not an EAV or JSONB store', async () => {
     const collection = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({
         name: 'Vehicles',
         fields: [
@@ -85,7 +85,7 @@ describe('createCollection', () => {
 
     for (const name of hostile) {
       const collection = await schema.createCollection(
-        tenant.runtime,
+        tenant.scope,
         CreateCollectionSchema.parse({
           name,
           fields: [{ name, type: 'text' }],
@@ -104,18 +104,18 @@ describe('createCollection', () => {
     }
 
     // Nothing was dropped along the way.
-    const stillThere = await schema.getCollection(tenant.runtime, 'vehicles');
+    const stillThere = await schema.getCollection(tenant.scope, 'vehicles');
     expect(stillThere.key).toBe('vehicles');
   });
 
   it('numbers colliding keys instead of failing', async () => {
     const first = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({ name: 'Assets' }),
       context,
     );
     const second = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({ name: 'Assets' }),
       context,
     );
@@ -125,13 +125,13 @@ describe('createCollection', () => {
   });
 
   it('rolls the metadata back when the DDL fails', async () => {
-    const before = await schema.listCollections(tenant.runtime);
+    const before = await schema.listCollections(tenant.scope);
 
     // A single_select with no choices is rejected after the collection row and table
     // have already been written inside the transaction.
     await expect(
       schema.createCollection(
-        tenant.runtime,
+        tenant.scope,
         CreateCollectionSchema.parse({
           name: 'Broken',
           fields: [{ name: 'Choice', type: 'single_select', options: { choices: [] } }],
@@ -141,7 +141,7 @@ describe('createCollection', () => {
     ).rejects.toThrow();
 
     metadata.invalidate(tenant.runtime.tenantId);
-    const after = await schema.listCollections(tenant.runtime);
+    const after = await schema.listCollections(tenant.scope);
     expect(after.length).toBe(before.length);
     expect(after.find((collection) => collection.name === 'Broken')).toBeUndefined();
   });
@@ -150,7 +150,7 @@ describe('createCollection', () => {
 describe('fields', () => {
   it('adds a column to an existing collection without touching its data', async () => {
     const collection = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({ name: 'Sites', fields: [{ name: 'Label', type: 'text' }] }),
       context,
     );
@@ -160,7 +160,7 @@ describe('fields', () => {
     );
 
     const added = await schema.addField(
-      tenant.runtime,
+      tenant.scope,
       collection.key,
       NewFieldSchema.parse({ name: 'Opened', type: 'date' }),
       context,
@@ -179,7 +179,7 @@ describe('fields', () => {
    */
   it('builds a unique index concurrently on a populated collection', async () => {
     const collection = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({ name: 'Parts', fields: [{ name: 'Label', type: 'text' }] }),
       context,
     );
@@ -189,7 +189,7 @@ describe('fields', () => {
     );
 
     const added = await schema.addField(
-      tenant.runtime,
+      tenant.scope,
       collection.key,
       NewFieldSchema.parse({ name: 'Part Number', type: 'text', unique: true }),
       context,
@@ -221,7 +221,7 @@ describe('fields', () => {
 
   it('drops the column when the field is deleted', async () => {
     const collection = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({
         name: 'Crews',
         fields: [
@@ -233,7 +233,7 @@ describe('fields', () => {
     );
 
     const temporary = collection.fields[1]!;
-    await schema.deleteField(tenant.runtime, collection.key, temporary.key, context);
+    await schema.deleteField(tenant.scope, collection.key, temporary.key, context);
 
     const columns = await describeTable(tenant.client, 'data', collection.physicalTable);
     expect(columns[temporary.physicalColumn]).toBeUndefined();
@@ -242,14 +242,14 @@ describe('fields', () => {
 
   it('renames only the display name, never the physical column', async () => {
     const collection = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({ name: 'Jobs', fields: [{ name: 'Title', type: 'text' }] }),
       context,
     );
     const original = collection.fields[0]!;
 
     const renamed = await schema.renameField(
-      tenant.runtime,
+      tenant.scope,
       collection.key,
       original.key,
       { name: 'Job Title' },
@@ -265,7 +265,7 @@ describe('fields', () => {
 describe('relationships', () => {
   it('creates a junction table that cascades from both sides', async () => {
     const technicians = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({
         name: 'Technicians',
         fields: [{ name: 'Name', type: 'text' }],
@@ -273,7 +273,7 @@ describe('relationships', () => {
       context,
     );
     const machines = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({
         name: 'Machines',
         fields: [
@@ -314,12 +314,12 @@ describe('relationships', () => {
 
   it('blocks deleting a collection another collection still links to', async () => {
     const parts = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({ name: 'Spares' }),
       context,
     );
     await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({
         name: 'Repairs',
         fields: [{ name: 'Spares Used', type: 'relationship', relatedCollection: parts.key }],
@@ -327,7 +327,7 @@ describe('relationships', () => {
       context,
     );
 
-    await expect(schema.deleteCollection(tenant.runtime, parts.key, context)).rejects.toThrow(
+    await expect(schema.deleteCollection(tenant.scope, parts.key, context)).rejects.toThrow(
       CollectionInUseError,
     );
 
@@ -337,12 +337,12 @@ describe('relationships', () => {
 
   it('drops its own junction tables when the owning collection goes', async () => {
     const targets = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({ name: 'Depots' }),
       context,
     );
     const owner = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({
         name: 'Routes',
         fields: [{ name: 'Depots', type: 'relationship', relatedCollection: targets.key }],
@@ -351,7 +351,7 @@ describe('relationships', () => {
     );
     const junction = owner.fields[0]!.physicalColumn;
 
-    await schema.deleteCollection(tenant.runtime, owner.key, context);
+    await schema.deleteCollection(tenant.scope, owner.key, context);
 
     await expect(tableExists(tenant.client, 'data', junction)).resolves.toBe(false);
     await expect(tableExists(tenant.client, 'data', owner.physicalTable)).resolves.toBe(false);
@@ -363,7 +363,7 @@ describe('relationships', () => {
 describe('audit', () => {
   it('records schema changes in the same transaction that made them', async () => {
     const collection = await schema.createCollection(
-      tenant.runtime,
+      tenant.scope,
       CreateCollectionSchema.parse({ name: 'Audited' }),
       context,
     );

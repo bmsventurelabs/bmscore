@@ -27,8 +27,8 @@ only enough to orient.
 
 ```text
 apps/       web (Next.js + Chakra UI) · api (Fastify) · worker · provisioning-task
-packages/   control-plane · tenant-runtime · tenant-db · records · agents
-            workflows · events · auth · files · templates · shared
+packages/   control-plane · tenant-runtime · workspaces · tenant-db · records
+            agents · workflows · events · auth · files · templates · shared
 infra/cdk/  seven stacks: network, control-plane, auth, messaging,
             tenant-provisioning, shared-compute, observability
 scripts/    operator commands and live verification

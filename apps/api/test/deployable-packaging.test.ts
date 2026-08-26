@@ -35,10 +35,10 @@ function sourceFiles(dir: string): string[] {
   const found: string[] = [];
   const walk = (current: string) => {
     for (const entry of readdirSync(current)) {
-      if (entry === 'node_modules' || entry === 'dist' || entry === '.svelte-kit') continue;
+      if (entry === 'node_modules' || entry === 'dist' || entry === '.next') continue;
       const full = path.join(current, entry);
       if (statSync(full).isDirectory()) walk(full);
-      else if (/\.(ts|svelte)$/.test(entry)) found.push(full);
+      else if (/\.tsx?$/.test(entry)) found.push(full);
     }
   };
   try {
@@ -47,6 +47,31 @@ function sourceFiles(dir: string): string[] {
     return [];
   }
   return found;
+}
+
+/**
+ * Whether a specifier names something pnpm has to install.
+ *
+ * Three kinds do not, and each is excluded for its own reason:
+ *
+ *   - **Relative paths** (`./x`, `../x`) resolve inside the image.
+ *   - **Node builtins** (`node:fs`) are the runtime.
+ *   - **`tsconfig` path aliases** — `@/lib` in `apps/web`, mapped to `./src/*`. It *looks*
+ *     like a scoped package because it starts with `@`, but a real scope is non-empty
+ *     (`@bmscore/records`), and `@/` has none. Next.js resolves it at build time, so it
+ *     can never produce the `ERR_MODULE_NOT_FOUND` this file exists to prevent.
+ *     `$app`/`$lib` were the SvelteKit equivalent and are gone with it.
+ *
+ * Everything else is treated as a package and must be declared. Erring that way is
+ * deliberate: a false positive here is a one-line fix, and a false negative is a
+ * container that will not start.
+ */
+function isPackageSpecifier(specifier: string): boolean {
+  if (specifier.startsWith('.')) return false;
+  if (specifier.startsWith('node:')) return false;
+  // A path alias, not a scope. `@/lib` splits to an empty scope; `@bmscore/x` does not.
+  if (specifier.startsWith('@/')) return false;
+  return true;
 }
 
 /** Bare module specifiers, reduced to the package name a resolver would look up. */
@@ -58,9 +83,7 @@ function importedPackages(files: readonly string[]): Set<string> {
     const source = readFileSync(file, 'utf8');
     for (const match of source.matchAll(pattern)) {
       const specifier = match[1]!;
-      // Relative paths, node builtins, and SvelteKit's `$app`/`$lib` aliases are not
-      // packages and are never installed.
-      if (/^[.$]/.test(specifier) || specifier.startsWith('node:')) continue;
+      if (!isPackageSpecifier(specifier)) continue;
       const parts = specifier.split('/');
       packages.add(specifier.startsWith('@') ? `${parts[0]!}/${parts[1]!}` : parts[0]!);
     }

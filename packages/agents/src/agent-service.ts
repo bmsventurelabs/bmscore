@@ -13,6 +13,7 @@
 import { ConflictError, NotFoundError, BadRequestError } from '@bmscore/shared';
 import type { Logger } from '@bmscore/shared';
 import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import type { TenantConnectionManager } from '@bmscore/tenant-db';
 import {
   boundQueryable,
@@ -97,14 +98,17 @@ export class AgentService {
   // Reads
   // -------------------------------------------------------------------------
 
-  async listAgents(runtime: TenantRuntime): Promise<AgentSummary[]> {
-    const result = await this.db(runtime).query<AgentRow>(`${SELECT_AGENTS} ORDER BY a.name`);
+  async listAgents(scope: WorkspaceScope): Promise<AgentSummary[]> {
+    const result = await this.db(scope.runtime).query<AgentRow>(
+      `${SELECT_AGENTS} WHERE a.workspace_id = $1 ORDER BY a.name`,
+      [scope.workspaceId],
+    );
     return result.rows.map(toSummary);
   }
 
-  async getAgent(runtime: TenantRuntime, agentKey: string): Promise<AgentDetail> {
-    const db = this.db(runtime);
-    const row = await this.requireAgentRow(db, agentKey);
+  async getAgent(scope: WorkspaceScope, agentKey: string): Promise<AgentDetail> {
+    const db = this.db(scope.runtime);
+    const row = await this.requireAgentRow(db, agentKey, scope.workspaceId);
     const agentId = Number(row.id);
 
     const [versions, permissions] = await Promise.all([
@@ -138,7 +142,7 @@ export class AgentService {
   // -------------------------------------------------------------------------
 
   async createAgent(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     input: CreateAgentInput,
     context: MutationContext,
   ): Promise<AgentDetail> {
@@ -146,18 +150,21 @@ export class AgentService {
     // half-created agent behind.
     const model = this.models.resolve(input.model).key;
 
-    const key = await withTransaction(this.connections, runtime, async (client) => {
-      const existing = await client.query<{ key: string }>('SELECT key FROM core.agents');
+    const key = await withTransaction(this.connections, scope.runtime, async (client) => {
+      const existing = await client.query<{ key: string }>(
+        'SELECT key FROM core.agents WHERE workspace_id = $1',
+        [scope.workspaceId],
+      );
       const agentKey = uniqueKey(
         slugify(input.name) || 'agent',
         new Set(existing.rows.map((row) => row.key)),
       );
 
       const agent = await client.query<{ id: string }>(
-        `INSERT INTO core.agents (key, name, description, status, agent_type)
-         VALUES ($1, $2, $3, 'draft', 'standard')
+        `INSERT INTO core.agents (workspace_id, key, name, description, status, agent_type)
+         VALUES ($1, $2, $3, $4, 'draft', 'standard')
          RETURNING id::text AS id`,
-        [agentKey, input.name, input.description ?? null],
+        [scope.workspaceId, agentKey, input.name, input.description ?? null],
       );
 
       const agentId = agent.rows[0]?.id;
@@ -173,8 +180,8 @@ export class AgentService {
       return agentKey;
     });
 
-    this.logger?.info('agent created', { tenant_id: runtime.tenantId, agent_key: key });
-    return this.getAgent(runtime, key);
+    this.logger?.info('agent created', { tenant_id: scope.runtime.tenantId, agent_key: key });
+    return this.getAgent(scope, key);
   }
 
   /**
@@ -185,15 +192,15 @@ export class AgentService {
    * would be a silent, confusing partial edit.
    */
   async updateAgent(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     agentKey: string,
     input: UpdateAgentInput,
     context: MutationContext,
   ): Promise<AgentDetail> {
     const model = input.model === undefined ? undefined : this.models.resolve(input.model).key;
 
-    await withTransaction(this.connections, runtime, async (client) => {
-      const row = await this.requireAgentRow(client, agentKey);
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const row = await this.requireAgentRow(client, agentKey, scope.workspaceId);
       const agentId = Number(row.id);
 
       if (input.name !== undefined || input.description !== undefined) {
@@ -265,7 +272,7 @@ export class AgentService {
       });
     });
 
-    return this.getAgent(runtime, agentKey);
+    return this.getAgent(scope, agentKey);
   }
 
   /**
@@ -276,12 +283,12 @@ export class AgentService {
    * here than as a model politely explaining it has no tools.
    */
   async publishAgent(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     agentKey: string,
     context: MutationContext,
   ): Promise<AgentDetail> {
-    await withTransaction(this.connections, runtime, async (client) => {
-      const row = await this.requireAgentRow(client, agentKey);
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const row = await this.requireAgentRow(client, agentKey, scope.workspaceId);
       const agentId = Number(row.id);
 
       const draft = await client.query<{ id: string; version: number; model: string }>(
@@ -329,25 +336,25 @@ export class AgentService {
       });
     });
 
-    this.logger?.info('agent published', { tenant_id: runtime.tenantId, agent_key: agentKey });
-    return this.getAgent(runtime, agentKey);
+    this.logger?.info('agent published', { tenant_id: scope.runtime.tenantId, agent_key: agentKey });
+    return this.getAgent(scope, agentKey);
   }
 
   async archiveAgent(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     agentKey: string,
     context: MutationContext,
   ): Promise<AgentDetail> {
-    await withTransaction(this.connections, runtime, async (client) => {
-      await this.requireAgentRow(client, agentKey);
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      await this.requireAgentRow(client, agentKey, scope.workspaceId);
       await client.query(
         `UPDATE core.agents SET status = 'archived', is_enabled = FALSE, updated_at = now()
-          WHERE key = $1`,
-        [agentKey],
+          WHERE key = $1 AND workspace_id = $2`,
+        [agentKey, scope.workspaceId],
       );
       await writeAgentAudit(client, context, 'agent.archived', agentKey, {});
     });
-    return this.getAgent(runtime, agentKey);
+    return this.getAgent(scope, agentKey);
   }
 
   /**
@@ -358,12 +365,16 @@ export class AgentService {
    * between two open tabs produce a set neither operator asked for.
    */
   async setPermissions(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     agentKey: string,
     input: SetPermissionsInput,
     context: MutationContext,
   ): Promise<AgentCollectionPermission[]> {
-    const collections = await this.metadata.list(runtime, this.db(runtime));
+    // Resolved through the scope, so a grant can only ever name a collection this
+    // workspace can actually reach. Phase 4 adds the run-time intersection that makes
+    // revocation bite; this is the half that gives an admin an error instead of a
+    // silent no-op.
+    const collections = await this.metadata.list(scope, this.db(scope.runtime));
 
     const resolved = input.grants.map((grant) => {
       const collection = collections.find((candidate) => candidate.key === grant.collection);
@@ -371,8 +382,8 @@ export class AgentService {
       return { ...grant, collectionId: collection.id };
     });
 
-    await withTransaction(this.connections, runtime, async (client) => {
-      const row = await this.requireAgentRow(client, agentKey);
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const row = await this.requireAgentRow(client, agentKey, scope.workspaceId);
       const agentId = Number(row.id);
 
       const keep = resolved.filter((g) => g.read || g.create || g.update || g.delete);
@@ -403,8 +414,8 @@ export class AgentService {
       });
     });
 
-    const db = this.db(runtime);
-    const row = await this.requireAgentRow(db, agentKey);
+    const db = this.db(scope.runtime);
+    const row = await this.requireAgentRow(db, agentKey, scope.workspaceId);
     return this.loadPermissions(db, Number(row.id));
   }
 
@@ -420,20 +431,22 @@ export class AgentService {
    * accumulation of past ones.
    */
   async setWorkflowPermissions(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     agentKey: string,
     input: SetWorkflowPermissionsInput,
     context: MutationContext,
   ): Promise<AgentWorkflowPermission[]> {
-    await withTransaction(this.connections, runtime, async (client) => {
-      const row = await this.requireAgentRow(client, agentKey);
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const row = await this.requireAgentRow(client, agentKey, scope.workspaceId);
       const agentId = Number(row.id);
 
       const resolved = [];
       for (const grant of input.grants) {
         const found = await client.query<{ id: string }>(
-          `SELECT id FROM core.workflows WHERE key = $1`,
-          [grant.workflow],
+          // A workflow grant may only name a workflow in the same workspace: workflows
+          // are not shareable in v1, so there is no cross-workspace case to allow.
+          `SELECT id FROM core.workflows WHERE key = $1 AND workspace_id = $2`,
+          [grant.workflow, scope.workspaceId],
         );
         const workflowId = found.rows[0]?.id;
         if (!workflowId) throw new NotFoundError(`No such workflow: "${grant.workflow}"`);
@@ -463,8 +476,8 @@ export class AgentService {
       });
     });
 
-    const db = this.db(runtime);
-    const row = await this.requireAgentRow(db, agentKey);
+    const db = this.db(scope.runtime);
+    const row = await this.requireAgentRow(db, agentKey, scope.workspaceId);
     return this.loadWorkflowPermissions(db, Number(row.id));
   }
 
@@ -501,8 +514,12 @@ export class AgentService {
     }));
   }
 
-  private async requireAgentRow(db: Queryable, agentKey: string): Promise<AgentRow> {
-    const result = await db.query<AgentRow>(`${SELECT_AGENTS} WHERE a.key = $1`, [agentKey]);
+  private async requireAgentRow(
+    db: Queryable,
+    agentKey: string,
+    workspaceId: number,
+  ): Promise<AgentRow> {
+    const result = await db.query<AgentRow>(`${SELECT_AGENTS} WHERE a.key = $1 AND a.workspace_id = $2`, [agentKey, workspaceId]);
     const row = result.rows[0];
     if (!row) throw new NotFoundError(`No such agent: "${agentKey}"`);
     return row;

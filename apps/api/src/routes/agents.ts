@@ -23,7 +23,7 @@ import {
 } from '@bmscore/agents';
 import { isAppError } from '@bmscore/shared';
 import type { AppContext } from '../context.js';
-import { resolveTenant } from '../tenant-access.js';
+import { resolveWorkspace } from '../tenant-access.js';
 import { requireUser } from '../plugins/auth.js';
 
 /**
@@ -35,6 +35,7 @@ const AGENT_ADMIN_ROLES: readonly Role[] = ['owner', 'admin'];
 
 interface OrgParams {
   organisationId: string;
+  workspaceKey: string;
 }
 interface AgentParams extends OrgParams {
   agentKey: string;
@@ -46,7 +47,7 @@ interface ThreadParams extends AgentParams {
 export const agentRoutes = (context: AppContext): FastifyPluginAsync =>
   async function routes(fastify) {
     const auth = { preHandler: fastify.requireAuth };
-    const base = '/organisations/:organisationId/agents';
+    const base = '/organisations/:organisationId/workspaces/:workspaceKey/agents';
 
     // -----------------------------------------------------------------------
     // Catalogue
@@ -58,7 +59,12 @@ export const agentRoutes = (context: AppContext): FastifyPluginAsync =>
      * someone who is not in an organisation.
      */
     fastify.get<{ Params: OrgParams }>(`${base}/models`, auth, async (request) => {
-      await resolveTenant(context, request, request.params.organisationId);
+      await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
+      );
       return { models: context.models.listModels() };
     });
 
@@ -67,74 +73,90 @@ export const agentRoutes = (context: AppContext): FastifyPluginAsync =>
     // -----------------------------------------------------------------------
 
     fastify.get<{ Params: OrgParams }>(base, auth, async (request) => {
-      const { runtime } = await resolveTenant(context, request, request.params.organisationId);
-      return { agents: await context.agents.listAgents(runtime) };
-    });
-
-    fastify.post<{ Params: OrgParams }>(base, auth, async (request, reply) => {
-      const { runtime, mutation } = await resolveTenant(
+      const { scope } = await resolveWorkspace(
         context,
         request,
         request.params.organisationId,
+        request.params.workspaceKey,
+      );
+      return { agents: await context.agents.listAgents(scope) };
+    });
+
+    fastify.post<{ Params: OrgParams }>(base, auth, async (request, reply) => {
+      const { scope, mutation } = await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
         AGENT_ADMIN_ROLES,
       );
       const input = CreateAgentSchema.parse(request.body);
-      const agent = await context.agents.createAgent(runtime, input, mutation);
+      const agent = await context.agents.createAgent(scope, input, mutation);
       return reply.status(201).send({ agent });
     });
 
     fastify.get<{ Params: AgentParams }>(`${base}/:agentKey`, auth, async (request) => {
-      const { runtime } = await resolveTenant(context, request, request.params.organisationId);
-      return { agent: await context.agents.getAgent(runtime, request.params.agentKey) };
-    });
-
-    fastify.patch<{ Params: AgentParams }>(`${base}/:agentKey`, auth, async (request) => {
-      const { runtime, mutation } = await resolveTenant(
+      const { scope } = await resolveWorkspace(
         context,
         request,
         request.params.organisationId,
+        request.params.workspaceKey,
+      );
+      return { agent: await context.agents.getAgent(scope, request.params.agentKey) };
+    });
+
+    fastify.patch<{ Params: AgentParams }>(`${base}/:agentKey`, auth, async (request) => {
+      const { scope, mutation } = await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
         AGENT_ADMIN_ROLES,
       );
       const input = UpdateAgentSchema.parse(request.body);
       return {
-        agent: await context.agents.updateAgent(runtime, request.params.agentKey, input, mutation),
+        agent: await context.agents.updateAgent(scope, request.params.agentKey, input, mutation),
       };
     });
 
     fastify.post<{ Params: AgentParams }>(`${base}/:agentKey/publish`, auth, async (request) => {
-      const { runtime, mutation } = await resolveTenant(
+      const { scope, mutation } = await resolveWorkspace(
         context,
         request,
         request.params.organisationId,
+        request.params.workspaceKey,
         AGENT_ADMIN_ROLES,
       );
       return {
-        agent: await context.agents.publishAgent(runtime, request.params.agentKey, mutation),
+        agent: await context.agents.publishAgent(scope, request.params.agentKey, mutation),
       };
     });
 
     fastify.post<{ Params: AgentParams }>(`${base}/:agentKey/archive`, auth, async (request) => {
-      const { runtime, mutation } = await resolveTenant(
+      const { scope, mutation } = await resolveWorkspace(
         context,
         request,
         request.params.organisationId,
+        request.params.workspaceKey,
         AGENT_ADMIN_ROLES,
       );
       return {
-        agent: await context.agents.archiveAgent(runtime, request.params.agentKey, mutation),
+        agent: await context.agents.archiveAgent(scope, request.params.agentKey, mutation),
       };
     });
 
     fastify.put<{ Params: AgentParams }>(`${base}/:agentKey/permissions`, auth, async (request) => {
-      const { runtime, mutation } = await resolveTenant(
+      // Grants are resolved against what the workspace can reach, so this needs a scope.
+      const { scope, mutation } = await resolveWorkspace(
         context,
         request,
         request.params.organisationId,
+        request.params.workspaceKey,
         AGENT_ADMIN_ROLES,
       );
       const input = SetPermissionsSchema.parse(request.body);
       const permissions = await context.agents.setPermissions(
-        runtime,
+        scope,
         request.params.agentKey,
         input,
         mutation,
@@ -147,10 +169,15 @@ export const agentRoutes = (context: AppContext): FastifyPluginAsync =>
     // -----------------------------------------------------------------------
 
     fastify.get<{ Params: AgentParams }>(`${base}/:agentKey/threads`, auth, async (request) => {
-      const { runtime } = await resolveTenant(context, request, request.params.organisationId);
+      const { scope } = await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
+      );
       const user = requireUser(request);
       return {
-        threads: await context.threads.listThreads(runtime, request.params.agentKey, user.userId),
+        threads: await context.threads.listThreads(scope, request.params.agentKey, user.userId),
       };
     });
 
@@ -158,11 +185,16 @@ export const agentRoutes = (context: AppContext): FastifyPluginAsync =>
       `${base}/:agentKey/threads`,
       auth,
       async (request, reply) => {
-        const { runtime } = await resolveTenant(context, request, request.params.organisationId);
+        const { scope } = await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
+      );
         const user = requireUser(request);
         const input = CreateThreadSchema.parse(request.body ?? {});
         const thread = await context.threads.createThread(
-          runtime,
+          scope,
           request.params.agentKey,
           user.userId,
           input,
@@ -179,10 +211,11 @@ export const agentRoutes = (context: AppContext): FastifyPluginAsync =>
       `${base}/:agentKey/threads/:threadId/messages`,
       auth,
       async (request, reply) => {
-        const { runtime, actor } = await resolveTenant(
+        const { scope, actor } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
         );
         const user = requireUser(request);
         const { message } = SendMessageSchema.parse(request.body);
@@ -190,16 +223,15 @@ export const agentRoutes = (context: AppContext): FastifyPluginAsync =>
         // Ownership is checked before a single byte is written. Once the stream opens
         // the status code is committed to 200, so every refusal has to happen here.
         await context.threads.requireOwnedThread(
-          runtime,
+          scope,
           request.params.agentKey,
           request.params.threadId,
           user.userId,
         );
-        await context.threads.touchThread(runtime, request.params.threadId, message);
-
+        await context.threads.touchThread(scope, request.params.threadId, message);
         const events = context.agentFactory.stream(
           {
-            runtime,
+            scope,
             agentKey: request.params.agentKey,
             threadId: request.params.threadId,
             actor,

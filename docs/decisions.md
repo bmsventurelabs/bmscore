@@ -20,7 +20,7 @@ Companion documents:
 
 ## 1. Invariants
 
-Ten rules. Each one, if broken, breaks something the product is for — and most would
+Eleven rules. Each one, if broken, breaks something the product is for — and most would
 break it quietly.
 
 **1. One organisation gets one database, one login role, one bucket.** Whether it also
@@ -30,8 +30,13 @@ what `pnpm verify:isolation` asserts, identically for both placements.
 
 **2. Tenancy resolves per request, through `getTenantRuntime`.** Never by routing, never
 by a per-tenant deployment, never by a second copy of the resolution logic. Everything
-downstream takes a `TenantRuntime` as an argument, which is what makes "could this touch
-the wrong tenant?" a structural question rather than a review question.
+downstream takes **one resolved scope object** as an argument, which is what makes "could
+this touch the wrong tenant?" a structural question rather than a review question.
+
+Since workspaces, that object is a `WorkspaceScope` and it _contains_ the `TenantRuntime`
+rather than travelling beside it — a pair of arguments could be mismatched, and a
+`workspaceId` field on the cached runtime would be §6.1 all over again. One producer, one
+argument; the mechanism is unchanged, only its shape.
 
 **3. A browser-supplied organisation id is never authorisation.** Membership is resolved
 server-side, every request.
@@ -42,8 +47,9 @@ generated (`collection_12`, `field_101`) and re-validated against `^[a-z][a-z0-9
 immediately before they reach SQL.
 
 **5. Agents never get raw SQL, and prompt text is never authorisation.** Every tool
-invocation independently verifies tenant, user, agent, collection and permission. An
-agent cannot reach `SchemaManager` at all.
+invocation independently verifies tenant, workspace, user, agent, collection and
+permission. An agent's stored grants are **intersected** with what its workspace can
+reach, never unioned — see §1.11. An agent cannot reach `SchemaManager` at all.
 
 **6. A record mutation and its outbox event commit atomically.** Publishing happens
 _after_ commit and is allowed to fail — the reconciler exists for exactly that. A design
@@ -63,6 +69,27 @@ a bastion host is a security decision rather than a convenience.
 
 **10. The tenant application role is derived per organisation, never fixed.** See §6.2 —
 this one was a live cross-tenant defect, not a hypothetical.
+
+**11. A workspace is an authorisation boundary, not an isolation boundary.** Tenant
+isolation is enforced by PostgreSQL — a role that reaches exactly one database — and holds
+whether or not any of this code is correct. Workspace separation is enforced by
+application code: a `workspace_id` predicate that every query has to carry. A bug in a
+`WHERE` clause leaks across workspaces; no bug in application code can leak across
+tenants.
+
+Say so plainly to anyone who asks, because the UI showing "Sales" and "Operations" side
+by side invites the other reading. Three consequences follow:
+
+- A share is a **ceiling, not a grant**. Effective access is always the AND of what the
+  caller already had and what the share allows — an agent granted write on a collection
+  its workspace can only read gets read. `ReachableSet.intersect` is the one place that
+  composition happens.
+- **Metadata reads follow shares; DDL follows ownership.** A shared collection is
+  readable, and its fields are visible so its records can be rendered — but only the
+  owning workspace may add a field to it, rename it or drop it.
+- **Relationships never cross a workspace**, even a shared one. A junction table's foreign
+  keys outlive a revocable grant, so allowing it would make "revoking a share revokes
+  access" false.
 
 ---
 
@@ -106,6 +133,12 @@ makes retry SQS's problem, and makes "the worker can restart" a property rather 
 hope.
 
 ### 2.5 FIFO message groups are `tenant + record`
+
+"A record" is `(collection_id, record_id)` — the collection **id**, not its key. Keys
+became unique per workspace rather than per tenant (§2.14), so Sales' `work_orders` record
+5 and Operations' `work_orders` record 5 would otherwise collide into one group and
+serialise unrelated records behind each other. Ids stay tenant-unique, and survive a
+rename.
 
 Validated rather than assumed. The only order-sensitive consumers are wait evaluation,
 which reads a record's _latest_ state, and trigger matching, where different records are
@@ -179,6 +212,51 @@ throughput demanded it. The worker scales on **queue backlog**, not CPU: a worke
 on a long poll looks exactly like an idle one, so a CPU-targeted policy would never fire
 however deep the backlog got.
 
+### 2.14 Workspaces are keys and predicates, not infrastructure
+
+A workspace divides one tenant into departments. The alternatives were considered and are
+worth naming, because each looks cheaper than it is.
+
+**Not a schema, database or role per workspace.** That is what a _tenant_ is, and doing it
+again one level down would multiply the Aurora bill by department count, put a
+customer-supplied name one refactor away from a SQL identifier (§1.4), and give
+`SchemaManager` a search-path problem it does not have. One `data` schema; the workspace
+is a column.
+
+**Keys are unique per workspace, not per tenant.** Sales and Operations may both have a
+collection called Customers. This is affordable only because physical identifiers have
+never been derived from names — backing tables stay `collection_<id>` from a tenant-wide
+sequence, so `physical_table` stays tenant-wide UNIQUE and no DDL changed. When a key
+matches both something you own and something shared to you, **your own wins**; otherwise
+granting a share would silently redirect an existing collection to another department's
+data.
+
+**Membership is explicit, and lives in the tenant database.** Organisation membership
+stays in DynamoDB and is still the only thing that turns a browser-supplied organisation
+id into access (§1.3). Workspace membership is a _second_ gate, consulted only after that
+has succeeded — which is why removing someone from the organisation can safely leave
+`core.workspace_members` rows behind.
+
+**The gate order is load-bearing.** Tenant first, workspace second. A cross-_tenant_
+request therefore still fails as `403 tenant_access_denied`, which is what
+`verify:isolation` asserts; an unknown or unreachable _workspace_ fails as `404`, so
+workspaces cannot be enumerated one key at a time. Reversing the two would turn the
+isolation refusals into 404s and weaken the launch-blocking gate while every test that
+only checks "it was refused" kept passing.
+
+**Sharing is per resource and organisation-authorised.** A grant table rather than
+"workspace A trusts workspace B", because only the former can answer "what exactly can
+Sales see?" without replaying history. Only organisation `owner`/`admin` may grant one: a
+share crosses a boundary, so the granter needs authority over both sides, and inventing a
+new authority as a side effect of a feature is what §2.11 declines to do. v1 shares
+collections only — sharing an _agent_ implicitly shares read of everything it can reach,
+and that needs a grant-time UI before it needs a schema.
+
+**The schema landed in two migrations, expand then contract.** `0006` adds the tables and
+a defaulted `workspace_id`; `0007` drops the defaults and re-keys the constraints. Both in
+one file breaks every insert and upsert at once, forcing the schema and several thousand
+lines of callers into a single unreviewable commit.
+
 ---
 
 ## 3. Traps
@@ -243,6 +321,14 @@ that points somewhere else.
 Still binding. These are not a backlog — they are things deliberately not built, and
 adding one is a scope decision rather than a feature.
 
+**"complex custom RBAC" still means what it says.** Workspaces added
+`core.workspace_members` and `core.resource_shares`, which looks adjacent to it and is
+not: still three role names, still one total order, still no permission matrix. A
+workspace role is the same vocabulary applied to a narrower scope, and organisation
+`owner`/`admin` are implicitly admin in every workspace of their organisation so nobody
+can lock themselves out. Anything that adds a fourth role, or a per-resource matrix,
+would cross the line this list draws.
+
 ```text
 mobile apps · Deep Agents · multi-agent hierarchies · visual workflow canvas
 formulas · rollups · lookups · advanced analytics · BI engine
@@ -265,10 +351,13 @@ Current as of the close of Phase 6. Each is a deliberate gap, not an oversight.
 
 **Enforcement**
 
-- **Nothing enforces a plan.** A `free` tenant has a `pro` tenant's limits; `trial_days`
-  is recorded and never read. `TenantExecutionPolicy` is the specified home for this and
-  is still unimplemented — carried from Phase 3 through every phase since. It is also the
-  only cap on one tenant monopolising the worker fleet.
+- **Almost nothing enforces a plan.** The exception is `PlanDefinition.limits.workspaces`,
+  checked when a workspace is created and nowhere else. Everything else still stands: a
+  `free` tenant has a `pro` tenant's runtime limits, and `trial_days` is recorded and
+  never read. `TenantExecutionPolicy` remains the specified home and is still
+  unimplemented — carried from Phase 3 through every phase since. A create-time cap does
+  **not** discharge it: the gap that matters is one tenant monopolising the worker fleet,
+  and counting rows before an INSERT says nothing about that.
 - **A shared cluster has no per-tenant capacity fairness.** One trial tenant can saturate
   the shared cluster's ACUs for everyone on it.
 
@@ -290,6 +379,26 @@ Current as of the close of Phase 6. Each is a deliberate gap, not an oversight.
   of the load test, and every starter template opens with an agent step.
 - **Many-tenant connection pressure is unmeasured.** Pools are per tenant, not per
   cluster, and the load test used two tenants.
+
+**Workspaces, still open**
+
+- **Templates are not workspace-addressed.** `POST /templates/:key/install` still resolves
+  the tenant's _default_ workspace, because `template_installations` is DynamoDB
+  PK `organisation_id` / SK `template_key` — installing one template into two workspaces
+  would collide on install state. The sort key has to become composite first. It is the
+  last route using `resolveDefaultWorkspace`, so that helper's remaining call sites are
+  the todo list.
+- **The AWS template-install state machine carries no workspace**, for the same reason: an
+  install driven through Step Functions lands in the default workspace whatever the caller
+  intended.
+- **`apps/web` knows nothing about workspaces.** No switcher, no `bmscore_ws` cookie, and
+  `api.ts` still builds org-scoped paths — so the browser cannot reach any of the moved
+  routes yet. The dashboard copy still says "workspace" meaning _organisation_.
+- **Deleting a workspace is not implemented**, and the foreign keys are `ON DELETE
+RESTRICT` so a non-empty one cannot be removed by hand either. That is deliberate until
+  there is a considered answer for what happens to its collections.
+- **Criterion 35 has never run against real AWS.** See
+  [`acceptance-results.md`](./acceptance-results.md).
 
 **Product edges**
 

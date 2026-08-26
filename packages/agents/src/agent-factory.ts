@@ -24,6 +24,7 @@ import { HumanMessage } from '@langchain/core/messages';
 import type { Logger } from '@bmscore/shared';
 import { ConflictError, NotFoundError } from '@bmscore/shared';
 import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import { createLangGraphCheckpointer, type TenantConnectionManager } from '@bmscore/tenant-db';
 import {
   boundQueryable,
@@ -54,7 +55,7 @@ export interface AgentFactoryOptions {
 }
 
 export interface CreateAgentRunOptions {
-  runtime: TenantRuntime;
+  scope: WorkspaceScope;
   agentKey: string;
   /** LangGraph thread id — the resumable conversation (plan.md lines 1274-1278). */
   threadId: string;
@@ -111,21 +112,21 @@ export class AgentFactory {
     options: CreateAgentRunOptions,
     message: string,
   ): AsyncGenerator<AgentStreamEvent, void, undefined> {
-    const { runtime, threadId, actor } = options;
-    const resolved = await this.resolve(runtime, options.agentKey);
+    const { scope, threadId, actor } = options;
+    const resolved = await this.resolve(scope, options.agentKey);
 
-    const runId = await this.startRun(runtime, resolved, threadId, actor, options.workflowRunId);
+    const runId = await this.startRun(scope, resolved, threadId, actor, options.workflowRunId);
     const usage: AgentRunUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
 
     try {
-      const checkpointer = await createLangGraphCheckpointer(this.connections, runtime);
+      const checkpointer = await createLangGraphCheckpointer(this.connections, scope.runtime);
 
       const tools = buildTools({
-        runtime,
+        scope,
         permissions: resolved.permissions,
         recordEngine: this.recordEngine,
         metadata: this.metadata,
-        db: boundQueryable(this.connections, runtime),
+        db: boundQueryable(this.connections, scope.runtime),
         // Actions land in the audit trail as the agent, not the human who triggered it
         // (plan.md §48 lines 1876-1883 lists `agent` as a first-class actor).
         actor: { type: 'agent', id: resolved.agentKey },
@@ -164,14 +165,14 @@ export class AgentFactory {
         }
       }
 
-      await this.finishRun(runtime, runId, 'succeeded', usage, null);
+      await this.finishRun(scope.runtime, runId, 'succeeded', usage, null);
       yield { type: 'done', runId, usage, model: resolved.modelKey };
     } catch (error) {
       const normalised = normaliseModelError(error);
-      await this.finishRun(runtime, runId, 'failed', usage, normalised.message);
+      await this.finishRun(scope.runtime, runId, 'failed', usage, normalised.message);
 
       this.logger?.error('agent run failed', {
-        tenant_id: runtime.tenantId,
+        tenant_id: scope.runtime.tenantId,
         agent_key: options.agentKey,
         agent_run_id: runId,
         error: normalised.message,
@@ -230,8 +231,8 @@ export class AgentFactory {
   // Internals
   // -------------------------------------------------------------------------
 
-  private async resolve(runtime: TenantRuntime, agentKey: string): Promise<ResolvedAgent> {
-    const db = boundQueryable(this.connections, runtime);
+  private async resolve(scope: WorkspaceScope, agentKey: string): Promise<ResolvedAgent> {
+    const db = boundQueryable(this.connections, scope.runtime);
 
     const result = await db.query<{
       agent_id: string;
@@ -255,8 +256,8 @@ export class AgentFactory {
               v.config
          FROM core.agents a
          LEFT JOIN core.agent_versions v ON v.id = a.published_version_id
-        WHERE a.key = $1`,
-      [agentKey],
+        WHERE a.key = $1 AND a.workspace_id = $2`,
+      [agentKey, scope.workspaceId],
     );
 
     const row = result.rows[0];
@@ -282,24 +283,30 @@ export class AgentFactory {
       instructions: row.instructions ?? '',
       modelKey: row.model ?? this.models.defaultModelKey,
       config,
-      permissions: await loadPermissions(db, agentId, {
+      permissions: await loadPermissions(db, scope, agentId, {
         canRequestApproval: config.canRequestApproval === true,
       }),
     };
   }
 
   private async startRun(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     resolved: ResolvedAgent,
     threadId: string,
     actor: Actor,
     workflowRunId?: number,
   ): Promise<number> {
+    // The thread subselect is scoped too. `external_thread_id` is unique per workspace
+    // rather than per tenant, so without the predicate this would either match another
+    // workspace's thread or — once it is genuinely ambiguous — pick one arbitrarily.
     const result = await this.connections.query<{ id: string }>(
-      runtime,
+      scope.runtime,
       `INSERT INTO core.agent_runs
-         (thread_id, agent_id, agent_version_id, model, status, actor_id, workflow_run_id)
-       VALUES ((SELECT id FROM core.agent_threads WHERE external_thread_id = $1),
+         (workspace_id, thread_id, agent_id, agent_version_id, model, status,
+          actor_id, workflow_run_id)
+       VALUES ($7,
+               (SELECT id FROM core.agent_threads
+                 WHERE external_thread_id = $1 AND workspace_id = $7),
                $2, $3, $4, 'running', $5, $6)
        RETURNING id::text AS id`,
       [
@@ -309,6 +316,7 @@ export class AgentFactory {
         resolved.modelKey,
         actor.id,
         workflowRunId ?? null,
+        scope.workspaceId,
       ],
     );
 

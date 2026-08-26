@@ -25,6 +25,9 @@
     },
     {
       "path": "../workflows"
+    },
+    {
+      "path": "../workspaces"
     }
   ]
 }

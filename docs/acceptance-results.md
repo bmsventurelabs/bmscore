@@ -10,6 +10,13 @@ BMSCORE_API_URL=https://<distribution> pnpm acceptance
 
 **29 driven in this run · 4 proven earlier by a named script · 1 manual · 0 failed.**
 
+> **Criterion 35 is not in this table.** Workspaces added it after this run
+> (`scripts/run-acceptance-scenario.ts`, "Workspaces separate collections within one
+> tenant"), and it has **never been executed against real AWS** — only locally and by the
+> suites in `@bmscore/workspaces`, `@bmscore/records`, `@bmscore/agents` and
+> `@bmscore/workflows`. The next `pnpm acceptance` run should report 35, and this document
+> should be regenerated from it rather than edited to claim a result nobody observed.
+
 Three categories, kept apart deliberately. A scenario that marks itself complete without
 doing the work is worth less than no scenario at all:
 

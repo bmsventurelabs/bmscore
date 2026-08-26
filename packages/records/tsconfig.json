@@ -22,6 +22,9 @@
     },
     {
       "path": "../events"
+    },
+    {
+      "path": "../workspaces"
     }
   ]
 }

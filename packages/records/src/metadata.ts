@@ -12,7 +12,7 @@
 import { LRUCache } from 'lru-cache';
 import { numberEnv } from '@bmscore/shared';
 import type { QueryResult, QueryResultRow } from 'pg';
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import { resolveByKey, type WorkspaceScope } from '@bmscore/workspaces';
 import { CollectionNotFoundError } from './errors.js';
 import { FieldOptionsSchema, FieldTypeSchema } from './types.js';
 import type { CollectionMetadata, FieldMetadata } from './types.js';
@@ -27,6 +27,7 @@ export interface Queryable {
 
 interface MetadataRow {
   collection_id: string;
+  workspace_id: string;
   collection_key: string;
   collection_name: string;
   description: string | null;
@@ -46,6 +47,7 @@ interface MetadataRow {
 
 const LOAD_SQL = `
   SELECT c.id                    AS collection_id,
+         c.workspace_id          AS workspace_id,
          c.key                   AS collection_key,
          c.name                  AS collection_name,
          c.description,
@@ -67,6 +69,17 @@ const LOAD_SQL = `
 `;
 
 /**
+ * The same projection, one workspace.
+ *
+ * A separate constant rather than an interpolated predicate so both statements are
+ * literal strings that can be read and explained as-is.
+ */
+const LOAD_SQL_BY_WORKSPACE = LOAD_SQL.replace(
+  'LEFT JOIN core.fields f ON f.collection_id = c.id',
+  'LEFT JOIN core.fields f ON f.collection_id = c.id\n   WHERE c.workspace_id = $1',
+);
+
+/**
  * Postgres returns int8 as a string to avoid silent precision loss. Collection and
  * field ids feed straight into generated SQL identifiers, so they must be real safe
  * integers before they go anywhere near one.
@@ -79,8 +92,27 @@ function toId(value: string): number {
   return parsed;
 }
 
-export async function loadCollections(db: Queryable): Promise<CollectionMetadata[]> {
-  const result = await db.query<MetadataRow>(LOAD_SQL);
+export interface LoadCollectionsOptions {
+  /** Restrict to one workspace. Omit to load the whole tenant, as the cache does. */
+  workspaceId?: number;
+}
+
+/**
+ * Loads collection metadata.
+ *
+ * The unfiltered form is what `MetadataCache` stores: one query for the whole tenant,
+ * filtered per scope on the way out. The filtered form exists for the transactional
+ * paths in `SchemaManager`, which need a consistent read inside their own transaction
+ * and only ever care about one workspace.
+ */
+export async function loadCollections(
+  db: Queryable,
+  options: LoadCollectionsOptions = {},
+): Promise<CollectionMetadata[]> {
+  const result =
+    options.workspaceId === undefined
+      ? await db.query<MetadataRow>(LOAD_SQL)
+      : await db.query<MetadataRow>(LOAD_SQL_BY_WORKSPACE, [options.workspaceId]);
 
   const byId = new Map<number, CollectionMetadata>();
   for (const row of result.rows) {
@@ -90,6 +122,7 @@ export async function loadCollections(db: Queryable): Promise<CollectionMetadata
     if (!collection) {
       collection = {
         id: collectionId,
+        workspaceId: toId(row.workspace_id),
         key: row.collection_key,
         name: row.collection_name,
         description: row.description,
@@ -139,13 +172,38 @@ export interface MetadataCacheOptions {
 /**
  * Per-tenant metadata cache.
  *
- * Invalidation is whole-tenant rather than per-collection. Schema changes are rare and
- * frequently touch two collections at once (a relationship field references another),
- * so the precision is not worth the chance of leaving one stale entry behind.
+ * ## Cached per tenant, read per workspace
+ *
+ * The cache key stays `runtime.tenantId` and the stored value stays the *whole* tenant's
+ * collections; only lookup is workspace-aware. Keying per workspace was considered and
+ * rejected on three counts: `lru-cache` cannot delete by prefix without iterating, and
+ * `invalidate` runs after every schema change; a share and a relationship target both
+ * cross workspaces, so a per-workspace key would need the same cross-workspace fan-out
+ * on invalidate to stay correct, buying nothing; and an organisation with five
+ * workspaces would become five loads and five TTL timers where one query over tens of
+ * collections does today.
+ *
+ * Whole-tenant invalidation is therefore correct rather than merely convenient, and the
+ * single shared instance behind SchemaManager, RecordEngine and FileService keeps working
+ * unchanged.
+ *
+ * ## Filtering is memoised on the identity of the cached array
+ *
+ * `get` and `getById` used to be linear scans of the whole tenant on every record
+ * operation. The per-scope view is now built once into two maps and hung off a
+ * `WeakMap` keyed on the *array instance*. Loading after an invalidate produces a new
+ * array, so the memo invalidates itself with nothing to remember — and the scans become
+ * map lookups on the way past.
  */
 export class MetadataCache {
   private readonly cache: LRUCache<string, CollectionMetadata[]>;
   private readonly pending = new Map<string, Promise<CollectionMetadata[]>>();
+
+  /**
+   * Per-scope views over a cached array. Keyed by array identity, so a reload discards
+   * every view derived from the previous one automatically.
+   */
+  private readonly scoped = new WeakMap<CollectionMetadata[], Map<number, ScopedIndex>>();
 
   constructor(options: MetadataCacheOptions = {}) {
     this.cache = new LRUCache<string, CollectionMetadata[]>({
@@ -155,45 +213,82 @@ export class MetadataCache {
     });
   }
 
-  async list(runtime: TenantRuntime, db: Queryable): Promise<CollectionMetadata[]> {
-    const cached = this.cache.get(runtime.tenantId);
+  /** Every collection in the tenant, cached. Callers get the scoped view, not this. */
+  private async all(scope: WorkspaceScope, db: Queryable): Promise<CollectionMetadata[]> {
+    const tenantId = scope.runtime.tenantId;
+
+    const cached = this.cache.get(tenantId);
     if (cached) return cached;
 
     // Concurrent cold reads for the same tenant share one load.
-    const inFlight = this.pending.get(runtime.tenantId);
+    const inFlight = this.pending.get(tenantId);
     if (inFlight) return inFlight;
 
     const load = loadCollections(db)
       .then((collections) => {
-        this.cache.set(runtime.tenantId, collections);
+        this.cache.set(tenantId, collections);
         return collections;
       })
       .finally(() => {
-        this.pending.delete(runtime.tenantId);
+        this.pending.delete(tenantId);
       });
 
-    this.pending.set(runtime.tenantId, load);
+    this.pending.set(tenantId, load);
     return load;
   }
 
+  private async index(scope: WorkspaceScope, db: Queryable): Promise<ScopedIndex> {
+    const all = await this.all(scope, db);
+
+    let byWorkspace = this.scoped.get(all);
+    if (!byWorkspace) {
+      byWorkspace = new Map<number, ScopedIndex>();
+      this.scoped.set(all, byWorkspace);
+    }
+
+    let index = byWorkspace.get(scope.workspaceId);
+    if (!index) {
+      index = buildScopedIndex(scope, all);
+      byWorkspace.set(scope.workspaceId, index);
+    }
+    return index;
+  }
+
+  /**
+   * The collections this scope can see: its own, plus anything shared into it.
+   *
+   * Never the whole tenant. A caller that wants that is asking an organisation-level
+   * question and should say so explicitly with `loadCollections`.
+   */
+  async list(scope: WorkspaceScope, db: Queryable): Promise<CollectionMetadata[]> {
+    return (await this.index(scope, db)).visible;
+  }
+
+  /**
+   * Resolves a key within the scope, own workspace winning over any share.
+   *
+   * Throws `CollectionNotFoundError` — not `ForbiddenError` — when the collection exists
+   * in the tenant but is not reachable here. Distinguishing the two would let a member of
+   * one workspace enumerate the others by asking for keys one at a time, which is the
+   * same reasoning `ControlPlaneTenantRuntimeResolver` gives for its generic denial.
+   */
   async get(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     db: Queryable,
     collectionKey: string,
   ): Promise<CollectionMetadata> {
-    const collections = await this.list(runtime, db);
-    const found = collections.find((collection) => collection.key === collectionKey);
+    const found = (await this.index(scope, db)).byKey.get(collectionKey);
     if (!found) throw new CollectionNotFoundError(collectionKey);
     return found;
   }
 
+  /** As `get`, by id. Unreachable ids are indistinguishable from absent ones. */
   async getById(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     db: Queryable,
     collectionId: number,
   ): Promise<CollectionMetadata> {
-    const collections = await this.list(runtime, db);
-    const found = collections.find((collection) => collection.id === collectionId);
+    const found = (await this.index(scope, db)).byId.get(collectionId);
     if (!found) throw new CollectionNotFoundError(String(collectionId));
     return found;
   }
@@ -206,6 +301,43 @@ export class MetadataCache {
   clear(): void {
     this.cache.clear();
   }
+}
+
+/** One workspace's view of a tenant's collections. */
+interface ScopedIndex {
+  visible: CollectionMetadata[];
+  byKey: Map<string, CollectionMetadata>;
+  byId: Map<number, CollectionMetadata>;
+}
+
+function buildScopedIndex(scope: WorkspaceScope, all: CollectionMetadata[]): ScopedIndex {
+  const reachable = all.filter((collection) => scope.reachable.includes(collection));
+
+  // Keys are resolved through the shared helper so that this and the agent PermissionSet
+  // cannot disagree about which `customers` a caller in Sales means.
+  const byKey = new Map<string, CollectionMetadata>();
+  for (const key of new Set(reachable.map((collection) => collection.key))) {
+    const resolved = resolveByKey(scope.reachable, reachable, key);
+    if (resolved) byKey.set(key, resolved);
+  }
+
+  /**
+   * The listing is **one collection per key** — exactly what `get` can resolve.
+   *
+   * A scope can reach two collections with the same key: its own, and one shared in from
+   * another workspace. Both are genuinely reachable, but only one is *addressable*, since
+   * every route and every agent tool names a collection by key. Listing both would
+   * advertise a collection nobody can open, and hand any UI keyed on `key` a duplicate.
+   * So the loser of `resolveByKey` — always the shared one — is omitted here, and its
+   * records stay reachable through the key that does resolve.
+   */
+  const visible = reachable.filter((collection) => byKey.get(collection.key) === collection);
+
+  // By id, though, everything reachable stays addressable: `getById` is reached from
+  // relationship targets and file rows, which carry ids and never keys.
+  const byId = new Map(reachable.map((collection) => [collection.id, collection]));
+
+  return { visible, byKey, byId };
 }
 
 /** Finds a field by key, or throws. */

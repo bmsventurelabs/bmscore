@@ -39,7 +39,7 @@ import {
 } from '@bmscore/workflows';
 import type { Logger } from '@bmscore/shared';
 import type { TenantConnectionManager } from '@bmscore/tenant-db';
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import { getTemplate } from './definitions/index.js';
 import type {
   TemplateCollectionDef,
@@ -98,24 +98,24 @@ export class TemplateInstaller {
   }
 
   async install(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     templateKey: TemplateKey,
     context: MutationContext,
   ): Promise<TemplateInstallResult> {
     const template = getTemplate(templateKey);
-    const log = { tenant_id: runtime.tenantId, template_key: templateKey };
+    const log = { tenant_id: scope.runtime.tenantId, template_key: templateKey };
     this.logger?.info('installing template', log);
 
-    const collections = await this.installCollections(runtime, template, context);
+    const collections = await this.installCollections(scope, template, context);
     const byName = new Map(collections.map((entry) => [entry.name, entry.metadata]));
 
-    const agent = await this.installAgent(runtime, template, byName, context);
-    const workflow = await this.installWorkflow(runtime, template, byName, agent.key, context);
+    const agent = await this.installAgent(scope, template, byName, context);
+    const workflow = await this.installWorkflow(scope, template, byName, agent.key, context);
 
     // Both of these must follow the workflow: the grant needs a `core.workflows` row to
     // reference, and publishing needs the grants already in place.
-    await this.grantWorkflowStart(runtime, template, agent.key, workflow.summary.key, context);
-    await this.publishAgentIfNeeded(runtime, agent.key, context);
+    await this.grantWorkflowStart(scope, template, agent.key, workflow.summary.key, context);
+    await this.publishAgentIfNeeded(scope, agent.key, context);
 
     this.logger?.info('template installed', {
       ...log,
@@ -143,11 +143,11 @@ export class TemplateInstaller {
   // -------------------------------------------------------------------------
 
   private async installCollections(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     template: TemplateDefinition,
     context: MutationContext,
   ): Promise<{ name: string; metadata: CollectionMetadata; created: boolean }[]> {
-    const existing = await this.schema.listCollections(runtime);
+    const existing = await this.schema.listCollections(scope);
 
     // Nothing stops a tenant having two collections with the same display name — only
     // `key` is unique. Building the map naively would let whichever came last win,
@@ -170,11 +170,11 @@ export class TemplateInstaller {
       let created: boolean;
 
       if (found) {
-        metadata = await this.reconcileFields(runtime, found, definition, keys, context);
+        metadata = await this.reconcileFields(scope, found, definition, keys, context);
         created = false;
       } else {
         metadata = await this.schema.createCollection(
-          runtime,
+          scope,
           {
             name: definition.name,
             description: definition.description ?? null,
@@ -186,7 +186,7 @@ export class TemplateInstaller {
       }
 
       keys.set(definition.name, metadata.key);
-      await this.schema.createDefaultView(runtime, metadata.key, context);
+      await this.schema.createDefaultView(scope, metadata.key, context);
       installed.push({ name: definition.name, metadata, created });
     }
 
@@ -201,7 +201,7 @@ export class TemplateInstaller {
    * already storing data in.
    */
   private async reconcileFields(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collection: CollectionMetadata,
     definition: TemplateCollectionDef,
     keys: Map<string, string>,
@@ -212,10 +212,10 @@ export class TemplateInstaller {
     if (missing.length === 0) return collection;
 
     for (const field of missing) {
-      await this.schema.addField(runtime, collection.key, toNewField(field, keys), context);
+      await this.schema.addField(scope, collection.key, toNewField(field, keys), context);
     }
 
-    return this.schema.getCollection(runtime, collection.key);
+    return this.schema.getCollection(scope, collection.key);
   }
 
   // -------------------------------------------------------------------------
@@ -223,12 +223,12 @@ export class TemplateInstaller {
   // -------------------------------------------------------------------------
 
   private async installAgent(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     template: TemplateDefinition,
     collections: Map<string, CollectionMetadata>,
     context: MutationContext,
   ): Promise<{ key: string; created: boolean }> {
-    const existing = await this.agents.listAgents(runtime);
+    const existing = await this.agents.listAgents(scope);
     const found = existing.find((agent) => agent.name === template.agent.name);
 
     let key: string;
@@ -239,7 +239,7 @@ export class TemplateInstaller {
       created = false;
     } else {
       const detail = await this.agents.createAgent(
-        runtime,
+        scope,
         {
           name: template.agent.name,
           description: template.agent.description ?? null,
@@ -258,7 +258,7 @@ export class TemplateInstaller {
     // Wholesale replacement, so this is safely repeatable and always ends at exactly
     // the grants the template declares.
     await this.agents.setPermissions(
-      runtime,
+      scope,
       key,
       {
         grants: template.agent.grants.map((grant) => ({
@@ -276,7 +276,7 @@ export class TemplateInstaller {
   }
 
   private async grantWorkflowStart(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     template: TemplateDefinition,
     agentKey: string,
     workflowKey: string,
@@ -284,7 +284,7 @@ export class TemplateInstaller {
   ): Promise<void> {
     if (!template.agent.canStartWorkflow) return;
     await this.agents.setWorkflowPermissions(
-      runtime,
+      scope,
       agentKey,
       { grants: [{ workflow: workflowKey, start: true }] },
       context,
@@ -299,13 +299,13 @@ export class TemplateInstaller {
    * what this guard is for.
    */
   private async publishAgentIfNeeded(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     agentKey: string,
     context: MutationContext,
   ): Promise<void> {
-    const detail = await this.agents.getAgent(runtime, agentKey);
+    const detail = await this.agents.getAgent(scope, agentKey);
     if (detail.status === 'published') return;
-    await this.agents.publishAgent(runtime, agentKey, context);
+    await this.agents.publishAgent(scope, agentKey, context);
   }
 
   // -------------------------------------------------------------------------
@@ -313,21 +313,21 @@ export class TemplateInstaller {
   // -------------------------------------------------------------------------
 
   private async installWorkflow(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     template: TemplateDefinition,
     collections: Map<string, CollectionMetadata>,
     agentKey: string,
     context: MutationContext,
   ): Promise<{ summary: WorkflowSummary; created: boolean; published: boolean }> {
-    const db = boundQueryable(this.connections, runtime);
+    const db = boundQueryable(this.connections, scope.runtime);
     const key = slugify(template.workflow.name) || `template_${template.key}`;
 
-    const existing = await listWorkflows(db);
+    const existing = await listWorkflows(db, scope.workspaceId);
     const found = existing.find((workflow) => workflow.key === key);
 
     const summary =
       found ??
-      (await createWorkflow(db, {
+      (await createWorkflow(db, scope.workspaceId, {
         key,
         name: template.workflow.name,
         description: template.workflow.description ?? null,
@@ -345,7 +345,9 @@ export class TemplateInstaller {
       });
 
       const version = await saveDraft(db, summary.id, definition, context.actor.id);
-      await publishVersion(db, summary.id, version.version);
+      // Validated like any other publish. The installer created these collections a
+      // moment ago, so this is a genuine check of the template rather than a formality.
+      await publishVersion(db, summary.id, version.version, scope);
       published = true;
     }
 

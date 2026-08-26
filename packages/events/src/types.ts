@@ -25,6 +25,16 @@ export interface EventActor {
  */
 export interface RecordEventPayload {
   collection: string;
+  /**
+   * The collection's numeric id, and the workspace it belongs to.
+   *
+   * Both are carried because the *key* is no longer enough on its own. Collection keys
+   * are unique per workspace rather than per tenant, so a consumer holding only
+   * `collection` cannot tell Sales' `work_orders` from Operations'. The worker needs the
+   * workspace to build a scope, and the id to group messages — see `messageGroupId`.
+   */
+  collection_id: number;
+  workspace_id: number;
   record_id: string;
   actor: EventActor;
   fields?: string[];
@@ -93,12 +103,19 @@ export type QueueMessage = RecordEventMessage | ScheduleFireMessage | WorkflowRe
  * alone would serialise every unrelated record behind one hot group for no correctness
  * gain; there is nothing finer than a record that two events could race within.
  *
+ * "A record" is `(collection_id, record_id)` — the collection *id*, because per-workspace
+ * keys mean a key no longer identifies one collection within a tenant.
+ *
  * plan.md's own suggested candidate — tenant + record — is therefore correct.
  */
 export function messageGroupId(message: QueueMessage): string {
   switch (message.type) {
     case 'record_event':
-      return `${message.tenantId}:${message.payload.collection}:${message.payload.record_id}`;
+      // Grouped by collection *id*, not key. Keys are unique per workspace now, so two
+      // workspaces' `work_orders` record 5 would otherwise collide into one FIFO group
+      // and serialise unrelated records behind each other. Ids stay tenant-unique, so
+      // this is also stable across a rename.
+      return `${message.tenantId}:${String(message.payload.collection_id)}:${message.payload.record_id}`;
     case 'schedule_fire':
       return `${message.tenantId}:workflow:${message.workflowId}`;
     case 'workflow_resume':

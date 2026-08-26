@@ -119,34 +119,17 @@ export function relationshipTargetIndexName(fieldId: number): string {
 }
 
 /**
- * Slugifies a display name into a stable, URL-safe key.
+ * Key allocation lives in `@bmscore/shared` and is re-exported here.
  *
- * The key is *not* a SQL identifier — it is stored and matched as a bind parameter, and
- * appears in API paths like `/collections/work_orders`. Slugifying is about giving
- * people readable URLs, not about safety; safety comes from the generated identifiers
- * above. Uniqueness is settled by the caller against existing keys.
+ * Keys and identifiers are different things and this file is about identifiers — the
+ * generated `collection_<id>` names that reach SQL and are re-validated by
+ * `assertSafeIdentifier` immediately before they do. A key is metadata: a bind
+ * parameter and a URL segment. They are re-exported from here because every existing
+ * caller imports them from `@bmscore/records`, and because the two are usually reached
+ * together — you slugify a name into a key and generate an identifier from an id in the
+ * same breath.
+ *
+ * They moved because workspaces allocate keys too, and `@bmscore/records` depends on
+ * `@bmscore/workspaces` rather than the other way round.
  */
-export function slugify(name: string): string {
-  const slug = name
-    .normalize('NFKD')
-    // Strip combining marks so "Réf" and "Ref" slugify alike.
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 48);
-
-  // Names made entirely of punctuation or non-Latin script slugify to nothing; they
-  // still need a key, and the caller's uniqueness pass will number it.
-  return slug.length > 0 ? slug : 'item';
-}
-
-/** Picks a key not already taken, appending `_2`, `_3`, … as needed. */
-export function uniqueKey(desired: string, taken: ReadonlySet<string>): string {
-  if (!taken.has(desired)) return desired;
-  for (let suffix = 2; suffix < 1000; suffix++) {
-    const candidate = `${desired}_${String(suffix)}`;
-    if (!taken.has(candidate)) return candidate;
-  }
-  throw new Error(`Could not derive a unique key from "${desired}"`);
-}
+export { slugify, uniqueKey } from '@bmscore/shared';

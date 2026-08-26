@@ -89,7 +89,7 @@ beforeAll(async () => {
   });
 
   workOrders = await schema.createCollection(
-    tenant.runtime,
+    tenant.scope,
     CreateCollectionSchema.parse({
       name: 'Work Orders',
       fields: [
@@ -100,7 +100,7 @@ beforeAll(async () => {
     context,
   );
 
-  const workflow = await createWorkflow(db(), { key: 'close_order', name: 'Close order' });
+  const workflow = await createWorkflow(db(), tenant.scope.workspaceId, { key: 'close_order', name: 'Close order' });
   workflowId = workflow.id;
 
   const definition = WorkflowDefinitionSchema.parse({
@@ -117,7 +117,7 @@ beforeAll(async () => {
   });
 
   const version = await saveDraft(db(), workflow.id, definition, actor.id);
-  await publishVersion(db(), workflow.id, version.version, actor.id);
+  await publishVersion(db(), workflow.id, version.version, tenant.scope);
 
   await createTrigger(db(), {
     workflowId: workflow.id,
@@ -147,7 +147,7 @@ function recordEvent(eventId: number, recordId: string): QueueMessage {
 
 async function newOrder(title: string): Promise<string> {
   const order = await records.createRecord(
-    tenant.runtime,
+    tenant.scope,
     workOrders.key,
     { title, status: 'Open' },
     context,
@@ -258,7 +258,7 @@ describe('approval resume', () => {
   let approvalWorkflowKey: string;
 
   beforeAll(async () => {
-    const workflow = await createWorkflow(db(), {
+    const workflow = await createWorkflow(db(), tenant.scope.workspaceId, {
       key: 'approve_close',
       name: 'Approve then close',
     });
@@ -285,13 +285,13 @@ describe('approval resume', () => {
     });
 
     const version = await saveDraft(db(), workflow.id, definition, actor.id);
-    await publishVersion(db(), workflow.id, version.version, actor.id);
+    await publishVersion(db(), workflow.id, version.version, tenant.scope);
   }, 60_000);
 
   async function parkedRun(): Promise<{ runId: number; recordId: string }> {
     const recordId = await newOrder('Awaiting sign-off');
     const result = await runner.startRun({
-      runtime: tenant.runtime,
+      scope: tenant.scope,
       workflowKey: approvalWorkflowKey,
       trigger: { type: 'record.created', collection: workOrders.key, record_id: recordId },
       actor,
@@ -321,7 +321,7 @@ describe('approval resume', () => {
 
     // The step after the approval actually ran — resuming a thread that then does
     // nothing would look identical in the run table alone.
-    const record = await records.getRecord(tenant.runtime, workOrders.key, recordId);
+    const record = await records.getRecord(tenant.scope, workOrders.key, recordId);
     expect(record.fields.status).toBe('Closed');
   }, 90_000);
 
@@ -346,7 +346,7 @@ describe('approval resume', () => {
     );
     expect(run.rows[0]?.status).toBe('succeeded');
 
-    const record = await records.getRecord(tenant.runtime, workOrders.key, recordId);
+    const record = await records.getRecord(tenant.scope, workOrders.key, recordId);
     expect(record.fields.status).toBe('Closed');
   }, 90_000);
 
@@ -361,7 +361,7 @@ describe('approval resume', () => {
       resume: { status: 'rejected', decidedBy: 'user_manager', note: 'Not yet' },
     } as QueueMessage);
 
-    const record = await records.getRecord(tenant.runtime, workOrders.key, recordId);
+    const record = await records.getRecord(tenant.scope, workOrders.key, recordId);
     // `on_rejected: null` ends the run, so the close step must not have run.
     expect(record.fields.status).toBe('Open');
   }, 90_000);

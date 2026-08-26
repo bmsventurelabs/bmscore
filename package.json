@@ -2,7 +2,7 @@
   "name": "bmscore",
   "version": "0.1.0",
   "private": true,
-  "description": "Agentic Operations Platform — multi-tenant SaaS with a shared application plane and a siloed tenant data plane",
+  "description": "Agentic Operations Platform \u2014 multi-tenant SaaS with a shared application plane and a siloed tenant data plane",
   "packageManager": "pnpm@10.28.0",
   "engines": {
     "node": ">=24.0.0"
@@ -56,8 +56,12 @@
     "@bmscore/agents": "workspace:*",
     "@bmscore/auth": "workspace:*",
     "@bmscore/control-plane": "workspace:*",
+    "@bmscore/records": "workspace:*",
     "@bmscore/shared": "workspace:*",
     "@bmscore/tenant-db": "workspace:*",
+    "@bmscore/tenant-runtime": "workspace:*",
+    "@bmscore/workflows": "workspace:*",
+    "@bmscore/workspaces": "workspace:*",
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.13.3",
     "@types/pg": "^8.23.1",

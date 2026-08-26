@@ -11,12 +11,13 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { BadRequestError } from '@bmscore/shared';
 import { ListQuerySchema, RecordValuesSchema, type CollectionMetadata } from '@bmscore/records';
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import type { AppContext } from '../context.js';
-import { resolveTenant } from '../tenant-access.js';
+import { resolveWorkspace } from '../tenant-access.js';
 
 interface CollectionParams {
   organisationId: string;
+  workspaceKey: string;
   collectionKey: string;
 }
 interface RecordParams extends CollectionParams {
@@ -26,25 +27,32 @@ interface RecordParams extends CollectionParams {
 export const recordRoutes = (context: AppContext): FastifyPluginAsync =>
   async function routes(fastify) {
     const auth = { preHandler: fastify.requireAuth };
-    const base = '/organisations/:organisationId/collections/:collectionKey/records';
+    const base =
+      '/organisations/:organisationId/workspaces/:workspaceKey/collections/:collectionKey/records';
 
     fastify.post<{ Params: CollectionParams }>(`${base}/query`, auth, async (request) => {
-      const { runtime } = await resolveTenant(context, request, request.params.organisationId);
-      const query = ListQuerySchema.parse(request.body ?? {});
-      return context.recordEngine.listRecords(runtime, request.params.collectionKey, query);
-    });
-
-    fastify.post<{ Params: CollectionParams }>(base, auth, async (request, reply) => {
-      const { runtime, mutation } = await resolveTenant(
+      const { scope } = await resolveWorkspace(
         context,
         request,
         request.params.organisationId,
+        request.params.workspaceKey,
+      );
+      const query = ListQuerySchema.parse(request.body ?? {});
+      return context.recordEngine.listRecords(scope, request.params.collectionKey, query);
+    });
+
+    fastify.post<{ Params: CollectionParams }>(base, auth, async (request, reply) => {
+      const { scope, mutation } = await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
       );
       const values = RecordValuesSchema.parse(request.body);
-      await assertUserFieldsAreMembers(context, runtime, request.params.collectionKey, values);
+      await assertUserFieldsAreMembers(context, scope, request.params.collectionKey, values);
 
       const record = await context.recordEngine.createRecord(
-        runtime,
+        scope,
         request.params.collectionKey,
         values,
         mutation,
@@ -53,9 +61,14 @@ export const recordRoutes = (context: AppContext): FastifyPluginAsync =>
     });
 
     fastify.get<{ Params: RecordParams }>(`${base}/:recordId`, auth, async (request) => {
-      const { runtime } = await resolveTenant(context, request, request.params.organisationId);
+      const { scope } = await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
+      );
       const record = await context.recordEngine.getRecord(
-        runtime,
+        scope,
         request.params.collectionKey,
         request.params.recordId,
       );
@@ -63,16 +76,17 @@ export const recordRoutes = (context: AppContext): FastifyPluginAsync =>
     });
 
     fastify.patch<{ Params: RecordParams }>(`${base}/:recordId`, auth, async (request) => {
-      const { runtime, mutation } = await resolveTenant(
+      const { scope, mutation } = await resolveWorkspace(
         context,
         request,
         request.params.organisationId,
+        request.params.workspaceKey,
       );
       const values = RecordValuesSchema.parse(request.body);
-      await assertUserFieldsAreMembers(context, runtime, request.params.collectionKey, values);
+      await assertUserFieldsAreMembers(context, scope, request.params.collectionKey, values);
 
       const record = await context.recordEngine.updateRecord(
-        runtime,
+        scope,
         request.params.collectionKey,
         request.params.recordId,
         values,
@@ -82,13 +96,14 @@ export const recordRoutes = (context: AppContext): FastifyPluginAsync =>
     });
 
     fastify.delete<{ Params: RecordParams }>(`${base}/:recordId`, auth, async (request, reply) => {
-      const { runtime, mutation } = await resolveTenant(
+      const { scope, mutation } = await resolveWorkspace(
         context,
         request,
         request.params.organisationId,
+        request.params.workspaceKey,
       );
       await context.recordEngine.deleteRecord(
-        runtime,
+        scope,
         request.params.collectionKey,
         request.params.recordId,
         mutation,
@@ -105,12 +120,12 @@ export const recordRoutes = (context: AppContext): FastifyPluginAsync =>
  */
 async function assertUserFieldsAreMembers(
   context: AppContext,
-  runtime: TenantRuntime,
+  scope: WorkspaceScope,
   collectionKey: string,
   values: Record<string, unknown>,
 ): Promise<void> {
   const collection: CollectionMetadata = await context.schemaManager.getCollection(
-    runtime,
+    scope,
     collectionKey,
   );
 
@@ -126,7 +141,7 @@ async function assertUserFieldsAreMembers(
       userId,
       membership: await context.controlPlane.memberships.getMembership(
         userId,
-        runtime.organisationId,
+        scope.organisationId,
       ),
     })),
   );

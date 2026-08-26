@@ -8,7 +8,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
-import { resolveTenant } from '../tenant-access.js';
+import { resolveWorkspace } from '../tenant-access.js';
 
 const RequestUploadBody = z.object({
   file_name: z.string().trim().min(1).max(255),
@@ -22,11 +22,13 @@ const CompleteUploadBody = z.object({
 
 interface FieldParams {
   organisationId: string;
+  workspaceKey: string;
   collectionKey: string;
   fieldKey: string;
 }
 interface FileParams {
   organisationId: string;
+  workspaceKey: string;
   fileId: string;
 }
 
@@ -35,18 +37,19 @@ export const fileRoutes = (context: AppContext): FastifyPluginAsync =>
     const auth = { preHandler: fastify.requireAuth };
 
     fastify.post<{ Params: FieldParams }>(
-      '/organisations/:organisationId/collections/:collectionKey/fields/:fieldKey/uploads',
+      '/organisations/:organisationId/workspaces/:workspaceKey/collections/:collectionKey/fields/:fieldKey/uploads',
       auth,
       async (request, reply) => {
-        const { runtime, mutation } = await resolveTenant(
+        const { scope, mutation } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
         );
         const body = RequestUploadBody.parse(request.body);
 
         const ticket = await context.files.requestUpload(
-          runtime,
+          scope,
           {
             collectionKey: request.params.collectionKey,
             fieldKey: request.params.fieldKey,
@@ -62,18 +65,19 @@ export const fileRoutes = (context: AppContext): FastifyPluginAsync =>
     );
 
     fastify.post<{ Params: FileParams }>(
-      '/organisations/:organisationId/files/:fileId/complete',
+      '/organisations/:organisationId/workspaces/:workspaceKey/files/:fileId/complete',
       auth,
       async (request) => {
-        const { runtime, mutation } = await resolveTenant(
+        const { scope, mutation } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
         );
         const body = CompleteUploadBody.parse(request.body);
 
         const file = await context.files.completeUpload(
-          runtime,
+          scope,
           request.params.fileId,
           body.record_id,
           mutation,
@@ -83,25 +87,31 @@ export const fileRoutes = (context: AppContext): FastifyPluginAsync =>
     );
 
     fastify.get<{ Params: FileParams }>(
-      '/organisations/:organisationId/files/:fileId/download-url',
+      '/organisations/:organisationId/workspaces/:workspaceKey/files/:fileId/download-url',
       auth,
       async (request) => {
-        const { runtime } = await resolveTenant(context, request, request.params.organisationId);
-        const url = await context.files.getDownloadUrl(runtime, request.params.fileId);
+        const { scope } = await resolveWorkspace(
+          context,
+          request,
+          request.params.organisationId,
+          request.params.workspaceKey,
+        );
+        const url = await context.files.getDownloadUrl(scope, request.params.fileId);
         return { download_url: url };
       },
     );
 
     fastify.delete<{ Params: FileParams }>(
-      '/organisations/:organisationId/files/:fileId',
+      '/organisations/:organisationId/workspaces/:workspaceKey/files/:fileId',
       auth,
       async (request, reply) => {
-        const { runtime, mutation } = await resolveTenant(
+        const { scope, mutation } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
         );
-        await context.files.deleteFile(runtime, request.params.fileId, mutation);
+        await context.files.deleteFile(scope, request.params.fileId, mutation);
         return reply.status(204).send();
       },
     );

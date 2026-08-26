@@ -5,15 +5,16 @@
  * steps, agent outputs, approval, waiting state, errors and timings. All of it comes
  * from `core.workflow_runs` and the approval and wait tables rather than from LangGraph's
  * checkpoint — those rows are queryable, and an operator debugging a stuck workflow can
- * read them without a graph runtime.
+ * read them without a graph scope.
  */
 import type { FastifyPluginAsync } from 'fastify';
 import { boundQueryable } from '@bmscore/records';
 import type { AppContext } from '../context.js';
-import { resolveTenant } from '../tenant-access.js';
+import { resolveWorkspace } from '../tenant-access.js';
 
 interface OrgParams {
   organisationId: string;
+  workspaceKey: string;
 }
 interface RunParams extends OrgParams {
   runId: string;
@@ -27,12 +28,17 @@ interface RunQuery {
 export const workflowRunRoutes = (context: AppContext): FastifyPluginAsync =>
   async function routes(fastify) {
     const auth = { preHandler: fastify.requireAuth };
-    const base = '/organisations/:organisationId/workflow-runs';
+    const base = '/organisations/:organisationId/workspaces/:workspaceKey/workflow-runs';
 
     fastify.get<{ Params: OrgParams; Querystring: RunQuery }>(base, auth, async (request) => {
-      const { runtime } = await resolveTenant(context, request, request.params.organisationId);
+      const { scope } = await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
+      );
 
-      const runs = await context.workflows.listRuns(runtime, {
+      const runs = await context.workflows.listRuns(scope, {
         ...(request.query.workflow_key ? { workflowKey: request.query.workflow_key } : {}),
         ...(request.query.limit ? { limit: Number(request.query.limit) } : {}),
       });
@@ -41,11 +47,16 @@ export const workflowRunRoutes = (context: AppContext): FastifyPluginAsync =>
     });
 
     fastify.get<{ Params: RunParams }>(`${base}/:runId`, auth, async (request) => {
-      const { runtime } = await resolveTenant(context, request, request.params.organisationId);
+      const { scope } = await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
+      );
       const runId = Number(request.params.runId);
 
-      const run = await context.workflows.getRun(runtime, runId);
-      const db = boundQueryable(context.connections, runtime);
+      const run = await context.workflows.getRun(scope, runId);
+      const db = boundQueryable(context.connections, scope.runtime);
 
       const [approvals, waits] = await Promise.all([
         db.query(

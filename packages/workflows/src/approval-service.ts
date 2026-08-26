@@ -83,19 +83,35 @@ export interface DecisionResult {
 
 export class ApprovalService {
   /** The inbox (plan.md §47). Pending first, newest first within that. */
-  async list(db: Queryable, options: { status?: ApprovalStatus; limit?: number } = {}) {
+  /**
+   * The pending inbox, for one workspace.
+   *
+   * `workspace_id` is denormalised onto `core.approvals` rather than reached through the
+   * run, because `workflow_run_id` is nullable — an ad-hoc approval raised by an agent
+   * belongs to no run — and because the inbox wants one indexed predicate rather than a
+   * two-hop join on every load.
+   */
+  async list(
+    db: Queryable,
+    workspaceId: number,
+    options: { status?: ApprovalStatus; limit?: number } = {},
+  ) {
     const result = await db.query<RawApproval>(
       `${SELECT}
-        WHERE ($1::text IS NULL OR a.status = $1)
+        WHERE a.workspace_id = $3
+          AND ($1::text IS NULL OR a.status = $1)
         ORDER BY (a.status = 'pending') DESC, a.created_at DESC
         LIMIT $2`,
-      [options.status ?? null, Math.min(options.limit ?? 50, 200)],
+      [options.status ?? null, Math.min(options.limit ?? 50, 200), workspaceId],
     );
     return result.rows.map(toApproval);
   }
 
-  async get(db: Queryable, approvalId: number): Promise<ApprovalRecord> {
-    const result = await db.query<RawApproval>(`${SELECT} WHERE a.id = $1`, [approvalId]);
+  async get(db: Queryable, workspaceId: number, approvalId: number): Promise<ApprovalRecord> {
+    const result = await db.query<RawApproval>(
+      `${SELECT} WHERE a.id = $1 AND a.workspace_id = $2`,
+      [approvalId, workspaceId],
+    );
     const row = result.rows[0];
     if (!row) throw new NotFoundError(`No such approval: ${String(approvalId)}`);
     return toApproval(row);
@@ -111,22 +127,29 @@ export class ApprovalService {
    */
   async decide(
     db: Queryable,
+    workspaceId: number,
     approvalId: number,
     decision: { status: 'approved' | 'rejected'; decidedBy: string; note?: string },
   ): Promise<DecisionResult> {
     const result = await db.query<RawApproval>(
+      // The workspace predicate rides inside the same guarded UPDATE rather than being
+      // checked first: one statement means there is no window between "may I?" and "do
+      // it", and a decision from outside the workspace is indistinguishable from losing
+      // the race, which is the right amount to tell the caller.
       `UPDATE core.approvals
           SET status = $2, decided_by = $3, decision_note = $4, decided_at = now()
-        WHERE id = $1 AND status = 'pending'
+        WHERE id = $1 AND status = 'pending' AND workspace_id = $5
         RETURNING id::text AS id, workflow_run_id::text AS workflow_run_id,
                   NULL::text AS workflow_key, step_id, title, description, status,
                   requested_by, decided_by, decision_note, created_at, decided_at`,
-      [approvalId, decision.status, decision.decidedBy, decision.note ?? null],
+      [approvalId, decision.status, decision.decidedBy, decision.note ?? null, workspaceId],
     );
 
     const row = result.rows[0];
     if (!row) {
-      const existing = await this.get(db, approvalId);
+      // Also scoped: an approval in another workspace must read as absent here, not
+      // as one somebody else already decided.
+      const existing = await this.get(db, workspaceId, approvalId);
       throw new ConflictError(
         `This approval was already ${existing.status} by ${existing.decidedBy ?? 'someone else'}.`,
       );
@@ -146,15 +169,16 @@ export class ApprovalService {
    */
   async requestAdHoc(
     db: Queryable,
+    workspaceId: number,
     input: { title: string; description?: string | null; requestedBy: string },
   ): Promise<ApprovalRecord> {
     const result = await db.query<RawApproval>(
-      `INSERT INTO core.approvals (title, description, status, requested_by)
-       VALUES ($1, $2, 'pending', $3)
+      `INSERT INTO core.approvals (workspace_id, title, description, status, requested_by)
+       VALUES ($4, $1, $2, 'pending', $3)
        RETURNING id::text AS id, workflow_run_id::text AS workflow_run_id,
                  NULL::text AS workflow_key, step_id, title, description, status,
                  requested_by, decided_by, decision_note, created_at, decided_at`,
-      [input.title, input.description ?? null, input.requestedBy],
+      [input.title, input.description ?? null, input.requestedBy, workspaceId],
     );
 
     const row = result.rows[0];

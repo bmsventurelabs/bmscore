@@ -14,6 +14,7 @@ import pg from 'pg';
 import { randomBytes } from 'node:crypto';
 import { createLogger } from '@bmscore/shared';
 import { runTenantMigrations } from '@bmscore/tenant-db';
+import { resolveSystemScope, type WorkspaceScope } from '@bmscore/workspaces';
 import type { TenantRuntime } from '@bmscore/tenant-runtime';
 import { SecretsManagerCredentialsProvider, TenantConnectionManager } from '@bmscore/tenant-db';
 
@@ -30,6 +31,8 @@ const UNREACHABLE =
 
 export interface TestTenant {
   runtime: TenantRuntime;
+  /** The tenant's default workspace, resolved from the real database. */
+  scope: WorkspaceScope;
   connections: TenantConnectionManager;
   /** Direct client on the tenant database, for assertions about the real catalogue. */
   client: pg.Client;
@@ -119,8 +122,14 @@ export async function createTestTenant(label: string): Promise<TestTenant> {
     status: 'active',
   };
 
+  // The raw client rather than `boundQueryable`: `@bmscore/records` depends on
+  // `@bmscore/events`, so this package cannot import it back without a cycle. A
+  // `pg.Client` satisfies `Queryable` on its own.
+  const scope = await resolveSystemScope(client, runtime);
+
   return {
     runtime,
+    scope,
     connections,
     client,
     databaseName,

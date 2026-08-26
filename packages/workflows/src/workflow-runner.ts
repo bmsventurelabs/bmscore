@@ -24,7 +24,7 @@
 import { Command } from '@langchain/langgraph';
 import { randomUUID } from 'node:crypto';
 import { ConflictError, NotFoundError, type Logger } from '@bmscore/shared';
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import { createLangGraphCheckpointer, type TenantConnectionManager } from '@bmscore/tenant-db';
 import { boundQueryable, type Actor, type RecordEngine } from '@bmscore/records';
 import { compileWorkflow } from './compiler.js';
@@ -45,7 +45,7 @@ export interface WorkflowRunnerOptions {
 }
 
 export interface StartRunOptions {
-  runtime: TenantRuntime;
+  scope: WorkspaceScope;
   workflowKey: string;
   trigger: WorkflowTriggerPayload;
   actor: Actor;
@@ -75,13 +75,13 @@ export class WorkflowRunner {
    * Starts a run, or returns the existing one if this event has already been handled.
    */
   async startRun(options: StartRunOptions): Promise<StartRunResult> {
-    const { runtime, workflowKey, trigger, actor } = options;
-    const db = boundQueryable(this.options.connections, runtime);
-    const published = await getPublishedDefinition(db, workflowKey);
+    const { scope, workflowKey, trigger, actor } = options;
+    const db = boundQueryable(this.options.connections, scope.runtime);
+    const published = await getPublishedDefinition(db, workflowKey, scope.workspaceId);
 
     const threadId = `wf_${randomUUID()}`;
     const inserted = await this.options.connections.query<{ id: string }>(
-      runtime,
+      scope.runtime,
       `INSERT INTO core.workflow_runs
          (workflow_id, workflow_version, thread_id, status, trigger_type, input, idempotency_key)
        VALUES ($1, $2, $3, 'running', $4, $5::jsonb, $6)
@@ -103,7 +103,7 @@ export class WorkflowRunner {
       // The unique index rejected it, so this exact event already produced a run. That
       // is the normal path on an SQS redelivery, not an error.
       const existing = await this.options.connections.query<{ id: string; status: string }>(
-        runtime,
+        scope.runtime,
         `SELECT id::text AS id, status FROM core.workflow_runs WHERE idempotency_key = $1`,
         [options.idempotencyKey],
       );
@@ -113,7 +113,7 @@ export class WorkflowRunner {
       }
 
       this.options.logger?.info('workflow run already exists for this event', {
-        tenant_id: runtime.tenantId,
+        tenant_id: scope.runtime.tenantId,
         workflow_key: workflowKey,
         workflow_run_id: row.id,
       });
@@ -122,7 +122,7 @@ export class WorkflowRunner {
 
     const runId = Number(newRunId);
     const status = await this.execute(
-      runtime,
+      scope,
       runId,
       threadId,
       workflowKey,
@@ -148,27 +148,27 @@ export class WorkflowRunner {
    * is free to exit as soon as it has replied.
    */
   async resumeRun(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     runId: number,
     resumeValue: unknown,
     actor: Actor,
   ): Promise<WorkflowRunStatus> {
-    const run = await this.getRun(runtime, runId);
+    const run = await this.getRun(scope, runId);
 
     if (run.status !== 'waiting') {
       // Already resumed — a redelivered resume message, or two approvals racing.
       this.options.logger?.info('ignoring resume for a run that is not waiting', {
-        tenant_id: runtime.tenantId,
+        tenant_id: scope.runtime.tenantId,
         workflow_run_id: runId,
         status: run.status,
       });
       return run.status;
     }
 
-    await this.setStatus(runtime, runId, 'running', null, null);
+    await this.setStatus(scope, runId, 'running', null, null);
 
     return this.execute(
-      runtime,
+      scope,
       runId,
       run.threadId,
       run.workflowKey,
@@ -184,7 +184,7 @@ export class WorkflowRunner {
    * LangGraph accepts both in the same position.
    */
   private async execute(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     runId: number,
     threadId: string,
     workflowKey: string,
@@ -192,18 +192,18 @@ export class WorkflowRunner {
     input: unknown,
     requestId?: string,
   ): Promise<WorkflowRunStatus> {
-    const db = boundQueryable(this.options.connections, runtime);
+    const db = boundQueryable(this.options.connections, scope.runtime);
     const config = { configurable: { thread_id: threadId } };
 
     try {
-      const published = await getPublishedDefinition(db, workflowKey);
-      const checkpointer = await createLangGraphCheckpointer(this.options.connections, runtime);
+      const published = await getPublishedDefinition(db, workflowKey, scope.workspaceId);
+      const checkpointer = await createLangGraphCheckpointer(this.options.connections, scope.runtime);
 
       const graph = compileWorkflow({
         definition: published.definition,
         checkpointer,
         context: {
-          runtime,
+          scope,
           runId,
           connections: this.options.connections,
           recordEngine: this.options.recordEngine,
@@ -213,7 +213,7 @@ export class WorkflowRunner {
           ...(this.options.logger ? { logger: this.options.logger } : {}),
           startChildWorkflow: async (childKey, childInput) => {
             const child = await this.startRun({
-              runtime,
+              scope,
               workflowKey: childKey,
               trigger: { type: 'workflow', input: childInput },
               actor,
@@ -233,13 +233,13 @@ export class WorkflowRunner {
 
       if (parked) {
         const pending = interruptOf(result, snapshot);
-        await this.setStatus(runtime, runId, 'waiting', null, {
+        await this.setStatus(scope, runId, 'waiting', null, {
           waiting_on: pending?.kind ?? 'unknown',
           step_id: pending?.stepId ?? null,
         });
 
         this.options.logger?.info('workflow run parked', {
-          tenant_id: runtime.tenantId,
+          tenant_id: scope.runtime.tenantId,
           workflow_run_id: runId,
           step_id: pending?.stepId,
           waiting_on: pending?.kind,
@@ -247,17 +247,17 @@ export class WorkflowRunner {
         return 'waiting';
       }
 
-      await this.setStatus(runtime, runId, 'succeeded', null, {
+      await this.setStatus(scope, runId, 'succeeded', null, {
         results: result.results ?? {},
         completed: result.completed ?? [],
       });
       return 'succeeded';
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await this.setStatus(runtime, runId, 'failed', message, null);
+      await this.setStatus(scope, runId, 'failed', message, null);
 
       this.options.logger?.error('workflow run failed', {
-        tenant_id: runtime.tenantId,
+        tenant_id: scope.runtime.tenantId,
         workflow_run_id: runId,
         workflow_key: workflowKey,
         error: message,
@@ -279,7 +279,7 @@ export class WorkflowRunner {
    * several updates arrive close together.
    */
   async evaluateWaits(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     event: { collection: string; recordId: string; fields?: readonly string[] },
     actor: Actor,
   ): Promise<number> {
@@ -289,18 +289,22 @@ export class WorkflowRunner {
       step_id: string;
       payload: { equals?: unknown; field?: string } | null;
     }>(
-      runtime,
+      scope.runtime,
       `SELECT w.id::text              AS id,
               w.workflow_run_id::text AS workflow_run_id,
               w.step_id,
               w.payload
          FROM core.workflow_waits w
          JOIN core.workflow_runs r ON r.id = w.workflow_run_id
+         JOIN core.workflows f ON f.id = r.workflow_id
         WHERE w.status = 'waiting'
           AND w.wait_type = 'record'
           AND w.wait_key LIKE $1
-          AND r.status = 'waiting'`,
-      [`${event.collection}:${event.recordId}:%`],
+          AND r.status = 'waiting'
+          AND f.workspace_id = $2`,
+      // The workspace is in the key as well as the predicate: the key makes two
+      // workspaces' waits distinct, the predicate keeps the scan off the other's rows.
+      [`${String(scope.workspaceId)}:${event.collection}:${event.recordId}:%`, scope.workspaceId],
     );
 
     if (candidates.rows.length === 0) return 0;
@@ -313,7 +317,7 @@ export class WorkflowRunner {
 
       // Only re-read once per distinct wait; cheap and always current.
       const record = await this.options.recordEngine.getRecord(
-        runtime,
+        scope,
         event.collection,
         event.recordId,
       );
@@ -323,7 +327,7 @@ export class WorkflowRunner {
       if (!valuesMatch(actual, expected)) continue;
 
       await this.options.connections.query(
-        runtime,
+        scope.runtime,
         `UPDATE core.workflow_waits
             SET status = 'resolved', resolved_at = now()
           WHERE id = $1 AND status = 'waiting'`,
@@ -331,7 +335,7 @@ export class WorkflowRunner {
       );
 
       await this.resumeRun(
-        runtime,
+        scope,
         Number(row.workflow_run_id),
         { matched: true, field, value: actual },
         actor,
@@ -349,11 +353,14 @@ export class WorkflowRunner {
   // Reads
   // -------------------------------------------------------------------------
 
-  async getRun(runtime: TenantRuntime, runId: number): Promise<WorkflowRunRecord> {
+  async getRun(scope: WorkspaceScope, runId: number): Promise<WorkflowRunRecord> {
     const result = await this.options.connections.query<RawRun>(
-      runtime,
-      `${RUN_SELECT} WHERE r.id = $1`,
-      [runId],
+      scope.runtime,
+      // The predicate rather than a check afterwards: `get_workflow_run` reaches this
+      // by numeric run id, so a run in another workspace must be `NotFoundError` before
+      // a single field of it is read.
+      `${RUN_SELECT} WHERE r.id = $1 AND w.workspace_id = $2`,
+      [runId, scope.workspaceId],
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundError(`No such workflow run: ${String(runId)}`);
@@ -361,32 +368,33 @@ export class WorkflowRunner {
   }
 
   async listRuns(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     options: { workflowKey?: string; limit?: number } = {},
   ): Promise<WorkflowRunRecord[]> {
     const limit = Math.min(options.limit ?? 50, 200);
 
     const result = await this.options.connections.query<RawRun>(
-      runtime,
+      scope.runtime,
       `${RUN_SELECT}
-        WHERE ($1::text IS NULL OR w.key = $1)
+        WHERE w.workspace_id = $3
+          AND ($1::text IS NULL OR w.key = $1)
         ORDER BY r.started_at DESC
         LIMIT $2`,
-      [options.workflowKey ?? null, limit],
+      [options.workflowKey ?? null, limit, scope.workspaceId],
     );
 
     return result.rows.map(toRun);
   }
 
   private async setStatus(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     runId: number,
     status: WorkflowRunStatus,
     error: string | null,
     output: unknown,
   ): Promise<void> {
     await this.options.connections.query(
-      runtime,
+      scope.runtime,
       `UPDATE core.workflow_runs
           SET status = $2,
               error = $3,

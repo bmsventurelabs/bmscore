@@ -14,10 +14,11 @@ import {
   type FieldMetadata,
 } from '@bmscore/records';
 import type { AppContext } from '../context.js';
-import { SCHEMA_ROLES, resolveTenant } from '../tenant-access.js';
+import { SCHEMA_ROLES, resolveWorkspace } from '../tenant-access.js';
 
 interface OrganisationParams {
   organisationId: string;
+  workspaceKey: string;
 }
 interface CollectionParams extends OrganisationParams {
   collectionKey: string;
@@ -31,42 +32,53 @@ export const collectionRoutes = (context: AppContext): FastifyPluginAsync =>
     const auth = { preHandler: fastify.requireAuth };
 
     fastify.get<{ Params: OrganisationParams }>(
-      '/organisations/:organisationId/collections',
+      '/organisations/:organisationId/workspaces/:workspaceKey/collections',
       auth,
       async (request) => {
-        const { runtime } = await resolveTenant(context, request, request.params.organisationId);
-        const collections = await context.schemaManager.listCollections(runtime);
+        const { scope } = await resolveWorkspace(
+          context,
+          request,
+          request.params.organisationId,
+          request.params.workspaceKey,
+        );
+        const collections = await context.schemaManager.listCollections(scope);
         return { collections: collections.map((collection) => toView(collection, collections)) };
       },
     );
 
     fastify.post<{ Params: OrganisationParams }>(
-      '/organisations/:organisationId/collections',
+      '/organisations/:organisationId/workspaces/:workspaceKey/collections',
       auth,
       async (request, reply) => {
-        const { runtime, mutation } = await resolveTenant(
+        const { scope, mutation } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
           SCHEMA_ROLES,
         );
         const body = CreateCollectionSchema.parse(request.body);
 
-        const created = await context.schemaManager.createCollection(runtime, body, mutation);
-        const all = await context.schemaManager.listCollections(runtime);
+        const created = await context.schemaManager.createCollection(scope, body, mutation);
+        const all = await context.schemaManager.listCollections(scope);
 
         return reply.status(201).send({ collection: toView(created, all) });
       },
     );
 
     fastify.get<{ Params: CollectionParams }>(
-      '/organisations/:organisationId/collections/:collectionKey',
+      '/organisations/:organisationId/workspaces/:workspaceKey/collections/:collectionKey',
       auth,
       async (request) => {
-        const { runtime } = await resolveTenant(context, request, request.params.organisationId);
-        const all = await context.schemaManager.listCollections(runtime);
+        const { scope } = await resolveWorkspace(
+          context,
+          request,
+          request.params.organisationId,
+          request.params.workspaceKey,
+        );
+        const all = await context.schemaManager.listCollections(scope);
         const collection = await context.schemaManager.getCollection(
-          runtime,
+          scope,
           request.params.collectionKey,
         );
         return { collection: toView(collection, all) };
@@ -74,40 +86,42 @@ export const collectionRoutes = (context: AppContext): FastifyPluginAsync =>
     );
 
     fastify.patch<{ Params: CollectionParams }>(
-      '/organisations/:organisationId/collections/:collectionKey',
+      '/organisations/:organisationId/workspaces/:workspaceKey/collections/:collectionKey',
       auth,
       async (request) => {
-        const { runtime, mutation } = await resolveTenant(
+        const { scope, mutation } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
           SCHEMA_ROLES,
         );
         const body = RenameSchema.parse(request.body);
 
         const updated = await context.schemaManager.renameCollection(
-          runtime,
+          scope,
           request.params.collectionKey,
           body,
           mutation,
         );
-        const all = await context.schemaManager.listCollections(runtime);
+        const all = await context.schemaManager.listCollections(scope);
         return { collection: toView(updated, all) };
       },
     );
 
     fastify.delete<{ Params: CollectionParams }>(
-      '/organisations/:organisationId/collections/:collectionKey',
+      '/organisations/:organisationId/workspaces/:workspaceKey/collections/:collectionKey',
       auth,
       async (request, reply) => {
-        const { runtime, mutation } = await resolveTenant(
+        const { scope, mutation } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
           SCHEMA_ROLES,
         );
         await context.schemaManager.deleteCollection(
-          runtime,
+          scope,
           request.params.collectionKey,
           mutation,
         );
@@ -116,64 +130,67 @@ export const collectionRoutes = (context: AppContext): FastifyPluginAsync =>
     );
 
     fastify.post<{ Params: CollectionParams }>(
-      '/organisations/:organisationId/collections/:collectionKey/fields',
+      '/organisations/:organisationId/workspaces/:workspaceKey/collections/:collectionKey/fields',
       auth,
       async (request, reply) => {
-        const { runtime, mutation } = await resolveTenant(
+        const { scope, mutation } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
           SCHEMA_ROLES,
         );
         const body = NewFieldSchema.parse(request.body);
 
         const field = await context.schemaManager.addField(
-          runtime,
+          scope,
           request.params.collectionKey,
           body,
           mutation,
         );
-        const all = await context.schemaManager.listCollections(runtime);
+        const all = await context.schemaManager.listCollections(scope);
         return reply.status(201).send({ field: toFieldView(field, all) });
       },
     );
 
     fastify.patch<{ Params: FieldParams }>(
-      '/organisations/:organisationId/collections/:collectionKey/fields/:fieldKey',
+      '/organisations/:organisationId/workspaces/:workspaceKey/collections/:collectionKey/fields/:fieldKey',
       auth,
       async (request) => {
-        const { runtime, mutation } = await resolveTenant(
+        const { scope, mutation } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
           SCHEMA_ROLES,
         );
         const body = RenameSchema.parse(request.body);
 
         const field = await context.schemaManager.renameField(
-          runtime,
+          scope,
           request.params.collectionKey,
           request.params.fieldKey,
           body,
           mutation,
         );
-        const all = await context.schemaManager.listCollections(runtime);
+        const all = await context.schemaManager.listCollections(scope);
         return { field: toFieldView(field, all) };
       },
     );
 
     fastify.delete<{ Params: FieldParams }>(
-      '/organisations/:organisationId/collections/:collectionKey/fields/:fieldKey',
+      '/organisations/:organisationId/workspaces/:workspaceKey/collections/:collectionKey/fields/:fieldKey',
       auth,
       async (request, reply) => {
-        const { runtime, mutation } = await resolveTenant(
+        const { scope, mutation } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
           SCHEMA_ROLES,
         );
         await context.schemaManager.deleteField(
-          runtime,
+          scope,
           request.params.collectionKey,
           request.params.fieldKey,
           mutation,

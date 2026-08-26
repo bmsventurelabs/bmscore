@@ -1,25 +1,10 @@
 /**
- * Role helpers (plan.md §8, lines 348-354).
+ * Role helpers, re-exported.
  *
- * Three fixed roles, ordered by privilege. plan.md §55 rules out "complex custom
- * RBAC" for the MVP, so this stays a total order rather than a permission matrix.
+ * They moved to `@bmscore/control-plane`, beside the `Role` type they rank, so that
+ * packages needing only the comparison do not have to depend on this one and pull a JWT
+ * verifier in with it. Re-exported here because every existing caller imports them from
+ * `@bmscore/auth`, and because a role check and a token check are usually reached in the
+ * same breath.
  */
-import { ForbiddenError } from '@bmscore/shared';
-import type { Role } from '@bmscore/control-plane';
-
-const RANK: Record<Role, number> = { member: 1, admin: 2, owner: 3 };
-
-export function hasAtLeastRole(actual: Role, required: Role): boolean {
-  return RANK[actual] >= RANK[required];
-}
-
-export function assertRole(actual: Role, required: Role): void {
-  if (!hasAtLeastRole(actual, required)) {
-    throw new ForbiddenError(`Requires ${required} role`);
-  }
-}
-
-/** Roles permitted to change organisation-level settings and membership. */
-export function canAdministerOrganisation(role: Role): boolean {
-  return hasAtLeastRole(role, 'admin');
-}
+export { assertRole, canAdministerOrganisation, hasAtLeastRole } from '@bmscore/control-plane';

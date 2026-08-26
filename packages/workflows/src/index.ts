@@ -7,3 +7,4 @@ export * from './compiler.js';
 export * from './repository.js';
 export * from './workflow-runner.js';
 export * from './approval-service.js';
+export * from './validate-references.js';

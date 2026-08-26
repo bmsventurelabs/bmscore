@@ -204,7 +204,10 @@ async function main(): Promise<void> {
   // shared SQS queue now carries work for every tenant. Both are new places for the
   // boundary to leak, so both are checked rather than assumed to inherit it.
   for (const surface of ['workflows', 'workflow-runs', 'approvals']) {
-    const cross = await call(b, `/api/organisations/${a.organisationId}/${surface}`);
+    const cross = await call(
+      b,
+      `/api/organisations/${a.organisationId}/workspaces/general/${surface}`,
+    );
     record(
       `B cannot read A’s ${surface}`,
       cross.status === 403,
@@ -213,7 +216,10 @@ async function main(): Promise<void> {
 
     // And B's own view must be genuinely its own — a query that forgot its tenant
     // filter would show A's rows here while still returning 200.
-    const own = await call(b, `/api/organisations/${b.organisationId}/${surface}`);
+    const own = await call(
+      b,
+      `/api/organisations/${b.organisationId}/workspaces/general/${surface}`,
+    );
     const rows =
       (own.body.workflows as unknown[]) ??
       (own.body.runs as unknown[]) ??
@@ -258,7 +264,7 @@ async function main(): Promise<void> {
   // tenant, and the bucket that a minted ticket actually points at.
   const crossUpload = await call(
     b,
-    `/api/organisations/${a.organisationId}/collections/any/fields/any/uploads`,
+    `/api/organisations/${a.organisationId}/workspaces/general/collections/any/fields/any/uploads`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -272,8 +278,11 @@ async function main(): Promise<void> {
   );
 
   for (const [label, path_] of [
-    ['download a file from', `/api/organisations/${a.organisationId}/files/1/download-url`],
-    ['delete a file in', `/api/organisations/${a.organisationId}/files/1`],
+    [
+      'download a file from',
+      `/api/organisations/${a.organisationId}/workspaces/general/files/1/download-url`,
+    ],
+    ['delete a file in', `/api/organisations/${a.organisationId}/workspaces/general/files/1`],
   ] as const) {
     const cross = await call(b, path_, {
       ...(label.startsWith('delete') ? { method: 'DELETE' } : {}),
@@ -288,8 +297,14 @@ async function main(): Promise<void> {
   // A file id is a per-tenant sequence, so both tenants hold low ids. Asking for one B
   // does own must not be answerable out of A's bucket — and asking for one it does not
   // must fail the same way whether or not A has it.
-  const ownMissing = await call(b, `/api/organisations/${b.organisationId}/files/999999/download-url`);
-  const crossMissing = await call(b, `/api/organisations/${a.organisationId}/files/999999/download-url`);
+  const ownMissing = await call(
+    b,
+    `/api/organisations/${b.organisationId}/workspaces/general/files/999999/download-url`,
+  );
+  const crossMissing = await call(
+    b,
+    `/api/organisations/${a.organisationId}/workspaces/general/files/999999/download-url`,
+  );
   record(
     'A file id belonging to A is not reachable through B’s own tenant',
     ownMissing.status === 404 || ownMissing.status === 400,

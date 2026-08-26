@@ -46,6 +46,14 @@ interface Criterion {
   detail: string;
 }
 
+/**
+ * The workspace every tenant is seeded with by migration 0006.
+ *
+ * The scenario drives one workspace end to end; criterion 35 creates a second one to
+ * prove the two cannot see each other.
+ */
+const DEFAULT_WORKSPACE = 'general';
+
 const results: Criterion[] = [];
 
 function mark(step: number, name: string, status: Status, detail: string): void {
@@ -84,8 +92,14 @@ interface RunStep {
  */
 interface AcceptanceBody {
   organisation?: { organisation_id: string };
+  /** Singular forms, returned by the create endpoints. */
+  collection?: { id?: number; key?: string };
+  workspace?: { id?: number; key?: string; name?: string };
+  workspaces?: { id: number; key: string; is_default?: boolean }[];
+  /** The published definition, as `GET /workflows/:key` returns it. */
+  definition?: { steps?: { type?: string; agent_key?: string }[] };
   organisations?: { organisation_id: string; tenant_status?: string }[];
-  collections?: { key: string }[];
+  collections?: { id?: number; key: string }[];
   record?: { id: string; fields?: Record<string, unknown>; updated_by?: string | null };
   runs?: { id: string; status: string }[];
   /**
@@ -361,7 +375,10 @@ async function main(): Promise<void> {
   );
 
   const collections = await waitFor('the template collections to exist', 5 * 60_000, async () => {
-    const listed = await api(a, `/api/organisations/${a.organisationId}/collections`);
+    const listed = await api(
+      a,
+      `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/collections`,
+    );
     const keys = (listed.body.collections ?? []).map((collection) => collection.key);
     return keys.includes('work_orders') ? keys : undefined;
   });
@@ -373,7 +390,7 @@ async function main(): Promise<void> {
   );
 
   // -- 7, 8, 9, 10 --------------------------------------------------------
-  const workOrders = `/api/organisations/${a.organisationId}/collections/work_orders/records`;
+  const workOrders = `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/collections/work_orders/records`;
   const created = await api(a, workOrders, {
     method: 'POST',
     body: JSON.stringify({
@@ -387,7 +404,10 @@ async function main(): Promise<void> {
   check(7, 'User creates a Work Order', created.status === 201, `record ${recordId}`);
 
   const run = await waitFor('the workflow run to appear', 5 * 60_000, async () => {
-    const runs = await api(a, `/api/organisations/${a.organisationId}/workflow-runs`);
+    const runs = await api(
+      a,
+      `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/workflow-runs`,
+    );
     return (runs.body.runs ?? [])[0];
   });
 
@@ -409,7 +429,10 @@ async function main(): Promise<void> {
     'the run to reach a terminal or waiting state',
     8 * 60_000,
     async () => {
-      const detail = await api(a, `/api/organisations/${a.organisationId}/workflow-runs/${run.id}`);
+      const detail = await api(
+        a,
+        `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/workflow-runs/${run.id}`,
+      );
       const status = detail.body.run?.status;
       return status && status !== 'running' ? detail.body : undefined;
     },
@@ -431,13 +454,19 @@ async function main(): Promise<void> {
   // and picking that one would report zero grants and call the permission model broken.
   const workflowKeyThatRan = settled.run?.workflowKey;
   const workflowDetail = workflowKeyThatRan
-    ? await api(a, `/api/organisations/${a.organisationId}/workflows/${workflowKeyThatRan}`)
+    ? await api(
+        a,
+        `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/workflows/${workflowKeyThatRan}`,
+      )
     : undefined;
   const agentKey = (workflowDetail?.body.definition?.steps ?? []).find(
     (definitionStep) => definitionStep.type === 'agent.run',
   )?.agent_key;
   const detail = agentKey
-    ? await api(a, `/api/organisations/${a.organisationId}/agents/${agentKey}`)
+    ? await api(
+        a,
+        `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/agents/${agentKey}`,
+      )
     : undefined;
   const grants = detail?.body.agent?.permissions ?? detail?.body.agent?.grants ?? [];
   check(
@@ -447,7 +476,10 @@ async function main(): Promise<void> {
     `${agentKey ?? 'unknown agent'}: ${grants.length} grant(s) against ${collections.length} collections`,
   );
 
-  const approvals = await api(a, `/api/organisations/${a.organisationId}/approvals?status=pending`);
+  const approvals = await api(
+    a,
+    `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/approvals?status=pending`,
+  );
   const approval = (approvals.body.approvals ?? [])[0];
   check(
     14,
@@ -463,7 +495,7 @@ async function main(): Promise<void> {
   if (approval) {
     const stillPending = await api(
       a,
-      `/api/organisations/${a.organisationId}/approvals?status=pending`,
+      `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/approvals?status=pending`,
     );
     check(
       16,
@@ -477,7 +509,7 @@ async function main(): Promise<void> {
     // -- 17, 18, 19, 13 ---------------------------------------------------
     const decided = await api(
       a,
-      `/api/organisations/${a.organisationId}/approvals/${approval.id}/decide`,
+      `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/approvals/${approval.id}/decide`,
       { method: 'POST', body: JSON.stringify({ status: 'approved', note: 'Acceptance run' }) },
     );
     // 202, because deciding an approval records the decision and *enqueues* the resume.
@@ -491,7 +523,10 @@ async function main(): Promise<void> {
     );
 
     const resumed = await waitFor('the run to resume and finish', 6 * 60_000, async () => {
-      const again = await api(a, `/api/organisations/${a.organisationId}/workflow-runs/${run.id}`);
+      const again = await api(
+        a,
+        `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/workflow-runs/${run.id}`,
+      );
       const status = again.body.run?.status;
       return status === 'succeeded' || status === 'failed' || status === 'cancelled'
         ? again.body
@@ -534,16 +569,20 @@ async function main(): Promise<void> {
   }
 
   // -- 21, 22, 23, 24 -----------------------------------------------------
-  const newCollection = await api(a, `/api/organisations/${a.organisationId}/collections`, {
-    method: 'POST',
-    body: JSON.stringify({
-      name: 'Acceptance Inspections',
-      fields: [
-        { name: 'Summary', type: 'text', required: true },
-        { name: 'Passed', type: 'boolean' },
-      ],
-    }),
-  });
+  const newCollection = await api(
+    a,
+    `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/collections`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Acceptance Inspections',
+        fields: [
+          { name: 'Summary', type: 'text', required: true },
+          { name: 'Passed', type: 'boolean' },
+        ],
+      }),
+    },
+  );
   check(
     21,
     'User creates a completely new collection',
@@ -551,13 +590,17 @@ async function main(): Promise<void> {
     `HTTP ${newCollection.status} · ${newCollection.body.collection?.key}`,
   );
 
-  const newAgent = await api(a, `/api/organisations/${a.organisationId}/agents`, {
-    method: 'POST',
-    body: JSON.stringify({
-      name: 'Acceptance Inspector',
-      instructions: 'Summarise an inspection in one sentence.',
-    }),
-  });
+  const newAgent = await api(
+    a,
+    `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/agents`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Acceptance Inspector',
+        instructions: 'Summarise an inspection in one sentence.',
+      }),
+    },
+  );
   check(
     22,
     'User creates a completely new agent',
@@ -565,37 +608,49 @@ async function main(): Promise<void> {
     `HTTP ${newAgent.status} · ${newAgent.body.agent?.key}`,
   );
 
-  const newWorkflow = await api(a, `/api/organisations/${a.organisationId}/workflows`, {
-    method: 'POST',
-    // Unique per run. "A completely new workflow" is the criterion, and a fixed key
-    // conflicts with the one the previous run created — which is a re-run artefact, not
-    // a finding about whether workflows can be created.
-    body: JSON.stringify({ key: `acceptance_check_${stamp}`, name: `Acceptance Check ${stamp}` }),
-  });
+  const newWorkflow = await api(
+    a,
+    `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/workflows`,
+    {
+      method: 'POST',
+      // Unique per run. "A completely new workflow" is the criterion, and a fixed key
+      // conflicts with the one the previous run created — which is a re-run artefact, not
+      // a finding about whether workflows can be created.
+      body: JSON.stringify({ key: `acceptance_check_${stamp}`, name: `Acceptance Check ${stamp}` }),
+    },
+  );
   const workflowKey = newWorkflow.body.workflow?.key;
   const draft = workflowKey
-    ? await api(a, `/api/organisations/${a.organisationId}/workflows/${workflowKey}/versions`, {
-        method: 'POST',
-        body: JSON.stringify({
-          definition: {
-            steps: [
-              {
-                id: 'note_it',
-                type: 'record.update',
-                collection: 'work_orders',
-                record_id: { $ref: 'trigger.record_id' },
-                values: { status: 'Open' },
-              },
-            ],
-          },
-        }),
-      })
+    ? await api(
+        a,
+        `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/workflows/${workflowKey}/versions`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            definition: {
+              steps: [
+                {
+                  id: 'note_it',
+                  type: 'record.update',
+                  collection: 'work_orders',
+                  record_id: { $ref: 'trigger.record_id' },
+                  values: { status: 'Open' },
+                },
+              ],
+            },
+          }),
+        },
+      )
     : undefined;
   const published = workflowKey
-    ? await api(a, `/api/organisations/${a.organisationId}/workflows/${workflowKey}/publish`, {
-        method: 'POST',
-        body: JSON.stringify({ version: draft?.body.version?.version ?? 1 }),
-      })
+    ? await api(
+        a,
+        `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/workflows/${workflowKey}/publish`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ version: draft?.body.version?.version ?? 1 }),
+        },
+      )
     : undefined;
   check(
     23,
@@ -605,13 +660,17 @@ async function main(): Promise<void> {
   );
 
   const trigger = workflowKey
-    ? await api(a, `/api/organisations/${a.organisationId}/workflows/${workflowKey}/triggers`, {
-        method: 'POST',
-        body: JSON.stringify({
-          trigger_type: 'schedule',
-          config: { schedule_expression: 'rate(1 day)' },
-        }),
-      })
+    ? await api(
+        a,
+        `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/workflows/${workflowKey}/triggers`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            trigger_type: 'schedule',
+            config: { schedule_expression: 'rate(1 day)' },
+          }),
+        },
+      )
     : undefined;
   check(
     24,
@@ -628,7 +687,10 @@ async function main(): Promise<void> {
     `${tenantA.cluster_identifier} vs ${tenantB.cluster_identifier}`,
   );
 
-  const crossRead = await api(b, `/api/organisations/${a.organisationId}/collections`);
+  const crossRead = await api(
+    b,
+    `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/collections`,
+  );
   const crossRecords = await api(b, workOrders);
   check(
     27,
@@ -659,7 +721,10 @@ async function main(): Promise<void> {
     `${tenantB.capacity_policy}: ${capB}`,
   );
 
-  const bCollections = await api(b, `/api/organisations/${b.organisationId}/collections`);
+  const bCollections = await api(
+    b,
+    `/api/organisations/${b.organisationId}/workspaces/${DEFAULT_WORKSPACE}/collections`,
+  );
   check(
     30,
     'The same shared API, RecordEngine, AgentFactory and WorkflowCompiler serve both',
@@ -700,6 +765,67 @@ async function main(): Promise<void> {
     'Load tests pass at the agreed launch thresholds',
     'prior',
     'Stage B — docs/load-test-results.md',
+  );
+
+  // -- 35 -----------------------------------------------------------------
+  //
+  // Workspaces, end to end, against the real deployment.
+  //
+  // Everything here is asserted through the public projection, which deliberately
+  // exposes keys and never internal ids (criterion 8). So separation is proved the way a
+  // customer would see it: the same key resolves to a different collection, and the
+  // template's other collections are simply not there.
+  //
+  // Note what this does NOT claim. Workspace separation is application code — a
+  // `workspace_id` predicate — not the PostgreSQL role boundary that criteria 26-27
+  // assert between tenants. It is an authorisation boundary, not an isolation one, and
+  // `pnpm verify:isolation` remains the check that matters for the latter.
+  const wsBase = `/api/organisations/${a.organisationId}/workspaces`;
+
+  const secondWorkspace = await api(a, wsBase, {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Operations' }),
+  });
+  const secondKey = secondWorkspace.body.workspace?.key;
+
+  // A collection whose key already exists in `general` — the Maintenance template put a
+  // `work_orders` there. Before per-workspace keys this would have come back
+  // `work_orders_2`.
+  const twin = secondKey
+    ? await api(a, `${wsBase}/${secondKey}/collections`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Work Orders',
+          fields: [{ name: 'Title', type: 'text' }],
+        }),
+      })
+    : undefined;
+  const twinKey = twin?.body.collection?.key;
+
+  // The new workspace holds exactly what was just created — none of the template's six.
+  const inSecond = secondKey ? await api(a, `${wsBase}/${secondKey}/collections`) : undefined;
+  const secondKeys = (inSecond?.body.collections ?? []).map((c) => c.key);
+
+  const inGeneral = await api(a, `${wsBase}/${DEFAULT_WORKSPACE}/collections`);
+  const generalKeys = (inGeneral.body.collections ?? []).map((c) => c.key);
+
+  // A workspace the caller cannot reach answers "not found", never "forbidden" —
+  // otherwise a member of one workspace could enumerate the others by guessing keys.
+  const unknownWorkspace = await api(a, `${wsBase}/no-such-workspace/collections`);
+
+  check(
+    35,
+    'Workspaces separate collections within one tenant',
+    secondWorkspace.status === 201 &&
+      twinKey === 'work_orders' &&
+      secondKeys.length === 1 &&
+      secondKeys.includes('work_orders') &&
+      generalKeys.length > 1 &&
+      unknownWorkspace.status === 404,
+    `created ${String(secondKey)} (HTTP ${secondWorkspace.status}) · ` +
+      `reused the key "${String(twinKey)}" · ` +
+      `it holds [${secondKeys.join(', ')}] while ${DEFAULT_WORKSPACE} holds ${String(generalKeys.length)} · ` +
+      `unknown workspace HTTP ${unknownWorkspace.status}`,
   );
 
   // -- summary ------------------------------------------------------------

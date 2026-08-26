@@ -28,7 +28,7 @@
 import { z } from 'zod';
 import { tool } from '@langchain/core/tools';
 import type { Logger } from '@bmscore/shared';
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import {
   ListQuerySchema,
   FilterSchema,
@@ -43,7 +43,7 @@ import type { ApprovalService, WorkflowRunner } from '@bmscore/workflows';
 import type { PermissionSet } from './permissions.js';
 
 export interface ToolContext {
-  runtime: TenantRuntime;
+  scope: WorkspaceScope;
   permissions: PermissionSet;
   recordEngine: RecordEngine;
   metadata: MetadataCache;
@@ -72,7 +72,7 @@ const CollectionArg = z.object({
  * agent calling the wrong thing.
  */
 export function buildTools(context: ToolContext) {
-  const { permissions, recordEngine, runtime } = context;
+  const { permissions, recordEngine, scope } = context;
   const mutation = { actor: context.actor, requestId: context.requestId };
 
   const listCollections = tool(
@@ -82,7 +82,7 @@ export function buildTools(context: ToolContext) {
         return 'This agent has not been granted access to any collections.';
       }
 
-      const all = await context.metadata.list(runtime, context.db);
+      const all = await context.metadata.list(scope, context.db);
       const visible = all.filter((collection) => readable.includes(collection.key));
 
       return JSON.stringify(
@@ -107,7 +107,7 @@ export function buildTools(context: ToolContext) {
   const describeCollection = tool(
     async ({ collection }) => {
       permissions.assertCan(collection, 'read');
-      const meta = await context.metadata.get(runtime, context.db, collection);
+      const meta = await context.metadata.get(scope, context.db, collection);
       return JSON.stringify(describeFields(meta, permissions));
     },
     {
@@ -131,7 +131,7 @@ export function buildTools(context: ToolContext) {
         limit: Math.min(limit ?? 20, AGENT_PAGE_LIMIT),
       });
 
-      const page = await recordEngine.listRecords(runtime, collection, query);
+      const page = await recordEngine.listRecords(scope, collection, query);
       return JSON.stringify({
         records: page.records,
         has_more: page.has_more,
@@ -160,7 +160,7 @@ export function buildTools(context: ToolContext) {
   const getRecord = tool(
     async ({ collection, record_id }) => {
       permissions.assertCan(collection, 'read');
-      const record = await recordEngine.getRecord(runtime, collection, record_id);
+      const record = await recordEngine.getRecord(scope, collection, record_id);
       return JSON.stringify(record);
     },
     {
@@ -175,7 +175,7 @@ export function buildTools(context: ToolContext) {
   const createRecord = tool(
     async ({ collection, values }) => {
       permissions.assertCan(collection, 'create');
-      const record = await recordEngine.createRecord(runtime, collection, values, mutation);
+      const record = await recordEngine.createRecord(scope, collection, values, mutation);
       return JSON.stringify(record);
     },
     {
@@ -194,7 +194,7 @@ export function buildTools(context: ToolContext) {
     async ({ collection, record_id, values }) => {
       permissions.assertCan(collection, 'update');
       const record = await recordEngine.updateRecord(
-        runtime,
+        scope,
         collection,
         record_id,
         values,
@@ -231,7 +231,7 @@ export function buildTools(context: ToolContext) {
       context.permissions.assertCanStartWorkflow(workflow_key);
 
       const result = await workflows.startRun({
-        runtime: context.runtime,
+        scope: context.scope,
         workflowKey: workflow_key,
         trigger: { type: 'agent', actor: context.actor },
         actor: context.actor,
@@ -262,7 +262,7 @@ export function buildTools(context: ToolContext) {
     async ({ workflow_run_id }: { workflow_run_id: number }) => {
       if (!workflows) throw new Error('no workflow engine is configured');
 
-      const run = await workflows.getRun(context.runtime, workflow_run_id);
+      const run = await workflows.getRun(context.scope, workflow_run_id);
 
       // Reading a run is gated by the same grant as starting one: a run's status and
       // output describe a workflow, and an agent with no claim on the workflow has no
@@ -295,7 +295,7 @@ export function buildTools(context: ToolContext) {
 
       context.permissions.assertCanRequestApproval();
 
-      const approval = await approvals.requestAdHoc(context.db, {
+      const approval = await approvals.requestAdHoc(context.db, context.scope.workspaceId, {
         title,
         description: description ?? null,
         requestedBy: context.actor.id,

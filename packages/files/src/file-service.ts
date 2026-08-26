@@ -17,7 +17,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { BadRequestError, ConflictError, NotFoundError, type Logger } from '@bmscore/shared';
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import type { TenantConnectionManager } from '@bmscore/tenant-db';
 import {
   type MetadataCache,
@@ -81,12 +81,12 @@ export class FileService {
   }
 
   async requestUpload(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     input: RequestUploadInput,
     context: MutationContext,
   ): Promise<UploadTicket> {
-    const db = boundQueryable(this.connections, runtime);
-    const collection = await this.metadata.get(runtime, db, input.collectionKey);
+    const db = boundQueryable(this.connections, scope.runtime);
+    const collection = await this.metadata.get(scope, db, input.collectionKey);
 
     const field = fieldByKey(collection, input.fieldKey);
     if (!field) {
@@ -111,11 +111,13 @@ export class FileService {
 
     const inserted = await db.query<{ id: string }>(
       `INSERT INTO core.file_objects
-         (s3_key, file_name, content_type, collection_id, field_id, record_id, uploaded_by, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
+         (s3_key, workspace_id, file_name, content_type, collection_id, field_id,
+        record_id, uploaded_by, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')
        RETURNING id::text AS id`,
       [
         s3Key,
+        scope.workspaceId,
         input.fileName,
         input.contentType ?? null,
         collection.id,
@@ -128,11 +130,11 @@ export class FileService {
     const fileId = inserted.rows[0]?.id;
     if (!fileId) throw new Error('file_objects INSERT returned no row');
 
-    const uploadUrl = await this.store.presignUpload(runtime.bucketName, s3Key, input.contentType);
+    const uploadUrl = await this.store.presignUpload(scope.runtime.bucketName, s3Key, input.contentType);
 
     this.logger?.debug('upload ticket issued', {
-      tenant_id: runtime.tenantId,
-      organisation_id: runtime.organisationId,
+      tenant_id: scope.runtime.tenantId,
+      organisation_id: scope.runtime.organisationId,
       collection_key: collection.key,
       file_id: fileId,
     });
@@ -147,7 +149,7 @@ export class FileService {
    * the metadata always describes the object that actually exists.
    */
   async completeUpload(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     fileId: string,
     recordId: string,
     context: MutationContext,
@@ -155,8 +157,8 @@ export class FileService {
     assertId(fileId, 'file id');
     assertId(recordId, 'record id');
 
-    const db = boundQueryable(this.connections, runtime);
-    const existing = await this.loadFile(runtime, fileId);
+    const db = boundQueryable(this.connections, scope.runtime);
+    const existing = await this.loadFile(scope, fileId);
 
     if (existing.status === 'uploaded' && existing.record_id === recordId) {
       // Re-completing the same upload is a no-op rather than an error: a browser retry
@@ -164,17 +166,20 @@ export class FileService {
       return toFileRecord(existing);
     }
 
-    const object = await this.store.head(runtime.bucketName, existing.s3_key);
+    const object = await this.store.head(scope.runtime.bucketName, existing.s3_key);
     if (!object) {
       throw new ConflictError('The file has not finished uploading');
     }
     if (object.sizeBytes > this.maxSizeBytes) {
-      await this.store.remove(runtime.bucketName, existing.s3_key);
-      await db.query(`DELETE FROM core.file_objects WHERE id = $1`, [fileId]);
+      await this.store.remove(scope.runtime.bucketName, existing.s3_key);
+      await db.query(`DELETE FROM core.file_objects WHERE id = $1 AND workspace_id = $2`, [
+        fileId,
+        scope.workspaceId,
+      ]);
       throw new BadRequestError(`File exceeds the ${formatBytes(this.maxSizeBytes)} limit`);
     }
 
-    return withTransaction(this.connections, runtime, async (client) => {
+    return withTransaction(this.connections, scope.runtime, async (client) => {
       const updated = await client.query<FileRow>(
         `UPDATE core.file_objects
             SET status = 'uploaded',
@@ -182,11 +187,21 @@ export class FileService {
                 size_bytes = $3,
                 content_type = COALESCE($4, content_type),
                 checksum = $5
-          WHERE id = $1
+          WHERE id = $1 AND workspace_id = $6
         RETURNING id::text AS id, file_name, content_type,
                   size_bytes::text AS size_bytes, status,
                   record_id::text AS record_id, s3_key`,
-        [fileId, recordId, object.sizeBytes, object.contentType, object.checksum],
+        [
+          fileId,
+          recordId,
+          object.sizeBytes,
+          object.contentType,
+          object.checksum,
+          // Redundant today — `loadFile` above already scoped this id — and kept anyway,
+          // so that every statement reaching `core.file_objects` carries the predicate
+          // and none of them depends on a caller having checked first.
+          scope.workspaceId,
+        ],
       );
 
       const row = updated.rows[0];
@@ -205,49 +220,60 @@ export class FileService {
     });
   }
 
-  async getDownloadUrl(runtime: TenantRuntime, fileId: string): Promise<string> {
+  async getDownloadUrl(scope: WorkspaceScope, fileId: string): Promise<string> {
     assertId(fileId, 'file id');
-    const file = await this.loadFile(runtime, fileId);
+    const file = await this.loadFile(scope, fileId);
     if (file.status !== 'uploaded') {
       throw new ConflictError('The file has not finished uploading');
     }
-    return this.store.presignDownload(runtime.bucketName, file.s3_key, file.file_name);
+    return this.store.presignDownload(scope.runtime.bucketName, file.s3_key, file.file_name);
   }
 
   /** Removes both the row and the object. Detaching a file is deleting it. */
   async deleteFile(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     fileId: string,
     context: MutationContext,
   ): Promise<void> {
     assertId(fileId, 'file id');
-    const file = await this.loadFile(runtime, fileId);
+    const file = await this.loadFile(scope, fileId);
 
-    const db = boundQueryable(this.connections, runtime);
-    await db.query(`DELETE FROM core.file_objects WHERE id = $1`, [fileId]);
+    const db = boundQueryable(this.connections, scope.runtime);
+    await db.query(`DELETE FROM core.file_objects WHERE id = $1 AND workspace_id = $2`, [
+        fileId,
+        scope.workspaceId,
+      ]);
 
     // Row first, object second. If this throws, the bytes are orphaned but no record
     // points at them; the other order would leave a row promising a missing file.
-    await this.store.remove(runtime.bucketName, file.s3_key);
+    await this.store.remove(scope.runtime.bucketName, file.s3_key);
 
     this.logger?.info('file deleted', {
-      tenant_id: runtime.tenantId,
+      tenant_id: scope.runtime.tenantId,
       file_id: fileId,
       actor_id: context.actor.id,
     });
   }
 
+  /**
+   * One file, by id, within the scope.
+   *
+   * A file id is a tenant-wide `BIGSERIAL` and every route reaches a file by id alone,
+   * so this predicate is the only thing standing between a guessed id and another
+   * workspace's upload. It refuses as "not found" rather than "forbidden" — the same
+   * non-enumeration reasoning used for collections.
+   */
   private async loadFile(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     fileId: string,
   ): Promise<FileRow & { s3_key: string }> {
-    const db = boundQueryable(this.connections, runtime);
+    const db = boundQueryable(this.connections, scope.runtime);
     const result = await db.query<FileRow>(
       `SELECT id::text AS id, file_name, content_type, size_bytes::text AS size_bytes,
               status, record_id::text AS record_id, s3_key
          FROM core.file_objects
-        WHERE id = $1`,
-      [fileId],
+        WHERE id = $1 AND workspace_id = $2`,
+      [fileId, scope.workspaceId],
     );
 
     const row = result.rows[0];

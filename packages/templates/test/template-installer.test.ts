@@ -81,7 +81,7 @@ describe('catalog', () => {
 
 describe('installing the Maintenance template', () => {
   it('creates real collections, fields and views', async () => {
-    const result = await installer.install(tenant.runtime, 'maintenance', context);
+    const result = await installer.install(tenant.scope, 'maintenance', context);
 
     expect(result.collections.map((c) => c.name)).toEqual([
       'Technicians',
@@ -94,7 +94,7 @@ describe('installing the Maintenance template', () => {
     expect(result.collections.every((c) => c.created)).toBe(true);
 
     // Physical tables, not metadata rows claiming they exist.
-    const workOrders = await schema.getCollection(tenant.runtime, 'work_orders');
+    const workOrders = await schema.getCollection(tenant.scope, 'work_orders');
     expect(await tableExists(tenant.client, 'data', workOrders.physicalTable)).toBe(true);
 
     // The relationship to Assets is a junction table, per Appendix B2.1.
@@ -115,7 +115,7 @@ describe('installing the Maintenance template', () => {
   }, 120_000);
 
   it('creates a published agent holding both kinds of grant', async () => {
-    const agent = await agentService.getAgent(tenant.runtime, 'maintenance_coordinator');
+    const agent = await agentService.getAgent(tenant.scope, 'maintenance_coordinator');
 
     expect(agent.name).toBe('Maintenance Coordinator');
     expect(agent.status).toBe('published');
@@ -138,7 +138,7 @@ describe('installing the Maintenance template', () => {
   }, 120_000);
 
   it('creates a published workflow triggered by new work orders', async () => {
-    const workflows = await listWorkflows(db());
+    const workflows = await listWorkflows(db(), tenant.scope.workspaceId);
     expect(workflows).toHaveLength(1);
 
     const workflow = workflows[0]!;
@@ -162,27 +162,27 @@ describe('installing the Maintenance template', () => {
 describe('everything can then be edited', () => {
   it('accepts a new field on an installed, populated collection', async () => {
     await records.createRecord(
-      tenant.runtime,
+      tenant.scope,
       'work_orders',
       { title: 'Seed row', status: 'Open' },
       context,
     );
 
     const added = await schema.addField(
-      tenant.runtime,
+      tenant.scope,
       'work_orders',
       { name: 'Cost Centre', type: 'text', required: false, unique: false, options: {} },
       context,
     );
 
     expect(added.key).toBe('cost_centre');
-    const workOrders = await schema.getCollection(tenant.runtime, 'work_orders');
+    const workOrders = await schema.getCollection(tenant.scope, 'work_orders');
     expect(workOrders.fields.some((field) => field.key === 'cost_centre')).toBe(true);
   }, 120_000);
 
   it('accepts an edit to the installed agent as an ordinary draft', async () => {
     const updated = await agentService.updateAgent(
-      tenant.runtime,
+      tenant.scope,
       'maintenance_coordinator',
       { instructions: 'Tenant-edited instructions.' },
       context,
@@ -202,14 +202,14 @@ describe('everything can then be edited', () => {
     const approvals = new ApprovalService();
 
     const order = await records.createRecord(
-      tenant.runtime,
+      tenant.scope,
       'work_orders',
       { title: 'Compressor down', priority: 'Critical', status: 'Open' },
       context,
     );
 
     const started = await runner.startRun({
-      runtime: tenant.runtime,
+      scope: tenant.scope,
       workflowKey: 'work_order_triage',
       trigger: { type: 'record.created', collection: 'work_orders', record_id: order.id },
       actor,
@@ -220,17 +220,17 @@ describe('everything can then be edited', () => {
     expect(started.started).toBe(true);
     expect(started.status).toBe('waiting');
 
-    const pending = await approvals.list(db(), { status: 'pending' });
+    const pending = await approvals.list(db(), tenant.scope.workspaceId, { status: 'pending' });
     expect(pending).toHaveLength(1);
     expect(pending[0]?.stepId).toBe('ask_manager');
 
-    await approvals.decide(db(), pending[0]!.id, {
+    await approvals.decide(db(), tenant.scope.workspaceId, pending[0]!.id, {
       status: 'approved',
       decidedBy: 'manager@example.com',
     });
 
     const status = await runner.resumeRun(
-      tenant.runtime,
+      tenant.scope,
       started.runId,
       { status: 'approved', decidedBy: 'manager@example.com' },
       actor,
@@ -239,7 +239,7 @@ describe('everything can then be edited', () => {
     expect(status).toBe('succeeded');
 
     // The template's own record.update step ran against the template's own collection.
-    const closed = await records.getRecord(tenant.runtime, 'work_orders', order.id);
+    const closed = await records.getRecord(tenant.scope, 'work_orders', order.id);
     expect(closed.fields.status).toBe('Closed');
   }, 120_000);
 });
@@ -261,7 +261,7 @@ describe('idempotency', () => {
       versions: await countOf(`SELECT count(*)::text AS count FROM core.workflow_versions`),
     };
 
-    const result = await installer.install(tenant.runtime, 'maintenance', context);
+    const result = await installer.install(tenant.scope, 'maintenance', context);
 
     expect(result.collections.every((collection) => collection.created)).toBe(false);
     expect(result.agentCreated).toBe(false);
@@ -279,12 +279,12 @@ describe('idempotency', () => {
     }).toEqual(before);
 
     // Specifically: no `work_orders_2`.
-    const keys = await schema.listCollections(tenant.runtime);
+    const keys = await schema.listCollections(tenant.scope);
     expect(keys.filter((collection) => collection.key.startsWith('work_orders'))).toHaveLength(1);
   }, 120_000);
 
   it('leaves a tenant-added field alone on re-install', async () => {
-    const workOrders = await schema.getCollection(tenant.runtime, 'work_orders');
+    const workOrders = await schema.getCollection(tenant.scope, 'work_orders');
     expect(workOrders.fields.some((field) => field.key === 'cost_centre')).toBe(true);
   });
 });
@@ -302,12 +302,12 @@ describe.each(['construction', 'dispatch'] as const)('installing %s', (key) => {
         models,
       });
 
-      const result = await scoped.install(other.runtime, key, context);
+      const result = await scoped.install(other.scope, key, context);
       expect(result.collections.every((collection) => collection.created)).toBe(true);
       expect(result.agentCreated).toBe(true);
       expect(result.workflowPublished).toBe(true);
 
-      const workflows = await listWorkflows(boundQueryable(other.connections, other.runtime));
+      const workflows = await listWorkflows(boundQueryable(other.connections, other.runtime), other.scope.workspaceId);
       expect(workflows[0]?.currentVersion).toBe(1);
 
       const agentService2 = new AgentService({
@@ -315,7 +315,7 @@ describe.each(['construction', 'dispatch'] as const)('installing %s', (key) => {
         metadata,
         models,
       });
-      const installed = await agentService2.listAgents(other.runtime);
+      const installed = await agentService2.listAgents(other.scope);
       expect(installed[0]?.status).toBe('published');
     } finally {
       await other.teardown();

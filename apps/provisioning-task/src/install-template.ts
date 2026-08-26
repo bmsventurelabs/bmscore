@@ -16,9 +16,10 @@
  * policy. `TemplateInstaller` is idempotent, which is what makes that retry safe.
  */
 import { ControlPlane } from '@bmscore/control-plane';
-import { MetadataCache } from '@bmscore/records';
+import { MetadataCache, boundQueryable } from '@bmscore/records';
 import { ModelFactory } from '@bmscore/agents';
 import { TemplateInstaller, isTemplateKey } from '@bmscore/templates';
+import { resolveSystemScope } from '@bmscore/workspaces';
 import { TenantConnectionManager, auroraTlsOptions } from '@bmscore/tenant-db';
 import { toTenantRuntime } from '@bmscore/tenant-runtime';
 import { createLogger } from '@bmscore/shared';
@@ -60,7 +61,14 @@ async function main(): Promise<void> {
       logger,
     });
 
-    const result = await installer.install(toTenantRuntime(entry), input.templateKey, {
+    // No workspace travels in the state machine's payload yet, so an AWS install lands
+    // in the tenant's default workspace. That matches what a tenant has unless somebody
+    // has deliberately created another, and closing it means adding a workspace key to
+    // the payload — see `TemplateInstallationInput.scope`.
+    const runtime = toTenantRuntime(entry);
+    const scope = await resolveSystemScope(boundQueryable(connections, runtime), runtime);
+
+    const result = await installer.install(scope, input.templateKey, {
       actor: { type: 'system', id: 'template-installer' },
       requestId: `install-${input.organisationId}-${input.templateKey}`,
     });

@@ -7,6 +7,8 @@
  * and that the metadata written is what S3 reported rather than what the caller
  * claimed. Those all need a real database and a controllable store.
  */
+import { boundQueryable } from '@bmscore/records';
+import { resolveSystemScope, type WorkspaceScope } from '@bmscore/workspaces';
 import pg from 'pg';
 import { randomBytes } from 'node:crypto';
 import { createLogger } from '@bmscore/shared';
@@ -64,6 +66,8 @@ export class FakeObjectStore implements ObjectStore {
 
 export interface FileTestTenant {
   runtime: TenantRuntime;
+  /** The tenant's default workspace, resolved from the real database. */
+  scope: WorkspaceScope;
   connections: TenantConnectionManager;
   client: pg.Client;
   teardown(): Promise<void>;
@@ -132,8 +136,11 @@ export async function createFileTestTenant(): Promise<FileTestTenant> {
     status: 'active',
   };
 
+  const scope = await resolveSystemScope(boundQueryable(connections, runtime), runtime);
+
   return {
     runtime,
+    scope,
     connections,
     client,
     async teardown() {

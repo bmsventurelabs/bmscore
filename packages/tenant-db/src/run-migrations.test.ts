@@ -67,13 +67,30 @@ async function emptyDatabase(label: string): Promise<string> {
   return name;
 }
 
+/**
+ * Every migration that ships, in the order it applies.
+ *
+ * Derived rather than written down. These assertions are about *which* migrations run,
+ * not about how many exist, and hard-coding the count means every future migration
+ * breaks this file for a reason that has nothing to do with what it tests.
+ */
+async function migrationNames(): Promise<string[]> {
+  const source = migrationsDirectory();
+  return (await readdir(source)).filter((name) => name.endsWith('.sql')).sort();
+}
+
+/** The name as `core.schema_migrations` records it — the filename without `.sql`. */
+function appliedName(fileName: string): string {
+  return fileName.replace(/\.sql$/, '');
+}
+
 /** A migrations directory holding only the first `count` migrations — an older release. */
 async function partialMigrations(count: number): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), 'bmscore-migrations-'));
   temporaryDirs.push(dir);
 
   const source = migrationsDirectory();
-  const all = (await readdir(source)).filter((name) => name.endsWith('.sql')).sort();
+  const all = await migrationNames();
   for (const name of all.slice(0, count)) {
     await copyFile(path.join(source, name), path.join(dir, name));
   }
@@ -146,24 +163,25 @@ describe('runTenantMigrations', () => {
   it('applies only the migrations an existing tenant is missing', async () => {
     const database = await emptyDatabase('upgrade');
 
-    // A tenant provisioned two releases ago.
-    const old = await partialMigrations(3);
+    // A tenant provisioned two releases ago, whatever "two releases ago" currently means.
+    const all = await migrationNames();
+    const cut = Math.max(1, all.length - 2);
+
+    const old = await partialMigrations(cut);
     const before = await runTenantMigrations({
       connection: connection(database),
       migrationsDir: old,
       logger: quiet,
     });
-    expect(schemaVersionFrom(before)).toBe(3);
+    expect(schemaVersionFrom(before)).toBe(cut);
 
     // The new release ships; this tenant is upgraded in place.
     const upgrade = await runTenantMigrations({ connection: connection(database), logger: quiet });
 
-    expect(upgrade.map((migration) => migration.name)).toEqual([
-      '0004_agents_alignment',
-      '0005_workflow_events_alignment',
-    ]);
-    expect(schemaVersionFrom(upgrade, 3)).toBe(5);
-    expect(await appliedNames(database)).toHaveLength(5);
+    // The point of the assertion: exactly the missing ones, in order, and nothing else.
+    expect(upgrade.map((migration) => migration.name)).toEqual(all.slice(cut).map(appliedName));
+    expect(schemaVersionFrom(upgrade, cut)).toBe(all.length);
+    expect(await appliedNames(database)).toHaveLength(all.length);
   }, 90_000);
 
   it('preserves a tenant’s data across an upgrade', async () => {
@@ -208,8 +226,10 @@ describe('runTenantMigrations', () => {
     // A release whose new migration is broken: it creates a table, then fails.
     const broken = await mkdtemp(path.join(tmpdir(), 'bmscore-migrations-'));
     temporaryDirs.push(broken);
+    // Numbered far past anything that will ship, so it can never collide with a real
+    // migration's name in `core.schema_migrations`.
     await writeFile(
-      path.join(broken, '0006_broken.sql'),
+      path.join(broken, '9999_broken.sql'),
       `CREATE TABLE core.half_created (id int);\nSELECT * FROM core.table_that_does_not_exist;\n`,
     );
 
@@ -253,8 +273,9 @@ describe('runTenantMigrations', () => {
       runTenantMigrations({ connection: connection(database), logger: quiet }),
     ]);
 
+    const expected = (await migrationNames()).length;
     const total = a.length + b.length;
-    expect(total).toBe(5);
-    expect(await appliedNames(database)).toHaveLength(5);
+    expect(total).toBe(expected);
+    expect(await appliedNames(database)).toHaveLength(expected);
   }, 90_000);
 });

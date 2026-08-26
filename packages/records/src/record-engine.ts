@@ -12,7 +12,7 @@
  */
 import type { PoolClient } from 'pg';
 import type { Logger } from '@bmscore/shared';
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import type { TenantConnectionManager } from '@bmscore/tenant-db';
 import {
   insertOutboxEvent,
@@ -89,12 +89,12 @@ export class RecordEngine {
   // -------------------------------------------------------------------------
 
   async getRecord(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collectionKey: string,
     recordId: string,
   ): Promise<RecordView> {
-    const db = boundQueryable(this.connections, runtime);
-    const collection = await this.metadata.get(runtime, db, collectionKey);
+    const db = boundQueryable(this.connections, scope.runtime);
+    const collection = await this.metadata.get(scope, db, collectionKey);
     assertRecordId(recordId);
 
     const result = await db.query<RawRow>(
@@ -107,18 +107,18 @@ export class RecordEngine {
     const row = result.rows[0];
     if (!row) throw new RecordNotFoundError(recordId, collectionKey);
 
-    const [view] = await this.hydrate(runtime, db, collection, [row]);
+    const [view] = await this.hydrate(scope, db, collection, [row]);
     if (!view) throw new RecordNotFoundError(recordId, collectionKey);
     return view;
   }
 
   async listRecords(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collectionKey: string,
     query: ListQuery,
   ): Promise<RecordPage> {
-    const db = boundQueryable(this.connections, runtime);
-    const collection = await this.metadata.get(runtime, db, collectionKey);
+    const db = boundQueryable(this.connections, scope.runtime);
+    const collection = await this.metadata.get(scope, db, collectionKey);
 
     const params = new Params();
     const { text } = buildListStatement(
@@ -134,7 +134,7 @@ export class RecordEngine {
     const hasMore = result.rows.length > query.limit;
     const rows = hasMore ? result.rows.slice(0, query.limit) : result.rows;
 
-    const records = await this.hydrate(runtime, db, collection, rows);
+    const records = await this.hydrate(scope, db, collection, rows);
 
     let nextCursor: string | null = null;
     if (hasMore) {
@@ -156,14 +156,14 @@ export class RecordEngine {
   // -------------------------------------------------------------------------
 
   async createRecord(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collectionKey: string,
     values: RecordValues,
     context: MutationContext,
   ): Promise<RecordView> {
     const collection = await this.metadata.get(
-      runtime,
-      boundQueryable(this.connections, runtime),
+      scope,
+      boundQueryable(this.connections, scope.runtime),
       collectionKey,
     );
     const plan = this.planWrite(collection, values, { requireAllRequired: true });
@@ -171,7 +171,7 @@ export class RecordEngine {
     let event: CommittedEvent | undefined;
 
     const view = await this.withTranslatedErrors(collection, () =>
-      withTransaction(this.connections, runtime, async (client) => {
+      withTransaction(this.connections, scope.runtime, async (client) => {
         const params = new Params();
 
         const columns = [
@@ -197,7 +197,7 @@ export class RecordEngine {
         const recordId = String(row[SYSTEM_COLUMNS.id]);
 
         for (const link of plan.links) {
-          await this.replaceLinks(client, link.field, recordId, link.targetIds);
+          await this.replaceLinks(scope, client, link.field, recordId, link.targetIds);
         }
 
         await writeAuditEvent(client, {
@@ -211,6 +211,8 @@ export class RecordEngine {
 
         event = await this.stageEvent(client, 'record.created', {
           collection: collectionKey,
+          collection_id: collection.id,
+          workspace_id: scope.workspaceId,
           record_id: recordId,
           actor: context.actor,
           fields: Object.keys(values),
@@ -220,16 +222,16 @@ export class RecordEngine {
       }),
     );
 
-    await this.publishEvent(runtime, event);
+    await this.publishEvent(scope, event);
 
-    const db = boundQueryable(this.connections, runtime);
-    const [hydrated] = await this.hydrate(runtime, db, collection, [view]);
+    const db = boundQueryable(this.connections, scope.runtime);
+    const [hydrated] = await this.hydrate(scope, db, collection, [view]);
     if (!hydrated) throw new Error('could not hydrate the created record');
     return hydrated;
   }
 
   async updateRecord(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collectionKey: string,
     recordId: string,
     values: RecordValues,
@@ -237,8 +239,8 @@ export class RecordEngine {
   ): Promise<RecordView> {
     assertRecordId(recordId);
     const collection = await this.metadata.get(
-      runtime,
-      boundQueryable(this.connections, runtime),
+      scope,
+      boundQueryable(this.connections, scope.runtime),
       collectionKey,
     );
     const plan = this.planWrite(collection, values, { requireAllRequired: false });
@@ -246,7 +248,7 @@ export class RecordEngine {
     let event: CommittedEvent | undefined;
 
     const row = await this.withTranslatedErrors(collection, () =>
-      withTransaction(this.connections, runtime, async (client) => {
+      withTransaction(this.connections, scope.runtime, async (client) => {
         const params = new Params();
 
         const assignments = [
@@ -269,7 +271,7 @@ export class RecordEngine {
         if (!result) throw new RecordNotFoundError(recordId, collectionKey);
 
         for (const link of plan.links) {
-          await this.replaceLinks(client, link.field, recordId, link.targetIds);
+          await this.replaceLinks(scope, client, link.field, recordId, link.targetIds);
         }
 
         await writeAuditEvent(client, {
@@ -283,6 +285,8 @@ export class RecordEngine {
 
         event = await this.stageEvent(client, 'record.updated', {
           collection: collectionKey,
+          collection_id: collection.id,
+          workspace_id: scope.workspaceId,
           record_id: recordId,
           actor: context.actor,
           fields: Object.keys(values),
@@ -292,30 +296,30 @@ export class RecordEngine {
       }),
     );
 
-    await this.publishEvent(runtime, event);
+    await this.publishEvent(scope, event);
 
-    const db = boundQueryable(this.connections, runtime);
-    const [hydrated] = await this.hydrate(runtime, db, collection, [row]);
+    const db = boundQueryable(this.connections, scope.runtime);
+    const [hydrated] = await this.hydrate(scope, db, collection, [row]);
     if (!hydrated) throw new Error('could not hydrate the updated record');
     return hydrated;
   }
 
   async deleteRecord(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     collectionKey: string,
     recordId: string,
     context: MutationContext,
   ): Promise<void> {
     assertRecordId(recordId);
     const collection = await this.metadata.get(
-      runtime,
-      boundQueryable(this.connections, runtime),
+      scope,
+      boundQueryable(this.connections, scope.runtime),
       collectionKey,
     );
 
     let event: CommittedEvent | undefined;
 
-    await withTransaction(this.connections, runtime, async (client) => {
+    await withTransaction(this.connections, scope.runtime, async (client) => {
       // Links in either direction cascade from the junction tables' foreign keys.
       const deleted = await client.query(
         `DELETE FROM ${qualified(DATA_SCHEMA, collection.physicalTable)}
@@ -336,15 +340,17 @@ export class RecordEngine {
 
       event = await this.stageEvent(client, 'record.deleted', {
         collection: collectionKey,
+        collection_id: collection.id,
+        workspace_id: scope.workspaceId,
         record_id: recordId,
         actor: context.actor,
       });
     });
 
-    await this.publishEvent(runtime, event);
+    await this.publishEvent(scope, event);
 
     this.logger?.debug('record deleted', {
-      tenant_id: runtime.tenantId,
+      tenant_id: scope.runtime.tenantId,
       collection_key: collectionKey,
       record_id: recordId,
     });
@@ -391,7 +397,7 @@ export class RecordEngine {
    * which the slow sweep is deliberately outside of.
    */
   private async publishEvent(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     event: CommittedEvent | undefined,
   ): Promise<void> {
     if (!event || !this.eventPublisher) return;
@@ -399,15 +405,15 @@ export class RecordEngine {
     try {
       await this.eventPublisher.publish({
         type: 'record_event',
-        tenantId: runtime.tenantId,
-        organisationId: runtime.organisationId,
+        tenantId: scope.runtime.tenantId,
+        organisationId: scope.runtime.organisationId,
         eventId: event.id,
         eventType: event.eventType,
         payload: event.payload,
       });
     } catch (error) {
       this.logger?.warn('could not publish record event; left pending for the reconciler', {
-        tenant_id: runtime.tenantId,
+        tenant_id: scope.runtime.tenantId,
         outbox_id: event.id,
         event_type: event.eventType,
         error,
@@ -417,7 +423,7 @@ export class RecordEngine {
 
     try {
       await this.connections.query(
-        runtime,
+        scope.runtime,
         `UPDATE core.outbox
             SET status = 'published', published_at = now()
           WHERE id = $1`,
@@ -428,7 +434,7 @@ export class RecordEngine {
       // own, because the reconciler republishing it is safe — every consumer is
       // idempotent (plan.md line 936).
       this.logger?.warn('published record event but could not mark it published', {
-        tenant_id: runtime.tenantId,
+        tenant_id: scope.runtime.tenantId,
         outbox_id: event.id,
         error,
       });
@@ -511,6 +517,7 @@ export class RecordEngine {
 
   /** Replaces a relationship field's whole link set for one source record. */
   private async replaceLinks(
+    scope: WorkspaceScope,
     client: PoolClient,
     field: FieldMetadata,
     sourceId: string,
@@ -521,7 +528,7 @@ export class RecordEngine {
     if (targetIds.length > 0) {
       // Verify the targets exist before linking. The foreign key would catch it too,
       // but as an opaque constraint violation rather than a message naming the field.
-      const target = await this.targetCollection(client, field);
+      const target = await this.targetCollection(scope, client, field);
       const found = await client.query<{ id: string }>(
         `SELECT id::text AS id FROM ${qualified(DATA_SCHEMA, target.physicalTable)} WHERE id = ANY($1)`,
         [targetIds],
@@ -553,8 +560,20 @@ export class RecordEngine {
     }
   }
 
-  private async targetCollection(db: Queryable, field: FieldMetadata): Promise<CollectionMetadata> {
-    const all = await loadCollections(db);
+  /**
+   * The collection a relationship field points at.
+   *
+   * Filtered to the caller's own workspace, matching where `SchemaManager` allowed the
+   * relationship to be created in the first place. Given that, this is a tightening with
+   * no behaviour change — but it means a row that somehow pointed elsewhere fails here,
+   * loudly, instead of resolving.
+   */
+  private async targetCollection(
+    scope: WorkspaceScope,
+    db: Queryable,
+    field: FieldMetadata,
+  ): Promise<CollectionMetadata> {
+    const all = await loadCollections(db, { workspaceId: scope.workspaceId });
     const target = all.find((candidate) => candidate.id === field.relatedCollectionId);
     if (!target) {
       throw new InvalidFieldValueError(field.key, 'its target collection no longer exists');
@@ -569,7 +588,7 @@ export class RecordEngine {
    * one for every file field together, regardless of how many records came back.
    */
   private async hydrate(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     db: Queryable,
     collection: CollectionMetadata,
     rows: readonly RawRow[],
@@ -584,7 +603,7 @@ export class RecordEngine {
     const fileFields = collection.fields.filter((field) => field.fieldType === 'file');
 
     const [linksByField, filesByField] = await Promise.all([
-      this.loadLinks(runtime, db, relationshipFields, ids),
+      this.loadLinks(scope, db, relationshipFields, ids),
       this.loadFiles(db, fileFields, ids),
     ]);
 
@@ -616,7 +635,7 @@ export class RecordEngine {
   }
 
   private async loadLinks(
-    runtime: TenantRuntime,
+    scope: WorkspaceScope,
     db: Queryable,
     fields: readonly FieldMetadata[],
     recordIds: readonly string[],
@@ -624,11 +643,25 @@ export class RecordEngine {
     const byField = new Map<number, Map<string, LinkedRecord[]>>();
     if (fields.length === 0) return byField;
 
-    const collections = await this.metadata.list(runtime, db);
+    const collections = await this.metadata.list(scope, db);
 
     for (const field of fields) {
       const target = collections.find((candidate) => candidate.id === field.relatedCollectionId);
-      if (!target) continue;
+      if (!target) {
+        // This fails *open* — the field renders as an empty list rather than throwing —
+        // which is right for a link whose target was legitimately removed, and dangerous
+        // for anything else. It cannot happen for a workspace reason: `SchemaManager`
+        // only ever lets a relationship point inside the caller's own workspace, and
+        // `scope` covers that plus shares. So reaching here means a dangling
+        // `related_collection_id`, which is worth a line in the log rather than silence.
+        this.logger?.warn('relationship target is not reachable; rendering no links', {
+          tenant_id: scope.runtime.tenantId,
+          workspace_id: scope.workspaceId,
+          field_key: field.key,
+          related_collection_id: field.relatedCollectionId,
+        });
+        continue;
+      }
 
       // The label is a convention, not a column every collection has — fall back to
       // NULL and let the UI show the id.

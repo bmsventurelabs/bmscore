@@ -71,6 +71,29 @@ export class TenantNotReadyError extends AppError {
   }
 }
 
+/**
+ * A plan's cap on some countable resource has been reached.
+ *
+ * 403 rather than 402: the caller is authenticated and is a member, they simply may not
+ * have more of this. It carries its own `code` rather than reusing `forbidden` because
+ * "you are not allowed to do this" and "you are not allowed *any more of these*" want
+ * different things from a UI — the second one has an upgrade button. The error handler
+ * needs no change either way; it reads `statusCode` and `code` off any `AppError`.
+ *
+ * The numbers travel in `details` because a message saying "upgrade" is useless without
+ * them.
+ */
+export class PlanLimitExceededError extends AppError {
+  constructor(resource: string, limit: number, current: number, planKey: string) {
+    super(
+      `Your ${planKey} plan allows ${String(limit)} ${resource}. Upgrade to add more.`,
+      403,
+      'plan_limit_exceeded',
+      { resource, limit, current, planKey },
+    );
+  }
+}
+
 export class ServiceUnavailableError extends AppError {
   constructor(message = 'Service unavailable', details?: unknown) {
     super(message, 503, 'service_unavailable', details);

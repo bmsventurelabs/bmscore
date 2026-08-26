@@ -30,13 +30,15 @@ import {
   saveDraft,
   setTriggerExternalId,
 } from '@bmscore/workflows';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import type { AppContext } from '../context.js';
-import { resolveTenant } from '../tenant-access.js';
+import { resolveWorkspace } from '../tenant-access.js';
 
 const WORKFLOW_ADMIN_ROLES: readonly Role[] = ['owner', 'admin'];
 
 interface OrgParams {
   organisationId: string;
+  workspaceKey: string;
 }
 interface WorkflowParams extends OrgParams {
   workflowKey: string;
@@ -67,24 +69,30 @@ const RunSchema = z.object({ input: z.record(z.string(), z.unknown()).optional()
 export const workflowRoutes = (context: AppContext): FastifyPluginAsync =>
   async function routes(fastify) {
     const auth = { preHandler: fastify.requireAuth };
-    const base = '/organisations/:organisationId/workflows';
+    const base = '/organisations/:organisationId/workspaces/:workspaceKey/workflows';
 
     fastify.get<{ Params: OrgParams }>(base, auth, async (request) => {
-      const { runtime } = await resolveTenant(context, request, request.params.organisationId);
-      return { workflows: await listWorkflows(boundQueryable(context.connections, runtime)) };
-    });
-
-    fastify.post<{ Params: OrgParams }>(base, auth, async (request, reply) => {
-      const { runtime } = await resolveTenant(
+      const { scope } = await resolveWorkspace(
         context,
         request,
         request.params.organisationId,
+        request.params.workspaceKey,
+      );
+      return { workflows: await listWorkflows(boundQueryable(context.connections, scope.runtime), scope.workspaceId) };
+    });
+
+    fastify.post<{ Params: OrgParams }>(base, auth, async (request, reply) => {
+      const { scope } = await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
         WORKFLOW_ADMIN_ROLES,
       );
       const body = CreateWorkflowSchema.parse(request.body);
-      const db = boundQueryable(context.connections, runtime);
+      const db = boundQueryable(context.connections, scope.runtime);
 
-      const workflow = await createWorkflow(db, {
+      const workflow = await createWorkflow(db, scope.workspaceId, {
         key: body.key,
         name: body.name,
         description: body.description ?? null,
@@ -94,10 +102,15 @@ export const workflowRoutes = (context: AppContext): FastifyPluginAsync =>
 
     /** Everything the editor needs in one response: definition, versions and triggers. */
     fastify.get<{ Params: WorkflowParams }>(`${base}/:workflowKey`, auth, async (request) => {
-      const { runtime } = await resolveTenant(context, request, request.params.organisationId);
-      const db = boundQueryable(context.connections, runtime);
+      const { scope } = await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
+      );
+      const db = boundQueryable(context.connections, scope.runtime);
 
-      const workflow = await getWorkflowByKey(db, request.params.workflowKey);
+      const workflow = await getWorkflowByKey(db, request.params.workflowKey, scope.workspaceId);
       const [versions, triggers] = await Promise.all([
         listVersions(db, workflow.id),
         listTriggers(db, workflow.id),
@@ -124,14 +137,15 @@ export const workflowRoutes = (context: AppContext): FastifyPluginAsync =>
       `${base}/:workflowKey/versions`,
       auth,
       async (request, reply) => {
-        const { runtime, actor } = await resolveTenant(
+        const { scope, actor } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
           WORKFLOW_ADMIN_ROLES,
         );
-        const db = boundQueryable(context.connections, runtime);
-        const workflow = await getWorkflowByKey(db, request.params.workflowKey);
+        const db = boundQueryable(context.connections, scope.runtime);
+        const workflow = await getWorkflowByKey(db, request.params.workflowKey, scope.workspaceId);
         const body = SaveDraftSchema.parse(request.body);
 
         const version = await saveDraft(db, workflow.id, body.definition, actor.id);
@@ -150,20 +164,21 @@ export const workflowRoutes = (context: AppContext): FastifyPluginAsync =>
       `${base}/:workflowKey/publish`,
       auth,
       async (request) => {
-        const { runtime } = await resolveTenant(
+        const { scope } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
           WORKFLOW_ADMIN_ROLES,
         );
-        const db = boundQueryable(context.connections, runtime);
-        const workflow = await getWorkflowByKey(db, request.params.workflowKey);
+        const db = boundQueryable(context.connections, scope.runtime);
+        const workflow = await getWorkflowByKey(db, request.params.workflowKey, scope.workspaceId);
         const body = PublishSchema.parse(request.body);
 
-        await publishVersion(db, workflow.id, body.version);
-        await syncSchedules(context, runtime, workflow.id);
+        await publishVersion(db, workflow.id, body.version, scope);
+        await syncSchedules(context, scope, workflow.id);
 
-        return { workflow: await getWorkflowByKey(db, request.params.workflowKey) };
+        return { workflow: await getWorkflowByKey(db, request.params.workflowKey, scope.workspaceId) };
       },
     );
 
@@ -175,14 +190,15 @@ export const workflowRoutes = (context: AppContext): FastifyPluginAsync =>
       `${base}/:workflowKey/triggers`,
       auth,
       async (request, reply) => {
-        const { runtime } = await resolveTenant(
+        const { scope } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
           WORKFLOW_ADMIN_ROLES,
         );
-        const db = boundQueryable(context.connections, runtime);
-        const workflow = await getWorkflowByKey(db, request.params.workflowKey);
+        const db = boundQueryable(context.connections, scope.runtime);
+        const workflow = await getWorkflowByKey(db, request.params.workflowKey, scope.workspaceId);
         const body = CreateTriggerSchema.parse(request.body);
 
         // Each trigger type needs something different from its config, and a trigger
@@ -204,7 +220,7 @@ export const workflowRoutes = (context: AppContext): FastifyPluginAsync =>
           isEnabled: body.is_enabled,
         });
 
-        await syncSchedules(context, runtime, workflow.id);
+        await syncSchedules(context, scope, workflow.id);
         return reply.code(201).send({ trigger });
       },
     );
@@ -213,14 +229,15 @@ export const workflowRoutes = (context: AppContext): FastifyPluginAsync =>
       `${base}/:workflowKey/triggers/:triggerId`,
       auth,
       async (request, reply) => {
-        const { runtime } = await resolveTenant(
+        const { scope } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
           WORKFLOW_ADMIN_ROLES,
         );
-        const db = boundQueryable(context.connections, runtime);
-        const workflow = await getWorkflowByKey(db, request.params.workflowKey);
+        const db = boundQueryable(context.connections, scope.runtime);
+        const workflow = await getWorkflowByKey(db, request.params.workflowKey, scope.workspaceId);
 
         const triggerId = Number(request.params.triggerId);
         const existing = (await listTriggers(db, workflow.id)).find((t) => t.id === triggerId);
@@ -245,17 +262,18 @@ export const workflowRoutes = (context: AppContext): FastifyPluginAsync =>
       `${base}/:workflowKey/run`,
       auth,
       async (request, reply) => {
-        const { runtime, actor } = await resolveTenant(
+        const { scope, actor } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
+          request.params.workspaceKey,
         );
         const body = RunSchema.parse(request.body ?? {});
 
         // No idempotency key: starting the same workflow twice by hand is a legitimate
         // thing for a person to want (plan.md §32 lists `manual` as a first-class trigger).
         const result = await context.workflows.startRun({
-          runtime,
+          scope,
           workflowKey: request.params.workflowKey,
           trigger: { type: 'manual', ...(body.input ? { input: body.input } : {}) },
           actor,
@@ -276,10 +294,10 @@ export const workflowRoutes = (context: AppContext): FastifyPluginAsync =>
  */
 async function syncSchedules(
   context: AppContext,
-  runtime: Parameters<typeof boundQueryable>[1],
+  scope: WorkspaceScope,
   workflowId: number,
 ): Promise<void> {
-  const db = boundQueryable(context.connections, runtime);
+  const db = boundQueryable(context.connections, scope.runtime);
   const triggers = await listTriggers(db, workflowId);
 
   for (const trigger of triggers) {
@@ -295,8 +313,8 @@ async function syncSchedules(
 
     const name = await context.scheduleManager.upsert(
       {
-        organisationId: runtime.organisationId,
-        tenantId: runtime.tenantId,
+        organisationId: scope.runtime.organisationId,
+        tenantId: scope.runtime.tenantId,
         workflowId,
         triggerId: trigger.id,
       },

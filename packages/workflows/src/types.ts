@@ -8,7 +8,7 @@
  * into a cycle. The composition root supplies the adapter instead, and `AgentFactory`
  * satisfies this shape structurally.
  */
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import type { WorkspaceScope } from '@bmscore/workspaces';
 import type { Actor } from '@bmscore/records';
 
 export interface AgentRunUsage {
@@ -18,7 +18,7 @@ export interface AgentRunUsage {
 }
 
 export interface AgentRunRequest {
-  runtime: TenantRuntime;
+  scope: WorkspaceScope;
   agentKey: string;
   threadId: string;
   actor: Actor;

@@ -4,13 +4,26 @@
  * The domain services are stubbed here on purpose. Whether the generated DDL is valid
  * and whether keyset pagination is correct are settled in `@bmscore/records` against a
  * real PostgreSQL. What is only testable at this layer is everything the routes
- * themselves own: authentication, the membership check, the owner/admin split on
+ * themselves own: authentication, the membership checks, the owner/admin split on
  * schema changes, request validation, and the response projection.
+ *
+ * The *connection manager* is real, and points at a real migrated tenant database. That
+ * is new, and it is not a weakening of the rule above: resolving a workspace is itself a
+ * database read — a LEFT JOIN against `core.workspace_members` — so the second
+ * authorisation gate cannot be exercised by a pool that refuses to connect. The stub
+ * that used to throw "routes must not reach the database directly" was asserting a
+ * premise that stopped being true when workspaces arrived.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { InMemoryTenantRuntimeResolver, type TenantRuntime } from '@bmscore/tenant-runtime';
-import { TenantConnectionManager } from '@bmscore/tenant-db';
+import {
+  SecretsManagerCredentialsProvider,
+  TenantConnectionManager,
+  runTenantMigrations,
+} from '@bmscore/tenant-db';
+import pg from 'pg';
+import { randomBytes } from 'node:crypto';
 import type { AuthenticatedUser, TokenVerifier } from '@bmscore/auth';
 import type { ControlPlane, Membership } from '@bmscore/control-plane';
 import { UnauthorizedError } from '@bmscore/shared';
@@ -25,6 +38,47 @@ import type { FileService } from '@bmscore/files';
 import { buildApp } from '../src/app.js';
 import type { AppContext } from '../src/context.js';
 
+const PG_HOST = process.env.TEST_PG_HOST ?? 'localhost';
+const PG_PORT = Number(process.env.TEST_PG_PORT ?? '5432');
+const PG_USER = process.env.TEST_PG_USER ?? 'bmscore';
+const PG_PASSWORD = process.env.TEST_PG_PASSWORD ?? 'bmscore_local';
+const PG_MAINTENANCE = process.env.TEST_PG_DATABASE ?? 'bmscore_dev';
+
+function pgConfig(database: string): pg.ClientConfig {
+  return { host: PG_HOST, port: PG_PORT, user: PG_USER, password: PG_PASSWORD, database };
+}
+
+async function createMigratedDatabase(): Promise<string> {
+  const name = `apidr_${randomBytes(4).toString('hex')}`;
+  const admin = new pg.Client(pgConfig(PG_MAINTENANCE));
+  await admin.connect();
+  try {
+    await admin.query(`CREATE DATABASE "${name}"`);
+  } finally {
+    await admin.end();
+  }
+  await runTenantMigrations({
+    connection: pgConfig(name),
+    logger: { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } } as never,
+  });
+  return name;
+}
+
+async function dropDatabase(name: string): Promise<void> {
+  const admin = new pg.Client(pgConfig(PG_MAINTENANCE));
+  await admin.connect();
+  try {
+    await admin.query(
+      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+        WHERE datname = $1 AND pid <> pg_backend_pid()`,
+      [name],
+    );
+    await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+  } finally {
+    await admin.end();
+  }
+}
+
 const OWNER = 'user-owner';
 const MEMBER = 'user-member';
 const OUTSIDER = 'user-outsider';
@@ -35,9 +89,9 @@ const RUNTIME: TenantRuntime = {
   tenantId: ORG,
   organisationId: ORG,
   clusterIdentifier: `bms-test-tnt-${ORG}`,
-  writerEndpoint: 'orga.cluster.test',
-  databaseName: `tenant_${ORG}`,
-  secretArn: 'local://app:pw',
+  writerEndpoint: `${PG_HOST}:${String(PG_PORT)}`,
+  databaseName: 'PLACEHOLDER',
+  secretArn: `local://${PG_USER}:${PG_PASSWORD}`,
   bucketName: `bms-test-tnt-${ORG}`,
   schemaVersion: 3,
   capacityPolicy: 'standard',
@@ -69,7 +123,9 @@ function membership(userId: string): Membership {
 const controlPlane = {
   memberships: {
     getMembership: async (userId: string, orgId: string) =>
-      orgId === ORG && [OWNER, MEMBER].includes(userId) ? membership(userId) : undefined,
+      orgId === ORG && [OWNER, MEMBER, WRONG_WORKSPACE].includes(userId)
+        ? membership(userId)
+        : undefined,
   },
 } as unknown as ControlPlane;
 
@@ -181,26 +237,48 @@ const files = {
   deleteFile: vi.fn(async () => undefined),
 } as unknown as FileService;
 
+/** An organisation member who is not a member of the workspace under test. */
+const WRONG_WORKSPACE = 'user-wrong-workspace';
+
 let app: FastifyInstance;
 let connections: TenantConnectionManager;
+let databaseName: string;
 
 beforeAll(async () => {
+  databaseName = await createMigratedDatabase();
+
   connections = new TenantConnectionManager({
-    credentialsProvider: {
-      get: async () => ({ username: 'u', password: 'p' }),
-      invalidate: () => {},
-    },
-    createPool: () => {
-      throw new Error('routes must not reach the database directly');
-    },
+    credentialsProvider: new SecretsManagerCredentialsProvider(),
+    maxConnectionsPerPool: 4,
   });
+
+  // MEMBER and OWNER may enter `general`; WRONG_WORKSPACE is in the organisation but
+  // holds no workspace membership, which is the axis this suite gained.
+  const seed = new pg.Client(pgConfig(databaseName));
+  await seed.connect();
+  await seed.query(
+    `INSERT INTO core.workspace_members (workspace_id, user_id, role) VALUES (1, $1, 'member')`,
+    [MEMBER],
+  );
+  await seed.end();
+
+  RUNTIME.databaseName = databaseName;
+  OTHER_RUNTIME.databaseName = databaseName;
 
   const context: AppContext = {
     logger: { debug() {}, info() {}, warn() {}, error() {}, child: () => context.logger },
     controlPlane,
     tokenVerifier,
     tenantResolver: new InMemoryTenantRuntimeResolver([
-      { runtime: RUNTIME, members: { [OWNER]: 'owner', [MEMBER]: 'member' } },
+      {
+        runtime: RUNTIME,
+        members: {
+          [OWNER]: 'owner',
+          [MEMBER]: 'member',
+          // In the organisation, deliberately not in the workspace.
+          [WRONG_WORKSPACE]: 'member',
+        },
+      },
       { runtime: OTHER_RUNTIME, members: {} },
     ]),
     connections,
@@ -220,10 +298,11 @@ beforeAll(async () => {
 afterAll(async () => {
   await app.close();
   await connections.drain();
+  await dropDatabase(databaseName);
 });
 
 const auth = (userId: string) => ({ authorization: `Bearer token-${userId}` });
-const base = `/api/organisations/${ORG}`;
+const base = `/api/organisations/${ORG}/workspaces/general`;
 
 describe('authorisation', () => {
   it('rejects unauthenticated callers on every data route', async () => {
@@ -245,12 +324,12 @@ describe('authorisation', () => {
   it('refuses a caller with no membership, without revealing whether the org exists', async () => {
     const known = await app.inject({
       method: 'GET',
-      url: `/api/organisations/${OTHER_ORG}/collections`,
+      url: `/api/organisations/${OTHER_ORG}/workspaces/general/collections`,
       headers: auth(OUTSIDER),
     });
     const unknown = await app.inject({
       method: 'GET',
-      url: `/api/organisations/cccccccccccccccccccccccccc/collections`,
+      url: `/api/organisations/cccccccccccccccccccccccccc/workspaces/general/collections`,
       headers: auth(OUTSIDER),
     });
 
@@ -276,6 +355,40 @@ describe('authorisation', () => {
       payload: { name: 'Vehicles' },
     });
     expect(asOwner.statusCode).toBe(201);
+  });
+
+  /**
+   * The axis workspaces added: in the organisation, but not in this workspace.
+   *
+   * Refused as 404 rather than 403, so a member of one workspace cannot map the others
+   * by asking for them one at a time — while a caller from *outside the organisation*
+   * still gets the 403 above, because the organisation gate runs first.
+   */
+  it('refuses an organisation member who is not a member of the workspace', async () => {
+    const read = await app.inject({
+      method: 'POST',
+      url: `${base}/collections/vehicles/records/query`,
+      headers: auth(WRONG_WORKSPACE),
+      payload: {},
+    });
+    expect(read.statusCode).toBe(404);
+
+    const write = await app.inject({
+      method: 'POST',
+      url: `${base}/collections/vehicles/records`,
+      headers: auth(WRONG_WORKSPACE),
+      payload: { registration: 'CA 1' },
+    });
+    expect(write.statusCode).toBe(404);
+  });
+
+  it('refuses a workspace that does not exist, the same way', async () => {
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/organisations/${ORG}/workspaces/no-such-workspace/collections`,
+      headers: auth(OWNER),
+    });
+    expect(response.statusCode).toBe(404);
   });
 
   it('lets an ordinary member read and write records', async () => {
