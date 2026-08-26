@@ -3,7 +3,11 @@
  *
  * Register, login, email verification and password reset are all native Cognito
  * flows; no password ever reaches a database of ours (plan.md line 368).
+ *
+ * `server-only` enforces the "server-side only" in that first line at build
+ * time — a Client Component importing this fails to compile.
  */
+import 'server-only';
 import {
   AuthFlowType,
   CognitoIdentityProviderClient,
@@ -15,17 +19,20 @@ import {
   SignUpCommand,
   type AuthenticationResultType,
 } from '@aws-sdk/client-cognito-identity-provider';
-import { env } from '$env/dynamic/private';
 
 let client: CognitoIdentityProviderClient | undefined;
 
 function cognito(): CognitoIdentityProviderClient {
-  client ??= new CognitoIdentityProviderClient({ region: env.AWS_REGION ?? 'af-south-1' });
+  client ??= new CognitoIdentityProviderClient({
+    region: process.env.AWS_REGION ?? 'af-south-1',
+  });
   return client;
 }
 
 function clientId(): string {
-  const id = env.COGNITO_CLIENT_ID;
+  // Server-only, like AWS_REGION above — deliberately not NEXT_PUBLIC_, so no
+  // Cognito configuration is shipped to the browser.
+  const id = process.env.COGNITO_CLIENT_ID;
   if (!id) throw new Error('COGNITO_CLIENT_ID is not configured');
   return id;
 }

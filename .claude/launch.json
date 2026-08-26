@@ -4,8 +4,56 @@
     {
       "name": "web",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["--filter", "@bmscore/web", "exec", "vite", "dev", "--port", "5183"],
+      "runtimeArgs": [
+        "--filter",
+        "@bmscore/web",
+        "exec",
+        "next",
+        "dev",
+        "--port",
+        "5183"
+      ],
       "port": 5183
+    },
+    {
+      "name": "api",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "--filter",
+        "@bmscore/api",
+        "exec",
+        "tsx",
+        "watch",
+        "--env-file=/Users/nmathaga/Documents/BMS/projects/bmscore/apps/api/.env",
+        "src/server.ts"
+      ],
+      "port": 3000
+    },
+    {
+      "name": "worker",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "--filter",
+        "@bmscore/worker",
+        "exec",
+        "tsx",
+        "watch",
+        "--env-file=/Users/nmathaga/Documents/BMS/projects/bmscore/apps/worker/.env",
+        "src/index.ts"
+      ],
+      "port": 3001
+    },
+    {
+      "name": "landing",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "5199",
+        "--directory",
+        "/Users/nmathaga/Documents/BMS/projects/bmscore/apps/landing-page"
+      ],
+      "port": 5199
     }
   ]
 }

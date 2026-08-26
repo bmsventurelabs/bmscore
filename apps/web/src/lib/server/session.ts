@@ -4,9 +4,14 @@
  * Tokens live in httpOnly, SameSite=Lax cookies and are never readable by
  * client-side JavaScript. This is the concrete measure behind plan.md line 2093
  * ("Tenant DB credentials never reach browser") extended to auth material: an XSS
- * bug in the SvelteKit app cannot exfiltrate a usable access token.
+ * bug in the web app cannot exfiltrate a usable access token.
+ *
+ * Next.js only permits cookie writes from a Server Action or a Route Handler, so
+ * `writeSession`/`clearSession`/`setCurrentOrganisation` must be called from one
+ * of those. Reads work anywhere on the server.
  */
-import type { Cookies } from '@sveltejs/kit';
+import 'server-only';
+import { cookies } from 'next/headers';
 
 const ACCESS_TOKEN_COOKIE = 'bmscore_at';
 const REFRESH_TOKEN_COOKIE = 'bmscore_rt';
@@ -23,33 +28,42 @@ const baseCookieOptions = {
   path: '/',
   httpOnly: true,
   sameSite: 'lax',
-  // CloudFront terminates TLS and always serves https; local dev over http still works
-  // because SvelteKit relaxes `secure` for localhost.
-  secure: true,
+  /**
+   * CloudFront terminates TLS and always serves https, so this is `true` wherever
+   * it matters. SvelteKit used to relax `secure` for localhost automatically;
+   * Next.js does not, and an unconditional `true` means the browser silently
+   * drops every auth cookie over plain-http local dev. Hence the explicit check
+   * rather than the bare `true` the SvelteKit version could afford.
+   */
+  secure: process.env.NODE_ENV === 'production',
 } as const;
 
-export function readSession(cookies: Cookies): Session | null {
-  const accessToken = cookies.get(ACCESS_TOKEN_COOKIE);
+export async function readSession(): Promise<Session | null> {
+  const store = await cookies();
+  const accessToken = store.get(ACCESS_TOKEN_COOKIE)?.value;
   if (!accessToken) return null;
 
   return {
     accessToken,
-    refreshToken: cookies.get(REFRESH_TOKEN_COOKIE),
-    organisationId: cookies.get(ORGANISATION_COOKIE),
+    refreshToken: store.get(REFRESH_TOKEN_COOKIE)?.value,
+    organisationId: store.get(ORGANISATION_COOKIE)?.value,
   };
 }
 
-export function writeSession(
-  cookies: Cookies,
-  tokens: { accessToken: string; refreshToken?: string; expiresIn: number },
-): void {
-  cookies.set(ACCESS_TOKEN_COOKIE, tokens.accessToken, {
+export async function writeSession(tokens: {
+  accessToken: string;
+  refreshToken?: string;
+  expiresIn: number;
+}): Promise<void> {
+  const store = await cookies();
+
+  store.set(ACCESS_TOKEN_COOKIE, tokens.accessToken, {
     ...baseCookieOptions,
     maxAge: tokens.expiresIn,
   });
 
   if (tokens.refreshToken) {
-    cookies.set(REFRESH_TOKEN_COOKIE, tokens.refreshToken, {
+    store.set(REFRESH_TOKEN_COOKIE, tokens.refreshToken, {
       ...baseCookieOptions,
       maxAge: 60 * 60 * 24 * 30,
     });
@@ -61,15 +75,17 @@ export function writeSession(
  * the server re-verifies membership on every request, so tampering with this cookie
  * gains nothing (plan.md line 2091).
  */
-export function setCurrentOrganisation(cookies: Cookies, organisationId: string): void {
-  cookies.set(ORGANISATION_COOKIE, organisationId, {
+export async function setCurrentOrganisation(organisationId: string): Promise<void> {
+  const store = await cookies();
+  store.set(ORGANISATION_COOKIE, organisationId, {
     ...baseCookieOptions,
     maxAge: 60 * 60 * 24 * 30,
   });
 }
 
-export function clearSession(cookies: Cookies): void {
+export async function clearSession(): Promise<void> {
+  const store = await cookies();
   for (const name of [ACCESS_TOKEN_COOKIE, REFRESH_TOKEN_COOKIE, ORGANISATION_COOKIE]) {
-    cookies.delete(name, { path: '/' });
+    store.delete(name);
   }
 }

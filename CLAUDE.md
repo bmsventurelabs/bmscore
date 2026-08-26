@@ -26,7 +26,7 @@ only enough to orient.
 ## Layout
 
 ```text
-apps/       web (SvelteKit) · api (Fastify) · worker · provisioning-task
+apps/       web (Next.js + Chakra UI) · api (Fastify) · worker · provisioning-task
 packages/   control-plane · tenant-runtime · tenant-db · records · agents
             workflows · events · auth · files · templates · shared
 infra/cdk/  seven stacks: network, control-plane, auth, messaging,

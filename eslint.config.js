@@ -11,7 +11,10 @@ export default tseslint.config(
       '**/.claude/**',
       '**/dist/**',
       '**/build/**',
-      '**/.svelte-kit/**',
+      // Next.js build output: generated server bundles, route types and a full
+      // copy of the traced node_modules under .next/standalone.
+      '**/.next/**',
+      '**/next-env.d.ts',
       '**/cdk.out/**',
       '**/coverage/**',
       '**/*.tsbuildinfo',

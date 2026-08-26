@@ -1,10 +1,16 @@
 /**
  * Server-side client for the bmscore API.
  *
- * All calls originate on the SvelteKit server so the access token stays in the
+ * All calls originate on the Next.js server so the access token stays in the
  * httpOnly cookie and is attached here, out of reach of browser JavaScript.
+ * The `server-only` import makes that a build error rather than a convention:
+ * importing this module from a Client Component fails the build.
+ *
+ * This app is a pure HTTP client. It never imports a `@bmscore/*` package and
+ * never resolves a tenant itself — the API re-verifies the caller's membership
+ * on every call, which is where that decision belongs.
  */
-import { env } from '$env/dynamic/private';
+import 'server-only';
 import type { Session } from './session';
 
 export interface ApiError {
@@ -24,7 +30,9 @@ export class ApiRequestError extends Error {
 }
 
 function baseUrl(): string {
-  return env.API_BASE_URL ?? 'http://localhost:3000';
+  // Server-only on purpose: no NEXT_PUBLIC_ prefix, so it is never inlined into
+  // a client bundle. In the deployed task this is the API's Cloud Map address.
+  return process.env.API_BASE_URL ?? 'http://localhost:3000';
 }
 
 export async function apiFetch<T>(

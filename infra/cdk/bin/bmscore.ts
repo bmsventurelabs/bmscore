@@ -51,7 +51,10 @@ const image = (app_: string) =>
       '**/node_modules',
       '**/dist',
       '**/build',
-      '**/.svelte-kit',
+      // Next.js build output. Excluded for the same reason as node_modules: the
+      // image rebuilds it anyway, and .next/standalone contains a second full
+      // copy of the traced dependency tree.
+      '**/.next',
       '**/*.tsbuildinfo',
       'infra/cdk/cdk.out',
       '.git',

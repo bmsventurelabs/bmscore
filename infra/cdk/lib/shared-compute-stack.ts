@@ -311,8 +311,8 @@ export class SharedComputeStack extends Stack {
         COGNITO_CLIENT_ID: props.auth.userPoolClient.userPoolClientId,
         // Cloud Map private DNS. `localhost` would be the web task itself — in
         // awsvpc networking each task has its own network namespace, so the web
-        // container calling localhost:3000 reaches SvelteKit, gets a 404 for /api
-        // and fails every server-side API call.
+        // container calling localhost:3000 reaches its own renderer, gets a 404
+        // for /api and fails every server-side API call.
         API_BASE_URL: `http://api.bmscore-${config.stage}.local:3000`,
       },
     });
@@ -484,8 +484,10 @@ export class SharedComputeStack extends Stack {
       maxCapacity: SIZING.webMaxTasks,
     });
 
-    // The web tier is a thin SvelteKit renderer and never exceeded 0.05% CPU under any
-    // load the API felt. It scales for redundancy, not for throughput.
+    // The web tier is a thin renderer that scales for redundancy, not throughput.
+    // The 0.05%-CPU-under-full-API-load figure this sizing came from was measured
+    // against the previous SvelteKit renderer; it has not been re-measured since
+    // the move to Next.js, so treat it as an assumption rather than a result.
     webScaling.scaleOnCpuUtilization('WebCpu', {
       targetUtilizationPercent: SIZING.cpuTargetPercent,
       scaleInCooldown: Duration.minutes(5),

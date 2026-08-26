@@ -22,7 +22,7 @@ routing.**
                              │
                             ALB
                  ┌───────────┴───────────┐
-          SvelteKit web              Fastify API ──────┐
+          Next.js web                Fastify API ──────┐
           (Fargate)                   (Fargate)        │
                                                        │  outbox → SQS FIFO
                                           Worker ◄─────┘
