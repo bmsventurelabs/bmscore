@@ -33,6 +33,7 @@ export {
   createWorkspace,
   getDefaultWorkspace,
   getWorkspaceById,
+  getWorkspaceByKey,
   listAllWorkspaces,
   listWorkspacesForUser,
   resolveSystemScope,

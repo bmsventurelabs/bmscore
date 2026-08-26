@@ -12,7 +12,6 @@ import type { Role } from '@bmscore/control-plane';
 import type { TenantRuntime } from '@bmscore/tenant-runtime';
 import { boundQueryable, type Actor, type MutationContext } from '@bmscore/records';
 import {
-  getDefaultWorkspace,
   resolveWorkspaceAccess,
   type WorkspaceMutationContext,
   type WorkspaceScope,
@@ -136,31 +135,4 @@ export async function resolveWorkspace(
     mutation: { actor, requestId },
     workspaceMutation: { actorId: user.userId, requestId },
   };
-}
-
-/**
- * Resolves the caller into the tenant's **default** workspace.
- *
- * A deliberate stepping stone, not a permanent seam. Agents, workflows, workflow runs
- * and template installation are not workspace-addressed yet — their routes carry no
- * `:workspaceKey` — but the services beneath them now require a scope. Until those
- * routes gain the segment, they operate on `general`, which is the only workspace a
- * tenant has unless somebody has deliberately created another. Behaviour is therefore
- * unchanged for every tenant that has not.
- *
- * The limitation is real and worth naming: in a tenant that *has* created a second
- * workspace, these routes still see only the default one. That is a visible gap rather
- * than a silent wrong answer, and it closes when each route takes the segment.
- */
-export async function resolveDefaultWorkspace(
-  context: AppContext,
-  request: FastifyRequest,
-  organisationId: string,
-  allowedRoles?: readonly Role[],
-): Promise<WorkspaceAccessContext> {
-  const user = requireUser(request);
-  const { runtime } = await context.tenantResolver.resolve(user.userId, organisationId);
-  const workspace = await getDefaultWorkspace(boundQueryable(context.connections, runtime));
-
-  return resolveWorkspace(context, request, organisationId, workspace.key, allowedRoles);
 }

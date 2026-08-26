@@ -98,7 +98,9 @@ export class ControlPlaneStack extends Stack {
     this.templateInstallations = new dynamodb.Table(this, 'TemplateInstallations', {
       tableName: controlPlaneTableName(stage, 'template-installations'),
       partitionKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
-      sortKey: { name: 'template_key', type: dynamodb.AttributeType.STRING },
+      // `<workspace_key>#<template_key>`: a template is installed into a workspace, and
+      // two workspaces installing the same template are two independent lifecycles.
+      sortKey: { name: 'workspace_template', type: dynamodb.AttributeType.STRING },
       ...common,
     });
 

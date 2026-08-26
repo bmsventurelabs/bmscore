@@ -252,6 +252,15 @@ new authority as a side effect of a feature is what §2.11 declines to do. v1 sh
 collections only — sharing an _agent_ implicitly shares read of everything it can reach,
 and that needs a grant-time UI before it needs a schema.
 
+**A template is installed into a workspace, so its install state is keyed by one.**
+`template_installations` moved from sort key `template_key` to
+`workspace_template` = `<workspace_key>#<template_key>`. Keyed on the template alone,
+Operations installing Maintenance collided with Sales' row and was refused as "already
+installed" — an install it had never performed, into a workspace holding none of the
+collections. Step Functions cannot call `workspaceTemplateKey`, so the state machine's
+failure handler rebuilds the key with `States.Format`; that is the one place the two
+definitions can drift.
+
 **The schema landed in two migrations, expand then contract.** `0006` adds the tables and
 a defaulted `workspace_id`; `0007` drops the defaults and re-keys the constraints. Both in
 one file breaks every insert and upsert at once, forcing the schema and several thousand
@@ -382,23 +391,20 @@ Current as of the close of Phase 6. Each is a deliberate gap, not an oversight.
 
 **Workspaces, still open**
 
-- **Templates are not workspace-addressed.** `POST /templates/:key/install` still resolves
-  the tenant's _default_ workspace, because `template_installations` is DynamoDB
-  PK `organisation_id` / SK `template_key` — installing one template into two workspaces
-  would collide on install state. The sort key has to become composite first. It is the
-  last route using `resolveDefaultWorkspace`, so that helper's remaining call sites are
-  the todo list.
-- **The AWS template-install state machine carries no workspace**, for the same reason: an
-  install driven through Step Functions lands in the default workspace whatever the caller
-  intended.
-- **`apps/web` knows nothing about workspaces.** No switcher, no `bmscore_ws` cookie, and
-  `api.ts` still builds org-scoped paths — so the browser cannot reach any of the moved
-  routes yet. The dashboard copy still says "workspace" meaning _organisation_.
 - **Deleting a workspace is not implemented**, and the foreign keys are `ON DELETE
-RESTRICT` so a non-empty one cannot be removed by hand either. That is deliberate until
-  there is a considered answer for what happens to its collections.
+RESTRICT` so a non-empty one cannot be removed by hand either. Deliberate until there
+  is a considered answer for what happens to its collections.
+- **There is no UI for creating a workspace, managing its members, or granting a share.**
+  The API routes exist and are tested; `apps/web` can switch between workspaces and
+  nothing more. Everything else is `curl` for now.
 - **Criterion 35 has never run against real AWS.** See
   [`acceptance-results.md`](./acceptance-results.md).
+- **Templates on AWS have never been installed into a non-default workspace.** The
+  payload, the task and the state machine's failure handler all carry `workspaceKey`
+  now, and the local path is covered by tests — but the Step Functions route has not been
+  exercised since, and `States.Format('{}#{}', …)` in the failure handler is a second
+  definition of the sort key that only a live run can prove agrees with
+  `workspaceTemplateKey`.
 
 **Product edges**
 

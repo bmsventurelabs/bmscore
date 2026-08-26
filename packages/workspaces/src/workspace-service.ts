@@ -155,6 +155,19 @@ export async function getDefaultWorkspace(db: Queryable): Promise<WorkspaceSumma
   return toSummary(row);
 }
 
+/** Resolves a workspace by key, for system paths whose payload carries the key. */
+export async function getWorkspaceByKey(
+  db: Queryable,
+  key: string,
+): Promise<WorkspaceSummary | undefined> {
+  const result = await db.query<WorkspaceRow>(
+    `SELECT ${WORKSPACE_COLUMNS} FROM core.workspaces w WHERE w.key = $1`,
+    [key],
+  );
+  const row = result.rows[0];
+  return row ? toSummary(row) : undefined;
+}
+
 /** Resolves a workspace by id, for system paths that carry an id rather than a key. */
 export async function getWorkspaceById(
   db: Queryable,

@@ -41,6 +41,14 @@ export type TaskInput = z.infer<typeof TaskInputSchema>;
 export const TemplateTaskInputSchema = z.object({
   organisationId: z.string().regex(/^[0-9a-z]{26}$/),
   templateKey: z.string().min(1),
+  /**
+   * The workspace to install into.
+   *
+   * Required, not defaulted. A default here would mean a payload that forgot the
+   * workspace quietly installed a whole template — six collections, an agent and a
+   * workflow — into `general` instead of wherever the operator meant.
+   */
+  workspaceKey: z.string().min(1),
   stage: z.string().min(1),
   writerEndpoint: z.string().min(1),
   databaseName: z.string().min(1),
@@ -123,6 +131,7 @@ export function readTemplateTaskInput(env: NodeJS.ProcessEnv = process.env): Tem
   return TemplateTaskInputSchema.parse({
     organisationId: env.ORGANISATION_ID,
     templateKey: env.TEMPLATE_KEY,
+    workspaceKey: env.WORKSPACE_KEY,
     stage: env.BMSCORE_STAGE,
     writerEndpoint: env.TENANT_WRITER_ENDPOINT,
     databaseName: env.TENANT_DATABASE_NAME,

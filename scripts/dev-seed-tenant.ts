@@ -340,11 +340,11 @@ async function ensureControlPlaneTables(): Promise<void> {
     BillingMode: PAY,
     AttributeDefinitions: [
       { AttributeName: 'organisation_id', AttributeType: S },
-      { AttributeName: 'template_key', AttributeType: S },
+      { AttributeName: 'workspace_template', AttributeType: S },
     ],
     KeySchema: [
       { AttributeName: 'organisation_id', KeyType: 'HASH' },
-      { AttributeName: 'template_key', KeyType: 'RANGE' },
+      { AttributeName: 'workspace_template', KeyType: 'RANGE' },
     ],
   });
 

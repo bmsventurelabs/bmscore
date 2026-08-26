@@ -268,6 +268,19 @@ export type TemplateInstallationStatus = z.infer<typeof TemplateInstallationStat
 
 export const TemplateInstallationSchema = z.object({
   organisation_id: IdSchema,
+  /**
+   * The sort key: `<workspace_key>#<template_key>`.
+   *
+   * Composite because a template is installed into a *workspace*, not an organisation —
+   * Sales and Operations may each install Maintenance, and each install is its own
+   * lifecycle with its own status. Keyed on `template_key` alone, the second workspace's
+   * install would collide with the first's row and be refused as "already installed".
+   *
+   * The two halves are also stored separately below, so nothing has to parse this back
+   * apart to render a screen. This is the key; those are the data.
+   */
+  workspace_template: z.string().min(1).max(160),
+  workspace_key: z.string().min(1).max(80),
   template_key: z.string().min(1).max(64),
   status: TemplateInstallationStatusSchema,
   /** The user who asked for it — an install is always someone's deliberate action. */

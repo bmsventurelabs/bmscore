@@ -26,7 +26,7 @@ export default async function DashboardPage() {
             <Card.Header>
               <Card.Title display="flex" alignItems="center" gap={2}>
                 <Spinner size="sm" />
-                Setting up your workspace
+                Setting up your organisation
               </Card.Title>
               <Card.Description>
                 We&apos;re creating a dedicated database and file storage for this organisation.
@@ -48,7 +48,7 @@ export default async function DashboardPage() {
       ) : (
         <Card.Root>
           <Card.Header>
-            <Card.Title>Your workspace is ready</Card.Title>
+            <Card.Title>Your organisation is ready</Card.Title>
             <Card.Description>
               Records, assistants and workflows will appear here as they are built.
             </Card.Description>

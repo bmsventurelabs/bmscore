@@ -13,12 +13,22 @@ import {
 } from '../types.js';
 
 /**
- * Table `template_installations`: PK `organisation_id`, SK `template_key`.
+ * Table `template_installations`: PK `organisation_id`, SK `workspace_template`.
  *
- * One row per (organisation, template) pair. The composite key is the idempotency
- * mechanism: `claim` is a conditional write, so two clicks on Install race for the same
- * row and exactly one wins.
+ * One row per (organisation, workspace, template). The key is the idempotency mechanism:
+ * `claim` is a conditional write, so two clicks on Install race for the same row and
+ * exactly one wins.
+ *
+ * The sort key gained the workspace when templates became workspace-addressed. Keyed on
+ * the template alone, Operations installing Maintenance would have collided with Sales'
+ * row and been refused as "already installed" — an install it never performed, into a
+ * workspace with none of the collections.
  */
+
+/** The sort key. One place builds it, so no caller invents a different separator. */
+export function workspaceTemplateKey(workspaceKey: string, templateKey: string): string {
+  return `${workspaceKey}#${templateKey}`;
+}
 export class TemplateInstallationsRepository {
   constructor(
     private readonly client: DynamoDBDocumentClient,
@@ -27,12 +37,16 @@ export class TemplateInstallationsRepository {
 
   async get(
     organisationId: string,
+    workspaceKey: string,
     templateKey: string,
   ): Promise<TemplateInstallation | undefined> {
     const result = await this.client.send(
       new GetCommand({
         TableName: this.tableName,
-        Key: { organisation_id: organisationId, template_key: templateKey },
+        Key: {
+          organisation_id: organisationId,
+          workspace_template: workspaceTemplateKey(workspaceKey, templateKey),
+        },
         ConsistentRead: true,
       }),
     );
@@ -61,6 +75,7 @@ export class TemplateInstallationsRepository {
    */
   async claim(input: {
     organisationId: string;
+    workspaceKey: string;
     templateKey: string;
     requestedBy: string;
     now?: string;
@@ -68,6 +83,8 @@ export class TemplateInstallationsRepository {
     const now = input.now ?? new Date().toISOString();
     const entry: TemplateInstallation = TemplateInstallationSchema.parse({
       organisation_id: input.organisationId,
+      workspace_template: workspaceTemplateKey(input.workspaceKey, input.templateKey),
+      workspace_key: input.workspaceKey,
       template_key: input.templateKey,
       status: 'installing',
       requested_by: input.requestedBy,
@@ -89,7 +106,8 @@ export class TemplateInstallationsRepository {
     } catch (error) {
       if ((error as { name?: string }).name === 'ConditionalCheckFailedException') {
         throw new ConflictError(
-          `Template "${input.templateKey}" is already installed or currently installing.`,
+          `Template "${input.templateKey}" is already installed in this workspace, ` +
+            'or is currently installing.',
         );
       }
       throw error;
@@ -100,6 +118,7 @@ export class TemplateInstallationsRepository {
 
   async setStatus(
     organisationId: string,
+    workspaceKey: string,
     templateKey: string,
     status: TemplateInstallationStatus,
     details: { error?: string; executionArn?: string } = {},
@@ -126,7 +145,10 @@ export class TemplateInstallationsRepository {
     await this.client.send(
       new UpdateCommand({
         TableName: this.tableName,
-        Key: { organisation_id: organisationId, template_key: templateKey },
+        Key: {
+          organisation_id: organisationId,
+          workspace_template: workspaceTemplateKey(workspaceKey, templateKey),
+        },
         UpdateExpression: `SET ${sets.join(', ')}`,
         ExpressionAttributeNames: names,
         ExpressionAttributeValues: values,

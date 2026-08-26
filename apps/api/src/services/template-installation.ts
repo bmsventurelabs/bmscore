@@ -35,14 +35,7 @@ export interface TemplateInstallationInput {
   tenantId: string;
   templateKey: TemplateKey;
   runtime: TenantRuntime;
-  /**
-   * The workspace to install into.
-   *
-   * The remote path still sends only the runtime's identifiers to Step Functions, which
-   * is a gap this leaves open deliberately: the state machine's payload has no workspace
-   * in it yet, so an AWS install lands in whatever workspace the task resolves. Local
-   * installs honour this. Closing it is part of making templates workspace-addressed.
-   */
+  /** The workspace to install into. Travels to Step Functions as `workspaceKey`. */
   scope: WorkspaceScope;
   requestedBy: string;
 }
@@ -75,11 +68,17 @@ export async function startTemplateInstallation(
         // Deterministic name: Step Functions rejects a duplicate outright, which is the
         // outer idempotency layer above the conditional DynamoDB claim — the same
         // two-layer shape `startTenantProvisioning` uses.
-        name: `install-${input.organisationId}-${input.templateKey}`.slice(0, 80),
+        name: `install-${input.organisationId}-${input.scope.workspaceKey}-${input.templateKey}`.slice(
+          0,
+          80,
+        ),
         input: JSON.stringify({
           organisationId: input.organisationId,
           tenantId: input.tenantId,
           templateKey: input.templateKey,
+          // The task installs into this workspace, and the state machine's failure
+          // handler builds the sort key from it. Both need it in the payload.
+          workspaceKey: input.scope.workspaceKey,
           stage: context.stage,
           databaseName: input.runtime.databaseName,
           writerEndpoint: input.runtime.writerEndpoint,
@@ -91,6 +90,7 @@ export async function startTemplateInstallation(
     if (execution.executionArn) {
       await context.controlPlane.templateInstallations.setStatus(
         input.organisationId,
+        input.scope.workspaceKey,
         input.templateKey,
         'installing',
         { executionArn: execution.executionArn },
@@ -138,6 +138,7 @@ async function installInProcess(
 
     await context.controlPlane.templateInstallations.setStatus(
       input.organisationId,
+      input.scope.workspaceKey,
       input.templateKey,
       'installed',
     );
@@ -161,6 +162,8 @@ async function recordFailure(
 
   // Best effort — never let bookkeeping mask the original failure.
   await context.controlPlane.templateInstallations
-    .setStatus(input.organisationId, input.templateKey, 'failed', { error: message })
+    .setStatus(input.organisationId, input.scope.workspaceKey, input.templateKey, 'failed', {
+      error: message,
+    })
     .catch(() => undefined);
 }

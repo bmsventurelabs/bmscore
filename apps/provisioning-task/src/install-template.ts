@@ -19,7 +19,7 @@ import { ControlPlane } from '@bmscore/control-plane';
 import { MetadataCache, boundQueryable } from '@bmscore/records';
 import { ModelFactory } from '@bmscore/agents';
 import { TemplateInstaller, isTemplateKey } from '@bmscore/templates';
-import { resolveSystemScope } from '@bmscore/workspaces';
+import { getWorkspaceByKey, resolveSystemScope } from '@bmscore/workspaces';
 import { TenantConnectionManager, auroraTlsOptions } from '@bmscore/tenant-db';
 import { toTenantRuntime } from '@bmscore/tenant-runtime';
 import { createLogger } from '@bmscore/shared';
@@ -61,12 +61,18 @@ async function main(): Promise<void> {
       logger,
     });
 
-    // No workspace travels in the state machine's payload yet, so an AWS install lands
-    // in the tenant's default workspace. That matches what a tenant has unless somebody
-    // has deliberately created another, and closing it means adding a workspace key to
-    // the payload — see `TemplateInstallationInput.scope`.
+    // The workspace named in the payload, resolved by key. Missing means the state
+    // machine and this task disagree about the contract, which is worth failing on
+    // rather than installing somewhere plausible.
     const runtime = toTenantRuntime(entry);
-    const scope = await resolveSystemScope(boundQueryable(connections, runtime), runtime);
+    const db = boundQueryable(connections, runtime);
+    const workspace = await getWorkspaceByKey(db, input.workspaceKey);
+    if (!workspace) {
+      throw new Error(
+        `Tenant ${input.organisationId} has no workspace "${input.workspaceKey}"`,
+      );
+    }
+    const scope = await resolveSystemScope(db, runtime, workspace.id);
 
     const result = await installer.install(scope, input.templateKey, {
       actor: { type: 'system', id: 'template-installer' },
@@ -75,6 +81,7 @@ async function main(): Promise<void> {
 
     await controlPlane.templateInstallations.setStatus(
       input.organisationId,
+      input.workspaceKey,
       input.templateKey,
       'installed',
     );
@@ -89,7 +96,9 @@ async function main(): Promise<void> {
     logger.error('template installation failed', { error });
     // Best-effort — never let a bookkeeping failure mask the original error.
     await controlPlane.templateInstallations
-      .setStatus(input.organisationId, input.templateKey, 'failed', { error: message })
+      .setStatus(input.organisationId, input.workspaceKey, input.templateKey, 'failed', {
+        error: message,
+      })
       .catch(() => undefined);
     throw error;
   } finally {

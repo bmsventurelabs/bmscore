@@ -238,7 +238,10 @@ async function main(): Promise<void> {
   // tenant's database — the single most powerful write in the product. A boundary
   // failure here would let one tenant reshape another's schema, so reading *and*
   // installing are both checked.
-  const crossTemplates = await call(b, `/api/organisations/${a.organisationId}/templates`);
+  const crossTemplates = await call(
+    b,
+    `/api/organisations/${a.organisationId}/workspaces/general/templates`,
+  );
   record(
     'B cannot read A’s template state',
     crossTemplates.status === 403,
@@ -247,7 +250,7 @@ async function main(): Promise<void> {
 
   const crossInstall = await call(
     b,
-    `/api/organisations/${a.organisationId}/templates/maintenance/install`,
+    `/api/organisations/${a.organisationId}/workspaces/general/templates/maintenance/install`,
     { method: 'POST' },
   );
   record(

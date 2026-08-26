@@ -71,6 +71,22 @@ export interface OrganisationSummary {
   tenant_status: string;
 }
 
+/**
+ * A workspace, as the API projects it.
+ *
+ * `id` is included because the API returns it and share grants are addressed by
+ * collection id — but nothing in the browser should ever *send* it as authorisation.
+ * The workspace a request is for is the `key` in its URL, resolved server-side.
+ */
+export interface WorkspaceSummary {
+  id: number;
+  key: string;
+  name: string;
+  description: string | null;
+  is_default: boolean;
+  created_at: string;
+}
+
 export interface OrganisationDetail {
   organisation: { organisation_id: string; name: string };
   role: string;
@@ -398,6 +414,29 @@ export const api = {
 
   listPlans: (session: Session) => apiFetch<{ plans: PlanView[] }>(session, '/api/plans'),
 
+  /**
+   * The workspaces this user may enter — not every workspace in the tenant.
+   *
+   * Organisation-scoped, like `listOrganisations`, because you have to ask which
+   * workspaces exist before you can be in one.
+   */
+  listWorkspaces: (session: Session, organisationId: string) =>
+    apiFetch<{ workspaces: WorkspaceSummary[] }>(
+      session,
+      `/api/organisations/${organisationId}/workspaces`,
+    ),
+
+  createWorkspace: (
+    session: Session,
+    organisationId: string,
+    input: { name: string; description?: string },
+  ) =>
+    apiFetch<{ workspace: WorkspaceSummary }>(
+      session,
+      `/api/organisations/${organisationId}/workspaces`,
+      json(input),
+    ),
+
   createOrganisation: (
     session: Session,
     name: string,
@@ -424,13 +463,16 @@ export const api = {
 
   // --- templates -----------------------------------------------------------
 
-  listTemplates: (session: Session, org: string) =>
-    apiFetch<{ templates: TemplateView[] }>(session, `/api/organisations/${org}/templates`),
+  listTemplates: (session: Session, org: string, ws: string) =>
+    apiFetch<{ templates: TemplateView[] }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/templates`,
+    ),
 
-  installTemplate: (session: Session, org: string, templateKey: string) =>
+  installTemplate: (session: Session, org: string, ws: string, templateKey: string) =>
     apiFetch<{ template_key: string; status: string; mode: string }>(
       session,
-      `/api/organisations/${org}/templates/${templateKey}/install`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/templates/${templateKey}/install`,
       // `apiFetch` always sends `content-type: application/json`, and Fastify refuses
       // that header with an empty body. The template key is in the path, so there is
       // nothing to send — an empty object is the smallest valid body.
@@ -442,91 +484,106 @@ export const api = {
 
   // --- collections ---------------------------------------------------------
 
-  listCollections: (session: Session, org: string) =>
-    apiFetch<{ collections: CollectionView[] }>(session, `/api/organisations/${org}/collections`),
+  listCollections: (session: Session, org: string, ws: string) =>
+    apiFetch<{ collections: CollectionView[] }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections`,
+    ),
 
-  getCollection: (session: Session, org: string, key: string) =>
+  getCollection: (session: Session, org: string, ws: string, key: string) =>
     apiFetch<{ collection: CollectionView }>(
       session,
-      `/api/organisations/${org}/collections/${encodeURIComponent(key)}`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}`,
     ),
 
   createCollection: (
     session: Session,
     org: string,
+    ws: string,
     input: { name: string; description?: string | null; fields?: NewFieldInput[] },
   ) =>
     apiFetch<{ collection: CollectionView }>(
       session,
-      `/api/organisations/${org}/collections`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections`,
       json(input),
     ),
 
-  renameCollection: (session: Session, org: string, key: string, name: string) =>
+  renameCollection: (session: Session, org: string, ws: string, key: string, name: string) =>
     apiFetch<{ collection: CollectionView }>(
       session,
-      `/api/organisations/${org}/collections/${encodeURIComponent(key)}`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}`,
       { method: 'PATCH', body: JSON.stringify({ name }) },
     ),
 
-  deleteCollection: (session: Session, org: string, key: string) =>
-    apiFetch<void>(session, `/api/organisations/${org}/collections/${encodeURIComponent(key)}`, {
-      method: 'DELETE',
-    }),
+  deleteCollection: (session: Session, org: string, ws: string, key: string) =>
+    apiFetch<void>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
 
-  addField: (session: Session, org: string, key: string, input: NewFieldInput) =>
+  addField: (session: Session, org: string, ws: string, key: string, input: NewFieldInput) =>
     apiFetch<{ field: FieldView }>(
       session,
-      `/api/organisations/${org}/collections/${encodeURIComponent(key)}/fields`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}/fields`,
       json(input),
     ),
 
-  deleteField: (session: Session, org: string, key: string, fieldKey: string) =>
+  deleteField: (session: Session, org: string, ws: string, key: string, fieldKey: string) =>
     apiFetch<void>(
       session,
-      `/api/organisations/${org}/collections/${encodeURIComponent(key)}/fields/${encodeURIComponent(fieldKey)}`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}/fields/${encodeURIComponent(fieldKey)}`,
       { method: 'DELETE' },
     ),
 
   // --- records -------------------------------------------------------------
 
-  queryRecords: (session: Session, org: string, key: string, query: RecordQuery) =>
+  queryRecords: (session: Session, org: string, ws: string, key: string, query: RecordQuery) =>
     apiFetch<RecordPage>(
       session,
-      `/api/organisations/${org}/collections/${encodeURIComponent(key)}/records/query`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}/records/query`,
       json(query),
     ),
 
-  getRecord: (session: Session, org: string, key: string, recordId: string) =>
+  getRecord: (session: Session, org: string, ws: string, key: string, recordId: string) =>
     apiFetch<{ record: RecordViewData }>(
       session,
-      `/api/organisations/${org}/collections/${encodeURIComponent(key)}/records/${recordId}`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}/records/${recordId}`,
     ),
 
-  createRecord: (session: Session, org: string, key: string, values: Record<string, unknown>) =>
+  createRecord: (
+    session: Session,
+    org: string,
+    ws: string,
+    key: string,
+    values: Record<string, unknown>,
+  ) =>
     apiFetch<{ record: RecordViewData }>(
       session,
-      `/api/organisations/${org}/collections/${encodeURIComponent(key)}/records`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}/records`,
       json(values),
     ),
 
   updateRecord: (
     session: Session,
     org: string,
+    ws: string,
     key: string,
     recordId: string,
     values: Record<string, unknown>,
   ) =>
     apiFetch<{ record: RecordViewData }>(
       session,
-      `/api/organisations/${org}/collections/${encodeURIComponent(key)}/records/${recordId}`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}/records/${recordId}`,
       { method: 'PATCH', body: JSON.stringify(values) },
     ),
 
-  deleteRecord: (session: Session, org: string, key: string, recordId: string) =>
+  deleteRecord: (session: Session, org: string, ws: string, key: string, recordId: string) =>
     apiFetch<void>(
       session,
-      `/api/organisations/${org}/collections/${encodeURIComponent(key)}/records/${recordId}`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}/records/${recordId}`,
       { method: 'DELETE' },
     ),
 
@@ -535,56 +592,73 @@ export const api = {
   requestUpload: (
     session: Session,
     org: string,
+    ws: string,
     key: string,
     fieldKey: string,
     input: { file_name: string; content_type?: string; record_id?: string },
   ) =>
     apiFetch<UploadTicket>(
       session,
-      `/api/organisations/${org}/collections/${encodeURIComponent(key)}/fields/${encodeURIComponent(fieldKey)}/uploads`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}/fields/${encodeURIComponent(fieldKey)}/uploads`,
       json(input),
     ),
 
-  completeUpload: (session: Session, org: string, fileId: string, recordId: string) =>
+  completeUpload: (session: Session, org: string, ws: string, fileId: string, recordId: string) =>
     apiFetch<{ file: AttachedFile }>(
       session,
-      `/api/organisations/${org}/files/${fileId}/complete`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/files/${fileId}/complete`,
       json({ record_id: recordId }),
     ),
 
-  fileDownloadUrl: (session: Session, org: string, fileId: string) =>
+  fileDownloadUrl: (session: Session, org: string, ws: string, fileId: string) =>
     apiFetch<{ download_url: string }>(
       session,
-      `/api/organisations/${org}/files/${fileId}/download-url`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/files/${fileId}/download-url`,
     ),
 
-  deleteFile: (session: Session, org: string, fileId: string) =>
-    apiFetch<void>(session, `/api/organisations/${org}/files/${fileId}`, { method: 'DELETE' }),
+  deleteFile: (session: Session, org: string, ws: string, fileId: string) =>
+    apiFetch<void>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/files/${fileId}`,
+      { method: 'DELETE' },
+    ),
 
   // --- agents --------------------------------------------------------------
 
-  listModels: (session: Session, org: string) =>
-    apiFetch<{ models: ModelOption[] }>(session, `/api/organisations/${org}/agents/models`),
+  listModels: (session: Session, org: string, ws: string) =>
+    apiFetch<{ models: ModelOption[] }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/models`,
+    ),
 
-  listAgents: (session: Session, org: string) =>
-    apiFetch<{ agents: AgentSummaryView[] }>(session, `/api/organisations/${org}/agents`),
+  listAgents: (session: Session, org: string, ws: string) =>
+    apiFetch<{ agents: AgentSummaryView[] }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents`,
+    ),
 
-  getAgent: (session: Session, org: string, key: string) =>
+  getAgent: (session: Session, org: string, ws: string, key: string) =>
     apiFetch<{ agent: AgentDetailView }>(
       session,
-      `/api/organisations/${org}/agents/${encodeURIComponent(key)}`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}`,
     ),
 
   createAgent: (
     session: Session,
     org: string,
+    ws: string,
     input: { name: string; description?: string | null; instructions?: string; model?: string },
   ) =>
-    apiFetch<{ agent: AgentDetailView }>(session, `/api/organisations/${org}/agents`, json(input)),
+    apiFetch<{ agent: AgentDetailView }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents`,
+      json(input),
+    ),
 
   updateAgent: (
     session: Session,
     org: string,
+    ws: string,
     key: string,
     input: {
       name?: string;
@@ -596,46 +670,47 @@ export const api = {
   ) =>
     apiFetch<{ agent: AgentDetailView }>(
       session,
-      `/api/organisations/${org}/agents/${encodeURIComponent(key)}`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}`,
       { ...json(input), method: 'PATCH' },
     ),
 
-  publishAgent: (session: Session, org: string, key: string) =>
+  publishAgent: (session: Session, org: string, ws: string, key: string) =>
     apiFetch<{ agent: AgentDetailView }>(
       session,
-      `/api/organisations/${org}/agents/${encodeURIComponent(key)}/publish`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}/publish`,
       { method: 'POST' },
     ),
 
-  archiveAgent: (session: Session, org: string, key: string) =>
+  archiveAgent: (session: Session, org: string, ws: string, key: string) =>
     apiFetch<{ agent: AgentDetailView }>(
       session,
-      `/api/organisations/${org}/agents/${encodeURIComponent(key)}/archive`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}/archive`,
       { method: 'POST' },
     ),
 
   setAgentPermissions: (
     session: Session,
     org: string,
+    ws: string,
     key: string,
     grants: PermissionGrantPayload[],
   ) =>
     apiFetch<{ permissions: AgentPermissionView[] }>(
       session,
-      `/api/organisations/${org}/agents/${encodeURIComponent(key)}/permissions`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}/permissions`,
       { ...json({ grants }), method: 'PUT' },
     ),
 
-  listThreads: (session: Session, org: string, key: string) =>
+  listThreads: (session: Session, org: string, ws: string, key: string) =>
     apiFetch<{ threads: AgentThreadView[] }>(
       session,
-      `/api/organisations/${org}/agents/${encodeURIComponent(key)}/threads`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}/threads`,
     ),
 
-  createThread: (session: Session, org: string, key: string) =>
+  createThread: (session: Session, org: string, ws: string, key: string) =>
     apiFetch<{ thread: AgentThreadView }>(
       session,
-      `/api/organisations/${org}/agents/${encodeURIComponent(key)}/threads`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}/threads`,
       json({}),
     ),
 
@@ -643,93 +718,117 @@ export const api = {
   // Workflows (Phase 4)
   // -------------------------------------------------------------------------
 
-  listWorkflows: (session: Session, org: string) =>
-    apiFetch<{ workflows: WorkflowSummaryView[] }>(session, `/api/organisations/${org}/workflows`),
+  listWorkflows: (session: Session, org: string, ws: string) =>
+    apiFetch<{ workflows: WorkflowSummaryView[] }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/workflows`,
+    ),
 
-  getWorkflow: (session: Session, org: string, key: string) =>
+  getWorkflow: (session: Session, org: string, ws: string, key: string) =>
     apiFetch<{
       workflow: WorkflowSummaryView;
       versions: WorkflowVersionView[];
       triggers: WorkflowTriggerView[];
       latest_version: number | null;
       definition: unknown;
-    }>(session, `/api/organisations/${org}/workflows/${encodeURIComponent(key)}`),
+    }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/workflows/${encodeURIComponent(key)}`,
+    ),
 
   createWorkflow: (
     session: Session,
     org: string,
+    ws: string,
     input: { key: string; name: string; description?: string | null },
   ) =>
     apiFetch<{ workflow: WorkflowSummaryView }>(
       session,
-      `/api/organisations/${org}/workflows`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/workflows`,
       json(input),
     ),
 
-  saveWorkflowDraft: (session: Session, org: string, key: string, definition: unknown) =>
+  saveWorkflowDraft: (
+    session: Session,
+    org: string,
+    ws: string,
+    key: string,
+    definition: unknown,
+  ) =>
     apiFetch<{ version: WorkflowVersionView }>(
       session,
-      `/api/organisations/${org}/workflows/${encodeURIComponent(key)}/versions`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/workflows/${encodeURIComponent(key)}/versions`,
       json({ definition }),
     ),
 
-  publishWorkflow: (session: Session, org: string, key: string, version: number) =>
+  publishWorkflow: (session: Session, org: string, ws: string, key: string, version: number) =>
     apiFetch<{ workflow: WorkflowSummaryView }>(
       session,
-      `/api/organisations/${org}/workflows/${encodeURIComponent(key)}/publish`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/workflows/${encodeURIComponent(key)}/publish`,
       json({ version }),
     ),
 
   createWorkflowTrigger: (
     session: Session,
     org: string,
+    ws: string,
     key: string,
     input: { trigger_type: string; config: Record<string, unknown>; is_enabled?: boolean },
   ) =>
     apiFetch<{ trigger: WorkflowTriggerView }>(
       session,
-      `/api/organisations/${org}/workflows/${encodeURIComponent(key)}/triggers`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/workflows/${encodeURIComponent(key)}/triggers`,
       json(input),
     ),
 
-  deleteWorkflowTrigger: (session: Session, org: string, key: string, triggerId: number) =>
+  deleteWorkflowTrigger: (
+    session: Session,
+    org: string,
+    ws: string,
+    key: string,
+    triggerId: number,
+  ) =>
     apiFetch<void>(
       session,
-      `/api/organisations/${org}/workflows/${encodeURIComponent(key)}/triggers/${String(triggerId)}`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/workflows/${encodeURIComponent(key)}/triggers/${String(triggerId)}`,
       { method: 'DELETE' },
     ),
 
-  runWorkflow: (session: Session, org: string, key: string) =>
+  runWorkflow: (session: Session, org: string, ws: string, key: string) =>
     apiFetch<{ runId: number; status: string; started: boolean }>(
       session,
-      `/api/organisations/${org}/workflows/${encodeURIComponent(key)}/run`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/workflows/${encodeURIComponent(key)}/run`,
       json({}),
     ),
 
-  listWorkflowRuns: (session: Session, org: string, workflowKey?: string) =>
+  listWorkflowRuns: (session: Session, org: string, ws: string, workflowKey?: string) =>
     apiFetch<{ runs: WorkflowRunView[] }>(
       session,
-      `/api/organisations/${org}/workflow-runs${workflowKey ? `?workflow_key=${encodeURIComponent(workflowKey)}` : ''}`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/workflow-runs${workflowKey ? `?workflow_key=${encodeURIComponent(workflowKey)}` : ''}`,
     ),
 
-  getWorkflowRun: (session: Session, org: string, runId: string) =>
-    apiFetch<WorkflowRunDetail>(session, `/api/organisations/${org}/workflow-runs/${runId}`),
+  getWorkflowRun: (session: Session, org: string, ws: string, runId: string) =>
+    apiFetch<WorkflowRunDetail>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/workflow-runs/${runId}`,
+    ),
 
-  listApprovals: (session: Session, org: string, status?: string) =>
+  listApprovals: (session: Session, org: string, ws: string, status?: string) =>
     apiFetch<{ approvals: ApprovalView[] }>(
       session,
-      `/api/organisations/${org}/approvals${status ? `?status=${status}` : ''}`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/approvals${status ? `?status=${status}` : ''}`,
     ),
 
   decideApproval: (
     session: Session,
     org: string,
+    ws: string,
     approvalId: number,
     input: { status: 'approved' | 'rejected'; note?: string },
   ) =>
     apiFetch<{ approval: ApprovalView }>(
       session,
-      `/api/organisations/${org}/approvals/${String(approvalId)}/decide`,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/approvals/${String(approvalId)}/decide`,
       json(input),
     ),
 };

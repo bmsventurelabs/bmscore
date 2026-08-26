@@ -14,6 +14,7 @@
  * either side of the model call is real.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { resolveSystemScope } from '@bmscore/workspaces';
 import { MetadataCache, RecordEngine, SchemaManager, boundQueryable } from '@bmscore/records';
 import type { Actor, Queryable } from '@bmscore/records';
 import { AgentService, ModelFactory } from '@bmscore/agents';
@@ -321,4 +322,47 @@ describe.each(['construction', 'dispatch'] as const)('installing %s', (key) => {
       await other.teardown();
     }
   }, 120_000);
+});
+
+describe('the same template in two workspaces', () => {
+  it('installs into each independently, with its own collections', async () => {
+    // The reason `template_installations` gained a composite sort key. Keyed on the
+    // template alone, the second workspace's install collided with the first's row and
+    // was refused as "already installed" — an install it had never performed, into a
+    // workspace with none of the collections.
+    const second = await tenant.client.query<{ id: string }>(
+      `INSERT INTO core.workspaces (key, name) VALUES ('operations', 'Operations')
+       RETURNING id::text AS id`,
+    );
+    const opsScope = await resolveSystemScope(
+      tenant.client,
+      tenant.runtime,
+      Number(second.rows[0]?.id),
+    );
+
+    const result = await installer.install(opsScope, 'maintenance', context);
+    expect(result.collections.every((collection) => collection.created)).toBe(true);
+
+    // Same keys in both workspaces — not `work_orders_2`.
+    const inDefault = await new SchemaManager({
+      connections: tenant.connections,
+      metadata: new MetadataCache({ ttlMs: 1 }),
+    }).listCollections(tenant.scope);
+    const inOps = await new SchemaManager({
+      connections: tenant.connections,
+      metadata: new MetadataCache({ ttlMs: 1 }),
+    }).listCollections(opsScope);
+
+    expect(inOps.map((c) => c.key).sort()).toEqual(inDefault.map((c) => c.key).sort());
+
+    // Different collections, though: no id appears in both.
+    const overlap = inOps.filter((o) => inDefault.some((d) => d.id === o.id));
+    expect(overlap).toEqual([]);
+
+    // And each workspace's agent is its own.
+    const agents = await tenant.client.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM core.agents WHERE key = 'maintenance_coordinator'`,
+    );
+    expect(agents.rows[0]?.count).toBe('2');
+  }, 180_000);
 });

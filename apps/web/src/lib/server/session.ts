@@ -16,12 +16,19 @@ import { cookies } from 'next/headers';
 const ACCESS_TOKEN_COOKIE = 'bmscore_at';
 const REFRESH_TOKEN_COOKIE = 'bmscore_rt';
 const ORGANISATION_COOKIE = 'bmscore_org';
+const WORKSPACE_COOKIE = 'bmscore_ws';
 
 export interface Session {
   accessToken: string;
   refreshToken?: string;
   /** The organisation the user is currently viewing. Never used for authorization. */
   organisationId?: string;
+  /**
+   * The workspace the user was last in. Never used for authorization either — the API
+   * resolves the workspace from the URL against `core.workspace_members` on every
+   * request, so a forged cookie yields a 404, not somebody else's department.
+   */
+  workspaceKey?: string;
 }
 
 const baseCookieOptions = {
@@ -47,6 +54,7 @@ export async function readSession(): Promise<Session | null> {
     accessToken,
     refreshToken: store.get(REFRESH_TOKEN_COOKIE)?.value,
     organisationId: store.get(ORGANISATION_COOKIE)?.value,
+    workspaceKey: store.get(WORKSPACE_COOKIE)?.value,
   };
 }
 
@@ -83,9 +91,30 @@ export async function setCurrentOrganisation(organisationId: string): Promise<vo
   });
 }
 
+/**
+ * Remembers the workspace, exactly as `setCurrentOrganisation` remembers the
+ * organisation — and with exactly as little authority.
+ *
+ * Must be called from a Server Action or Route Handler: a Server Component cannot write
+ * cookies, which is why choosing a workspace is an explicit act rather than a side
+ * effect of rendering.
+ */
+export async function setCurrentWorkspace(workspaceKey: string): Promise<void> {
+  const store = await cookies();
+  store.set(WORKSPACE_COOKIE, workspaceKey, {
+    ...baseCookieOptions,
+    maxAge: 60 * 60 * 24 * 30,
+  });
+}
+
 export async function clearSession(): Promise<void> {
   const store = await cookies();
-  for (const name of [ACCESS_TOKEN_COOKIE, REFRESH_TOKEN_COOKIE, ORGANISATION_COOKIE]) {
+  for (const name of [
+    ACCESS_TOKEN_COOKIE,
+    REFRESH_TOKEN_COOKIE,
+    ORGANISATION_COOKIE,
+    WORKSPACE_COOKIE,
+  ]) {
     store.delete(name);
   }
 }

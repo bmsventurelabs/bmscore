@@ -355,7 +355,7 @@ async function main(): Promise<void> {
   // -- 5, 6 ---------------------------------------------------------------
   const installed = await api(
     a,
-    `/api/organisations/${a.organisationId}/templates/maintenance/install`,
+    `/api/organisations/${a.organisationId}/workspaces/${DEFAULT_WORKSPACE}/templates/maintenance/install`,
     {
       method: 'POST',
       body: JSON.stringify({}),

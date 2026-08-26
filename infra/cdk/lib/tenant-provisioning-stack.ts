@@ -788,6 +788,7 @@ export class TenantProvisioningStack extends Stack {
           environment: [
             { name: 'ORGANISATION_ID', value: sfn.JsonPath.stringAt('$.organisationId') },
             { name: 'TEMPLATE_KEY', value: sfn.JsonPath.stringAt('$.templateKey') },
+            { name: 'WORKSPACE_KEY', value: sfn.JsonPath.stringAt('$.workspaceKey') },
             { name: 'TENANT_WRITER_ENDPOINT', value: sfn.JsonPath.stringAt('$.writerEndpoint') },
             { name: 'TENANT_DATABASE_NAME', value: sfn.JsonPath.stringAt('$.databaseName') },
             { name: 'TENANT_APP_SECRET_ARN', value: sfn.JsonPath.stringAt('$.appSecretArn') },
@@ -818,7 +819,11 @@ export class TenantProvisioningStack extends Stack {
         TableName: props.controlPlane.templateInstallations.tableName,
         Key: {
           organisation_id: { 'S.$': '$.organisationId' },
-          template_key: { 'S.$': '$.templateKey' },
+          // Must match `workspaceTemplateKey` exactly — Step Functions cannot call it,
+          // so the format string is the one place the two definitions can drift.
+          workspace_template: {
+            'S.$': "States.Format('{}#{}', $.workspaceKey, $.templateKey)",
+          },
         },
         UpdateExpression: 'SET #status = :status, updated_at = :now',
         ExpressionAttributeNames: { '#status': 'status' },
