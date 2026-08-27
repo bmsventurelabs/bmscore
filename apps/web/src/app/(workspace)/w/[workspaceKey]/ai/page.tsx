@@ -1,40 +1,46 @@
 import type { Metadata } from 'next';
-import { Container, Stack } from '@chakra-ui/react';
+import { redirect } from 'next/navigation';
+import { Flex, Stack } from '@chakra-ui/react';
 import { LuBot } from 'react-icons/lu';
 import { EmptyState } from '@/components/empty-state';
-import { PageHeader } from '@/components/page-header';
 import { api } from '@/lib/server/api';
 import { resolveOrganisation } from '@/lib/server/organisation';
+import { AgentList } from './agent-list';
 
 export const metadata: Metadata = { title: 'AI · bmscore' };
 
-/** Placeholder. Phase 4 replaces this with the agent config, access, chat and channels. */
-export default async function AiPage({
+/** Agents with none selected. Redirects into the first, as the other sections do. */
+export default async function AiIndexPage({
   params,
 }: {
   params: Promise<{ workspaceKey: string }>;
 }) {
   const { workspaceKey } = await params;
-  const { session, selected } = await resolveOrganisation(`/w/${workspaceKey}/ai`);
+  const base = `/w/${encodeURIComponent(workspaceKey)}/ai`;
+  const { session, selected } = await resolveOrganisation(base);
+
   const { agents } = await api.listAgents(session, selected.organisation_id, workspaceKey);
 
+  if (agents.length > 0) {
+    redirect(`${base}/${encodeURIComponent(agents[0]!.key)}`);
+  }
+
+  const canEdit = selected.role === 'owner' || selected.role === 'admin';
+
   return (
-    <Container maxW="full" py={{ base: 6, md: 8 }} px={{ base: 4, md: 8 }}>
-      <Stack gap={6}>
-        <PageHeader
-          title="AI"
-          description={`${agents.length} agent${agents.length === 1 ? '' : 's'} in this workspace.`}
-        />
+    <Flex height="100dvh" overflow="hidden">
+      <AgentList agents={agents} activeKey={null} workspaceKey={workspaceKey} canEdit={canEdit} />
+      <Stack flex="1" p={8} minW={0}>
         <EmptyState
           icon={<LuBot />}
-          title="Agent interface not built yet"
+          title="No agents yet"
           description={
-            agents.length > 0
-              ? `This workspace holds: ${agents.map((a) => a.name).join(', ')}.`
-              : 'No agents yet. Install a template from the organisation dashboard to get one.'
+            canEdit
+              ? 'Create one to give it instructions, a model, and access to the tables it should be able to reach — or install a template from the organisation dashboard to get a working example.'
+              : 'This workspace has no agents. An owner or admin can create one.'
           }
         />
       </Stack>
-    </Container>
+    </Flex>
   );
 }

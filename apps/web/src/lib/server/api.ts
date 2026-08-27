@@ -117,6 +117,33 @@ export async function apiFetch<T>(
   return body as T;
 }
 
+/**
+ * A raw `Response`, for a body that must not be buffered.
+ *
+ * `apiFetch` reads the whole body and JSON-parses it, which is exactly wrong for an
+ * event stream: the point of streaming is that the first token arrives before the last
+ * one exists. This shares the auth and the 401-refresh retry and then hands the response
+ * over untouched, so the caller can pipe it.
+ *
+ * Non-2xx still comes back as a Response rather than a throw — the caller is a route
+ * handler that has to decide what to put on the wire, and by the time a stream fails the
+ * status line may already be committed.
+ */
+export async function apiStream(
+  session: Session,
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  let response = await send(session.accessToken, path, init);
+
+  if (response.status === 401 && session.refreshToken) {
+    const renewed = await refreshSession(session.refreshToken);
+    if (renewed) response = await send(renewed, path, init);
+  }
+
+  return response;
+}
+
 export interface OrganisationSummary {
   organisation_id: string;
   name: string;
@@ -853,6 +880,16 @@ export const api = {
       session,
       `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}/threads`,
     ),
+
+  /**
+   * The path a chat turn streams from.
+   *
+   * Exposed as a path rather than a method because the response must reach the browser
+   * unbuffered — the route handler pipes it with `apiStream`, and building the URL in
+   * two places is how they drift apart.
+   */
+  agentMessagesPath: (org: string, ws: string, key: string, threadId: string) =>
+    `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}/threads/${encodeURIComponent(threadId)}/messages`,
 
   createThread: (session: Session, org: string, ws: string, key: string) =>
     apiFetch<{ thread: AgentThreadView }>(
