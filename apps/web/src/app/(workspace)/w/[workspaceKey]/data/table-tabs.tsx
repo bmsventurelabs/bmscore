@@ -45,6 +45,12 @@ export function TableTabs({
       borderBottomWidth="1px"
       borderColor="border"
       overflowX="auto"
+      /*
+        Explicitly hidden, not left to default. Once one axis is not `visible`, the
+        other computes to `auto` rather than staying visible — so `overflowX: auto`
+        alone was quietly giving the tab strip a vertical scrollbar of its own.
+      */
+      overflowY="hidden"
       pb={0}
     >
       {collections.map((collection) => {

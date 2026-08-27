@@ -61,12 +61,20 @@
 }
 
 /*
- * Hides the horizontal bar only, leaving the vertical one visible. Chromium can target
- * one axis; Firefox cannot (`scrollbar-width` covers both), so there it degrades to the
- * thin bar above rather than to no bar at all. A fade at the right edge carries the
- * "there is more this way" signal in either case — see `components/scroll-fade.tsx`.
+ * The record table.
+ *
+ * Its column header is sticky, so without this the vertical scrollbar would run up
+ * alongside the header and read as though the header scrolled too. A scrollbar track
+ * accepts margins in Chromium, so the track — and with it the whole range the thumb can
+ * travel — is pushed down to start beneath the header. The bar still sits hard against
+ * the right edge; only its top moves.
+ *
+ * `--table-header-height` is measured and set by the grid, because the header's height
+ * depends on its contents (a checkbox column is taller than plain text) and guessing it
+ * would leave the track a few pixels out of line with the row it should start on.
+ *
+ * Firefox has no equivalent, and its scrollbar simply spans the full height there.
  */
-.no-h-scrollbar::-webkit-scrollbar:horizontal {
-  /* `height: 0` still leaves a 2px sliver; `display: none` takes the track with it. */
-  display: none;
+.table-scroll::-webkit-scrollbar-track:vertical {
+  margin-top: var(--table-header-height, 0px);
 }

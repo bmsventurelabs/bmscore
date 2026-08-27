@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Box, Button, Flex, Icon, Table, Text } from '@chakra-ui/react';
 import { LuArrowDown, LuArrowUp, LuTrash2 } from 'react-icons/lu';
@@ -59,6 +59,20 @@ export function RecordGrid({
   const [result, setResult] = useState<DeleteRecordsState>({});
   const [pending, startTransition] = useTransition();
   const { ref: scrollRef, hasMore, scrollbarWidth } = useHorizontalOverflow<HTMLDivElement>();
+  const headerRef = useRef<HTMLTableSectionElement>(null);
+  const [headerHeight, setHeaderHeight] = useState(0);
+
+  // Measured rather than assumed: the header's height follows its contents, and the
+  // scrollbar track is offset by exactly this so it starts on the first row.
+  useEffect(() => {
+    const node = headerRef.current;
+    if (!node) return;
+    const update = () => setHeaderHeight(node.offsetHeight);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
 
   // Selection is by record id, and ids do not survive the page changing under it.
   useEffect(() => {
@@ -118,15 +132,16 @@ export function RecordGrid({
       <Box position="relative" flex="1" minH={0} display="flex" flexDirection="column">
         <Table.ScrollArea
           ref={scrollRef}
-          className="no-h-scrollbar"
+          className="table-scroll"
           flex="1"
           minH={0}
           borderTopWidth="1px"
           borderBottomWidth="1px"
           borderColor="border"
+          css={{ '--table-header-height': `${headerHeight}px` }}
         >
           <Table.Root size="sm" stickyHeader interactive>
-            <Table.Header>
+            <Table.Header ref={headerRef}>
               <Table.Row bg="bg.subtle">
                 <Table.ColumnHeader width="2.5rem" px={3}>
                   <Checkbox
