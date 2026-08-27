@@ -1,8 +1,8 @@
 'use client';
 
-import { useMemo, useState, useTransition } from 'react';
-import { Badge, Box, Button, Flex, Stack, Text } from '@chakra-ui/react';
-import { LuPlay, LuSave, LuUpload } from 'react-icons/lu';
+import { useEffect, useMemo, useState, useTransition } from 'react';
+import { Badge, Box, Button, FloatingPanel, Flex, Portal, Stack, Text } from '@chakra-ui/react';
+import { LuMaximize2, LuMinus, LuPlay, LuSave, LuSettings2, LuUpload, LuX } from 'react-icons/lu';
 import { FormAlert } from '@/components/form-alert';
 import { StatusBadge } from '@/components/status-badge';
 import type {
@@ -14,7 +14,7 @@ import type {
 } from '@/lib/server/api';
 import {
   MAX_STEPS,
-  buildCanvas,
+  STEP_LABELS,
   definitionProblems,
   insertOnEdge,
   newStep,
@@ -25,7 +25,7 @@ import {
   type WorkflowDefinition,
   type WorkflowStep,
 } from '@/lib/workflow';
-import { Canvas, type AddTarget } from './canvas';
+import { FlowCanvas, type AddTarget } from './flow-canvas';
 import { PropertiesPanel, type BuilderContext } from './properties-panel';
 import { TriggerProperties } from './trigger-properties';
 import {
@@ -49,6 +49,8 @@ interface BuilderProps {
 }
 
 const EMPTY: WorkflowDefinition = { steps: [] };
+const PANEL_WIDTH = 340;
+const PANEL_HEIGHT = 460;
 
 /**
  * The middle and right columns: the canvas and the selected node's properties.
@@ -78,9 +80,18 @@ export function Builder({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [state, setState] = useState<AutomationState>({});
+  const [panelOpen, setPanelOpen] = useState(true);
+  /*
+    The panel floats in viewport coordinates, so where it should sit depends on the
+    window — which the server does not have. Rendering it only after mount keeps the
+    position out of the server's output rather than having it hydrate somewhere else.
+  */
+  const [panelOrigin, setPanelOrigin] = useState<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    setPanelOrigin({ x: Math.max(16, window.innerWidth - PANEL_WIDTH - 24), y: 96 });
+  }, []);
   const [pending, startTransition] = useTransition();
 
-  const { chain, orphans } = useMemo(() => buildCanvas(definition), [definition]);
   const selected = definition.steps.find((step) => step.id === selectedId) ?? null;
   const problems = useMemo(() => definitionProblems(definition), [definition]);
 
@@ -98,7 +109,14 @@ export function Builder({
   function add(target: AddTarget, type: StepType) {
     const step = newStep(type, nextStepId(definition.steps));
     edit(insertOnEdge(definition, target.parentId, target.edge, step));
-    setSelectedId(step.id);
+    select(step.id);
+  }
+
+  // Selecting anything brings the panel back. A closed panel would otherwise make every
+  // node look inert — you click one and nothing happens.
+  function select(id: string | null) {
+    setSelectedId(id);
+    setPanelOpen(true);
   }
 
   function patch(id: string, changes: Partial<WorkflowStep>) {
@@ -188,6 +206,11 @@ export function Builder({
           </Stack>
 
           <Flex gap={2} flexShrink={0}>
+            {panelOpen ? null : (
+              <Button size="xs" variant="outline" onClick={() => setPanelOpen(true)}>
+                <LuSettings2 /> Properties
+              </Button>
+            )}
             <Button
               size="xs"
               variant="outline"
@@ -247,14 +270,13 @@ export function Builder({
           </Box>
         ) : null}
 
-        <Box data-canvas="" flex="1" minH={0} overflow="auto" bg="bg.subtle">
-          <Canvas
-            chain={chain}
-            orphans={orphans}
+        <Box data-canvas="" flex="1" minH={0} position="relative">
+          <FlowCanvas
+            definition={definition}
             triggerSummary={triggerSummary}
             triggerCount={triggers.length}
             selectedId={selectedId}
-            onSelect={setSelectedId}
+            onSelect={select}
             onAdd={add}
             canEdit={canEdit}
             atStepLimit={definition.steps.length >= MAX_STEPS}
@@ -280,32 +302,93 @@ export function Builder({
         ) : null}
       </Flex>
 
-      {/* Right column: properties for whatever is selected. */}
-      <Box
-        width={{ base: '19rem', xl: '22rem' }}
-        flexShrink={0}
-        borderLeftWidth="1px"
-        borderColor="border"
-        overflowY="auto"
-        bg="bg.panel"
-      >
-        {selected ? (
-          <PropertiesPanel
-            step={selected}
-            context={context}
-            onChange={(changes) => patch(selected.id, changes)}
-            onDelete={() => drop(selected.id)}
-          />
-        ) : (
-          <TriggerProperties
-            workspaceKey={workspaceKey}
-            workflowKey={workflow.key}
-            triggers={triggers}
-            collections={collections}
-            canEdit={canEdit}
-          />
-        )}
-      </Box>
+      {/*
+        Properties float over the canvas rather than taking a third of the width from it.
+        A fixed column left the graph squeezed on a laptop; a panel can be dragged aside,
+        shrunk to its title bar, or closed outright, and the canvas keeps the room.
+      */}
+      {/*
+        Not rendered until the position is measured. `defaultPosition` is read once when
+        the panel's machine initialises, so mounting it before the viewport is known
+        pins it to the fallback and every later measurement is ignored.
+      */}
+      {panelOrigin ? (
+        <FloatingPanel.Root
+          open={panelOpen}
+          onOpenChange={(event) => setPanelOpen(event.open)}
+          defaultSize={{ width: PANEL_WIDTH, height: PANEL_HEIGHT }}
+          defaultPosition={panelOrigin}
+        >
+          <Portal>
+            <FloatingPanel.Positioner>
+              <FloatingPanel.Content borderWidth="1px" borderColor="border" shadow="lg">
+                {/*
+                The content is a flex column and the recipe gives the drag trigger
+                `flex: 1`, so left alone it takes half the panel and centres the header
+                in the middle of that space. It has to be pinned to its own height, and
+                stretched, or the title floats.
+              */}
+                <FloatingPanel.DragTrigger flex="0 0 auto" alignItems="stretch">
+                  <FloatingPanel.Header
+                    borderBottomWidth="1px"
+                    borderColor="border"
+                    px={3}
+                    py={2}
+                    cursor="grab"
+                  >
+                    <FloatingPanel.Title fontSize="sm" fontWeight="semibold">
+                      {selected ? STEP_LABELS[selected.type] : 'Trigger'}
+                    </FloatingPanel.Title>
+                    <FloatingPanel.Control>
+                      {/*
+                        Both stage triggers are rendered; the panel shows whichever
+                        applies. Without the restore one, minimising is a trap — the
+                        only control left would be Close.
+                      */}
+                      <FloatingPanel.StageTrigger stage="minimized" asChild>
+                        <Button size="xs" variant="ghost" aria-label="Minimise">
+                          <LuMinus />
+                        </Button>
+                      </FloatingPanel.StageTrigger>
+                      <FloatingPanel.StageTrigger stage="default" asChild>
+                        <Button size="xs" variant="ghost" aria-label="Restore">
+                          <LuMaximize2 />
+                        </Button>
+                      </FloatingPanel.StageTrigger>
+                      <FloatingPanel.CloseTrigger asChild>
+                        <Button size="xs" variant="ghost" aria-label="Close">
+                          <LuX />
+                        </Button>
+                      </FloatingPanel.CloseTrigger>
+                    </FloatingPanel.Control>
+                  </FloatingPanel.Header>
+                </FloatingPanel.DragTrigger>
+
+                <FloatingPanel.Body flex="1" minH={0} overflowY="auto" p={0}>
+                  {selected ? (
+                    <PropertiesPanel
+                      step={selected}
+                      context={context}
+                      onChange={(changes) => patch(selected.id, changes)}
+                      onDelete={() => drop(selected.id)}
+                    />
+                  ) : (
+                    <TriggerProperties
+                      workspaceKey={workspaceKey}
+                      workflowKey={workflow.key}
+                      triggers={triggers}
+                      collections={collections}
+                      canEdit={canEdit}
+                    />
+                  )}
+                </FloatingPanel.Body>
+
+                <FloatingPanel.ResizeTriggers />
+              </FloatingPanel.Content>
+            </FloatingPanel.Positioner>
+          </Portal>
+        </FloatingPanel.Root>
+      ) : null}
     </Flex>
   );
 }

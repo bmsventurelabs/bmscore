@@ -64,14 +64,9 @@ export function TriggerProperties({
 
   return (
     <Stack gap={5} p={4}>
-      <Stack gap={1}>
-        <Text fontSize="sm" fontWeight="semibold">
-          Trigger
-        </Text>
-        <Text fontSize="xs" color="fg.muted">
-          What starts this automation. Every automation begins here.
-        </Text>
-      </Stack>
+      <Text fontSize="xs" color="fg.muted">
+        What starts this automation. Every automation begins here.
+      </Text>
 
       {createState.error ? <FormAlert>{createState.error}</FormAlert> : null}
       {deleteState.error ? <FormAlert>{deleteState.error}</FormAlert> : null}

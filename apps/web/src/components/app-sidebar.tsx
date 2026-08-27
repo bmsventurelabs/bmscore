@@ -13,9 +13,19 @@ interface AppSidebarProps {
   organisations: OrganisationSummary[];
   selected: OrganisationSummary;
   email: string;
+  /**
+   * Icons only, with labels in tooltips.
+   *
+   * Used inside a workspace, where the sections are few and well known but the space is
+   * needed: Data wants the full width for its table, and Automations puts three columns
+   * side by side. The organisation dashboard keeps its labels — it is a place you read,
+   * not one you work in.
+   */
+  collapsed?: boolean;
 }
 
 const SIDEBAR_WIDTH = '15rem';
+const RAIL_WIDTH = '3.25rem';
 
 /**
  * The persistent left rail, shared by both levels of the app.
@@ -29,13 +39,20 @@ const SIDEBAR_WIDTH = '15rem';
  * Actions the profile menu posts to, so the only client JavaScript in the shell is
  * the active-link check and the dropdown itself.
  */
-export function AppSidebar({ header, groups, organisations, selected, email }: AppSidebarProps) {
+export function AppSidebar({
+  header,
+  groups,
+  organisations,
+  selected,
+  email,
+  collapsed = false,
+}: AppSidebarProps) {
   return (
     <Flex
       as="nav"
       aria-label="Main"
       direction="column"
-      width={SIDEBAR_WIDTH}
+      width={collapsed ? RAIL_WIDTH : SIDEBAR_WIDTH}
       flexShrink={0}
       height="100dvh"
       position="sticky"
@@ -44,14 +61,26 @@ export function AppSidebar({ header, groups, organisations, selected, email }: A
       borderColor="border"
       bg="bg.panel"
     >
-      <Box px={3} py={4} borderBottomWidth="1px" borderColor="border">
+      <Box
+        px={collapsed ? 2 : 3}
+        py={collapsed ? 2.5 : 4}
+        borderBottomWidth="1px"
+        borderColor="border"
+      >
         {header}
       </Box>
 
-      <Stack gap={5} px={3} py={4} flex="1" overflowY="auto">
+      <Stack
+        gap={collapsed ? 1 : 5}
+        px={collapsed ? 2 : 3}
+        py={collapsed ? 3 : 4}
+        align={collapsed ? 'center' : 'stretch'}
+        flex="1"
+        overflowY="auto"
+      >
         {groups.map((group, index) => (
           <Stack key={group.title ?? `group-${index}`} gap={0.5}>
-            {group.title ? (
+            {group.title && !collapsed ? (
               <Box
                 px={3}
                 pb={1.5}
@@ -65,7 +94,7 @@ export function AppSidebar({ header, groups, organisations, selected, email }: A
               </Box>
             ) : null}
             {group.items.map((item) => (
-              <NavLink key={item.href} {...item} />
+              <NavLink key={item.href} {...item} collapsed={collapsed} />
             ))}
           </Stack>
         ))}
@@ -73,6 +102,7 @@ export function AppSidebar({ header, groups, organisations, selected, email }: A
 
       <Box px={2} py={2} borderTopWidth="1px" borderColor="border">
         <ProfileMenu
+          collapsed={collapsed}
           email={email}
           organisationName={selected.name}
           role={selected.role}

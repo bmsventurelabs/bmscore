@@ -1,8 +1,9 @@
 import NextLink from 'next/link';
 import { notFound } from 'next/navigation';
-import { Box, Flex, Icon, Link as ChakraLink, Stack, Text } from '@chakra-ui/react';
+import { Flex, Icon, Link as ChakraLink } from '@chakra-ui/react';
 import { LuArrowLeft } from 'react-icons/lu';
 import { AppMain, AppSidebar } from '@/components/app-sidebar';
+import { Tooltip } from '@/components/ui/tooltip';
 import type { NavItem } from '@/components/nav-link';
 import { ApiRequestError, api } from '@/lib/server/api';
 import { resolveOrganisation } from '@/lib/server/organisation';
@@ -63,34 +64,38 @@ export default async function WorkspaceLayout({
   return (
     <Flex minH="100dvh" align="stretch">
       <AppSidebar
+        collapsed
         header={
-          <Stack gap={2}>
+          /*
+            The way out, and the only thing the rail needs to say — the workspace name
+            lives in the tooltip because a 3rem rail has no room for it, and dropping
+            the back arrow would strand people inside a workspace.
+          */
+          <Tooltip
+            content={`Back to workspaces · ${workspaceName}`}
+            positioning={{ placement: 'right' }}
+            openDelay={200}
+            closeDelay={0}
+          >
             <ChakraLink
               asChild
               display="flex"
               alignItems="center"
-              gap={1.5}
-              px={1}
-              fontSize="xs"
+              justifyContent="center"
+              width="2.25rem"
+              height="2.25rem"
+              borderRadius="l2"
               color="fg.muted"
-              _hover={{ color: 'fg', textDecoration: 'none' }}
+              _hover={{ color: 'fg', bg: 'bg.subtle', textDecoration: 'none' }}
+              aria-label={`Back to workspaces, leaving ${workspaceName}`}
             >
               <NextLink href="/workspaces">
-                <Icon asChild boxSize={3.5}>
-                <LuArrowLeft />
-              </Icon>
-                Back
+                <Icon asChild boxSize={4}>
+                  <LuArrowLeft />
+                </Icon>
               </NextLink>
             </ChakraLink>
-            <Box px={1}>
-              <Text fontWeight="semibold" truncate>
-                {workspaceName}
-              </Text>
-              <Text fontSize="2xs" color="fg.muted" fontFamily="mono" truncate>
-                {workspaceKey}
-              </Text>
-            </Box>
-          </Stack>
+          </Tooltip>
         }
         groups={navFor(workspaceKey)}
         organisations={organisations}

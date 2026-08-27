@@ -348,9 +348,16 @@ export function insertOnEdge(
   edgeKey: EdgeKey,
   step: WorkflowStep,
 ): WorkflowDefinition {
-  // No parent means the chain is empty and this becomes the first step.
+  // No parent means this is going in at the very top, on the trigger's own edge. The
+  // new step becomes the start and inherits whatever used to be first — otherwise
+  // inserting ahead of an existing chain would strand every step below it.
   if (!parentId) {
-    return { start: step.id, steps: [...definition.steps, step] };
+    const previousStart = startStepId(definition);
+    const first: WorkflowStep =
+      step.type === 'condition' || step.type === 'approval.request'
+        ? step
+        : ({ ...step, next: previousStart } as WorkflowStep);
+    return { start: step.id, steps: [...definition.steps, first] };
   }
 
   const parent = definition.steps.find((candidate) => candidate.id === parentId);

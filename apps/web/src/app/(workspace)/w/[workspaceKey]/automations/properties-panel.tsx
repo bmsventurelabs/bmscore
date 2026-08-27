@@ -8,7 +8,6 @@ import {
   CONDITION_OPERATORS,
   CONDITION_OPERATOR_LABELS,
   STEP_HINTS,
-  STEP_LABELS,
   conditionTakesRight,
   type ConditionOperator,
   type WorkflowFilter,
@@ -39,15 +38,12 @@ interface PropertiesPanelProps {
 export function PropertiesPanel({ step, context, onChange, onDelete }: PropertiesPanelProps) {
   return (
     <Stack gap={5} p={4}>
+      {/* The floating panel's own header carries the step's name, so this only adds
+          what that has no room for: which step it is, and what the step does. */}
       <Stack gap={1}>
-        <Flex align="center" justify="space-between" gap={2}>
-          <Text fontSize="sm" fontWeight="semibold">
-            {STEP_LABELS[step.type]}
-          </Text>
-          <Badge size="sm" variant="subtle" fontFamily="mono">
-            {step.id}
-          </Badge>
-        </Flex>
+        <Badge size="sm" variant="subtle" fontFamily="mono" alignSelf="flex-start">
+          {step.id}
+        </Badge>
         <Text fontSize="xs" color="fg.muted">
           {STEP_HINTS[step.type]}
         </Text>

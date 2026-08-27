@@ -27,6 +27,8 @@ interface ProfileMenuProps {
   /** Server Actions, passed down as props — this component holds no server logic. */
   onSignOut: () => Promise<void>;
   onSwitchOrganisation: (formData: FormData) => Promise<void>;
+  /** Avatar only, to match a collapsed rail. */
+  collapsed?: boolean;
 }
 
 /**
@@ -50,6 +52,7 @@ export function ProfileMenu({
   currentOrganisationId,
   onSignOut,
   onSwitchOrganisation,
+  collapsed = false,
 }: ProfileMenuProps) {
   const signOutForm = useRef<HTMLFormElement>(null);
   const switchForm = useRef<HTMLFormElement>(null);
@@ -73,23 +76,30 @@ export function ProfileMenu({
             height="auto"
             px={2}
             py={2}
-            justifyContent="flex-start"
+            justifyContent={collapsed ? 'center' : 'flex-start'}
             borderRadius="l2"
+            aria-label={collapsed ? `${email} · ${organisationName}` : undefined}
           >
-            <Flex align="center" gap={2.5} width="full" minW={0}>
-              <Avatar.Root size="xs" flexShrink={0}>
+            {collapsed ? (
+              <Avatar.Root size="xs">
                 <Avatar.Fallback>{initial}</Avatar.Fallback>
               </Avatar.Root>
-              <Box textAlign="left" minW={0} flex="1">
-                <Text fontSize="xs" fontWeight="semibold" truncate>
-                  {email}
-                </Text>
-                <Text fontSize="2xs" color="fg.muted" truncate>
-                  {organisationName} · {role}
-                </Text>
-              </Box>
-              <Icon as={LuChevronsUpDown} boxSize={3.5} color="fg.muted" flexShrink={0} />
-            </Flex>
+            ) : (
+              <Flex align="center" gap={2.5} width="full" minW={0}>
+                <Avatar.Root size="xs" flexShrink={0}>
+                  <Avatar.Fallback>{initial}</Avatar.Fallback>
+                </Avatar.Root>
+                <Box textAlign="left" minW={0} flex="1">
+                  <Text fontSize="xs" fontWeight="semibold" truncate>
+                    {email}
+                  </Text>
+                  <Text fontSize="2xs" color="fg.muted" truncate>
+                    {organisationName} · {role}
+                  </Text>
+                </Box>
+                <Icon as={LuChevronsUpDown} boxSize={3.5} color="fg.muted" flexShrink={0} />
+              </Flex>
+            )}
           </Button>
         </MenuTrigger>
 
