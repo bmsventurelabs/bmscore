@@ -10,6 +10,8 @@ export default defineConfig({
     // test is what SQS does, not what we believe it does.
     testTimeout: 90_000,
     hookTimeout: 90_000,
-    env: { LOG_LEVEL: 'silent' },
+    // The suites reach the local Postgres from docker-compose through `local://`
+    // secret references, which the credentials provider honours only in local mode.
+    env: { LOG_LEVEL: 'silent', BMSCORE_RUNTIME_MODE: 'local' },
   },
 });

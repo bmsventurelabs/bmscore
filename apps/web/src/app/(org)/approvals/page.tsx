@@ -7,13 +7,19 @@ import { PageHeader } from '@/components/page-header';
 import { api } from '@/lib/server/api';
 import { fanOutWorkspaces } from '@/lib/server/fan-out';
 import { resolveOrganisation } from '@/lib/server/organisation';
+import { resolveDirectory } from '@/lib/server/profile';
 import { ApprovalCard } from './approval-card';
 
 export const metadata: Metadata = { title: 'Approvals · bmscore' };
 
 export default async function ApprovalsPage() {
   const { session, selected } = await resolveOrganisation('/approvals');
-  const { workspaces } = await api.listWorkspaces(session, selected.organisation_id);
+  const [{ workspaces }, people] = await Promise.all([
+    api.listWorkspaces(session, selected.organisation_id),
+    // Who asked for each decision. One directory read for the whole page, fanned out
+    // across every workspace's approvals below.
+    resolveDirectory(session, selected.organisation_id),
+  ]);
 
   const result = await fanOutWorkspaces(workspaces, async (workspaceKey) => {
     const { approvals } = await api.listApprovals(
@@ -28,8 +34,7 @@ export default async function ApprovalsPage() {
   const pending = result.rows
     .flatMap((row) => row.items.map((approval) => ({ approval, workspace: row.workspace })))
     .sort(
-      (a, b) =>
-        new Date(a.approval.createdAt).getTime() - new Date(b.approval.createdAt).getTime(),
+      (a, b) => new Date(a.approval.createdAt).getTime() - new Date(b.approval.createdAt).getTime(),
     );
 
   return (
@@ -41,8 +46,7 @@ export default async function ApprovalsPage() {
 
       {result.failed.length > 0 ? (
         <FormAlert status="info">
-          Could not load approvals for {result.failed.join(', ')}. Everything else is shown
-          below.
+          Could not load approvals for {result.failed.join(', ')}. Everything else is shown below.
         </FormAlert>
       ) : null}
 
@@ -59,6 +63,7 @@ export default async function ApprovalsPage() {
               key={`${workspace.key}:${approval.id}`}
               approval={approval}
               workspace={workspace}
+              people={people}
             />
           ))}
         </SimpleGrid>

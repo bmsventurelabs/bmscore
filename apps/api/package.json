@@ -18,6 +18,7 @@
     "@bmscore/control-plane": "workspace:*",
     "@bmscore/events": "workspace:*",
     "@bmscore/files": "workspace:*",
+    "@bmscore/notifications": "workspace:*",
     "@bmscore/records": "workspace:*",
     "@bmscore/shared": "workspace:*",
     "@bmscore/templates": "workspace:*",

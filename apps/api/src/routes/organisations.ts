@@ -35,8 +35,13 @@ const CreateOrganisationBody = z.object({
   capacityPolicy: z.enum(['economy', 'standard', 'enterprise']).optional(),
 });
 
-/** Polling and creation legitimately observe a tenant with no usable data plane yet. */
-const OBSERVABLE_STATUSES: readonly TenantStatus[] = [
+/**
+ * Polling and creation legitimately observe a tenant with no usable data plane yet.
+ *
+ * Exported for the identity routes, which are control-plane reads for the same reason:
+ * naming a colleague has nothing to do with whether the tenant's database is up.
+ */
+export const OBSERVABLE_STATUSES: readonly TenantStatus[] = [
   'provisioning',
   'active',
   'suspended',

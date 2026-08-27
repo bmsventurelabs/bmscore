@@ -12,6 +12,7 @@ import { controlPlaneTableName, optionalEnv, requireEnv } from '@bmscore/shared'
 export interface ControlPlaneTables {
   organisations: string;
   memberships: string;
+  users: string;
   tenantRegistry: string;
   provisioningJobs: string;
   tenantUsageDaily: string;
@@ -32,6 +33,7 @@ export function resolveTableNames(env: NodeJS.ProcessEnv = process.env): Control
       controlPlaneTableName(stage, 'memberships'),
       env,
     ),
+    users: optionalEnv('CONTROL_PLANE_TABLE_USERS', controlPlaneTableName(stage, 'users'), env),
     tenantRegistry: optionalEnv(
       'CONTROL_PLANE_TABLE_TENANT_REGISTRY',
       controlPlaneTableName(stage, 'tenant-registry'),

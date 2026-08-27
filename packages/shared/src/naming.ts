@@ -170,11 +170,14 @@ export function controlPlaneTableName(
   table:
     | 'organisations'
     | 'memberships'
+    | 'users'
     | 'tenant-registry'
     | 'provisioning-jobs'
     | 'tenant-usage-daily'
     | 'template-installations'
-    | 'shared-clusters',
+    | 'shared-clusters'
+    | 'email-templates'
+    | 'email-log',
 ): string {
   return `${controlPlaneTablePrefix(stage)}${table}`;
 }

@@ -4,6 +4,7 @@ import { Box, Flex, Heading, Stack, Text } from '@chakra-ui/react';
 import { labelFieldKey } from '@/lib/fields';
 import { ApiRequestError, api, type LinkedRecord } from '@/lib/server/api';
 import { resolveOrganisation } from '@/lib/server/organisation';
+import { resolveDirectory } from '@/lib/server/profile';
 import { parseView, toQuery, type TableSearchParams } from '@/lib/table-view';
 import { AddFieldDialog } from '../add-field-dialog';
 import { FilterBar } from '../filter-bar';
@@ -58,16 +59,15 @@ export default async function CollectionPage({
 
   const canEditSchema = selected.role === 'owner' || selected.role === 'admin';
 
-  // Members are listable only by a workspace admin. A plain member gets an empty list
-  // and a text box for `user` fields instead of a picker — the API checks the id
-  // against the organisation's memberships regardless.
-  let members: string[];
-  try {
-    const listed = await api.listWorkspaceMembers(session, organisationId, workspaceKey);
-    members = listed.members.map((member) => member.userId);
-  } catch {
-    members = [];
-  }
+  // The organisation directory, not the workspace member list. Two reasons, and the
+  // second is the one that changed: a `user` field holds an *organisation* member, so
+  // the directory is the correct set to pick from — and it is readable by everyone,
+  // whereas listing workspace members needs workspace admin, which left ordinary
+  // members typing raw Cognito ids into a text box.
+  //
+  // It is also what turns a `user` cell into a name: one request per page, rather than
+  // a lookup per row.
+  const people = await resolveDirectory(session, organisationId);
 
   // Candidates for each link field, so the drawer can offer a picker rather than ask
   // for a record id. One query per relationship field — the label is derived the same
@@ -136,7 +136,7 @@ export default async function CollectionPage({
             fields={collection.fields}
             workspaceKey={workspaceKey}
             collectionKey={collectionKey}
-            members={members}
+            people={people}
             linkOptions={linkOptions}
           />
         </Flex>
@@ -158,7 +158,7 @@ export default async function CollectionPage({
           basePath={basePath}
           workspaceKey={workspaceKey}
           collectionKey={collectionKey}
-          members={members}
+          people={people}
           linkOptions={linkOptions}
           addField={
             canEditSchema ? (

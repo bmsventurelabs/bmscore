@@ -2,6 +2,8 @@ import { Box, Container, Flex, Heading } from '@chakra-ui/react';
 import { AppMain, AppSidebar } from '@/components/app-sidebar';
 import type { NavItem } from '@/components/nav-link';
 import { resolveOrganisation } from '@/lib/server/organisation';
+import { resolveProfile } from '@/lib/server/profile';
+import { personLabel } from '@/lib/people';
 
 /**
  * The organisation dashboard shell.
@@ -42,6 +44,7 @@ const NAV: { title?: string; items: NavItem[] }[] = [
 
 export default async function OrganisationLayout({ children }: { children: React.ReactNode }) {
   const { session, organisations, selected } = await resolveOrganisation('/home');
+  const profile = await resolveProfile(session);
 
   return (
     <Flex minH="100dvh" align="stretch">
@@ -56,7 +59,7 @@ export default async function OrganisationLayout({ children }: { children: React
         groups={NAV}
         organisations={organisations}
         selected={selected}
-        email={session.email ?? 'Signed in'}
+        person={{ name: personLabel(profile), email: profile.email }}
       />
       <AppMain>
         <Container maxW="6xl" py={{ base: 6, md: 8 }} px={{ base: 4, md: 8 }}>

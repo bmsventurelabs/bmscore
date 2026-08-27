@@ -27,9 +27,11 @@ only enough to orient.
 
 ```text
 apps/       web (Next.js + Chakra UI) · api (Fastify) · worker · provisioning-task
+            email-sender (Lambda image, no VPC — the platform's only egress)
 packages/   control-plane · tenant-runtime · workspaces · tenant-db · records
-            agents · workflows · events · auth · files · templates · shared
-infra/cdk/  seven stacks: network, control-plane, auth, messaging,
+            agents · workflows · events · auth · files · templates · notifications
+            shared
+infra/cdk/  eight stacks: network, control-plane, auth, messaging, notifications,
             tenant-provisioning, shared-compute, observability
 scripts/    operator commands and live verification
 docs/       decisions, architecture, runbooks, results
@@ -41,6 +43,7 @@ docs/       decisions, architecture, runbooks, results
 pnpm dev:up && pnpm dev:seed-tenant     # local Postgres, DynamoDB Local, ElasticMQ
 pnpm typecheck && pnpm lint && pnpm test
 pnpm infra:synth                        # after any CDK change
+pnpm email:drain                        # render queued email locally, without sending
 ```
 
 Tests run real DDL against real PostgreSQL on purpose — a mocked pool proves the generated

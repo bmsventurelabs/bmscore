@@ -10,7 +10,7 @@
  */
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { LRUCache } from 'lru-cache';
-import { numberEnv, optionalEnv } from '@bmscore/shared';
+import { isLocalMode, numberEnv, optionalEnv } from '@bmscore/shared';
 import { z } from 'zod';
 
 export interface TenantCredentials {
@@ -46,13 +46,27 @@ export interface SecretsManagerCredentialsProviderOptions {
   ttlMs?: number;
   maxEntries?: number;
   region?: string;
+  /** Read once, at construction, to decide whether `local://` references are honoured. */
+  env?: NodeJS.ProcessEnv;
+  /**
+   * Defaults to local mode. Set it explicitly only to test the guard itself — the
+   * point of the default is that no deployed configuration can turn this on.
+   */
+  allowLocalSecrets?: boolean;
 }
 
 export class SecretsManagerCredentialsProvider implements CredentialsProvider {
   private readonly client: SecretsManagerClient;
   private readonly cache: LRUCache<string, TenantCredentials>;
+  private readonly allowLocalSecrets: boolean;
 
   constructor(options: SecretsManagerCredentialsProviderOptions = {}) {
+    // Every other development shortcut is chosen by this process's own environment.
+    // This one is chosen by data — a registry row's secret reference — so without this
+    // check the only thing keeping literal credentials out of a deployed connection is
+    // that nothing has ever written such a row into a real registry.
+    this.allowLocalSecrets = options.allowLocalSecrets ?? isLocalMode(options.env ?? process.env);
+
     this.client =
       options.client ??
       new SecretsManagerClient({
@@ -82,6 +96,14 @@ export class SecretsManagerCredentialsProvider implements CredentialsProvider {
 
   private async fetch(secretRef: string): Promise<TenantCredentials> {
     if (secretRef.startsWith(LOCAL_SECRET_SCHEME)) {
+      if (!this.allowLocalSecrets) {
+        // The reference embeds the password, so it is never repeated in the message.
+        throw new Error(
+          'Refusing a local:// tenant secret reference outside local mode. Such a ' +
+            'reference carries the password in the control-plane registry, which ' +
+            'invariant 8 forbids; a deployed tenant must name a Secrets Manager ARN.',
+        );
+      }
       return parseLocalSecretRef(secretRef);
     }
 

@@ -6,6 +6,8 @@ import { PageHeader } from '@/components/page-header';
 import { StatusBadge } from '@/components/status-badge';
 import { ApiRequestError, api, type UsageView } from '@/lib/server/api';
 import { resolveOrganisation } from '@/lib/server/organisation';
+import { resolveProfile } from '@/lib/server/profile';
+import { personLabel } from '@/lib/people';
 import { OrganisationList } from './organisation-list';
 
 export const metadata: Metadata = { title: 'Account · bmscore' };
@@ -25,7 +27,10 @@ function bytes(value: number): string {
 export default async function AccountPage() {
   const { session, organisations, selected } = await resolveOrganisation('/account');
 
-  const detail = await api.getOrganisation(session, selected.organisation_id);
+  const [detail, profile] = await Promise.all([
+    api.getOrganisation(session, selected.organisation_id),
+    resolveProfile(session),
+  ]);
 
   // Usage is metered daily and may not exist yet on the organisation's first day. A
   // missing row is normal, not an error — but a genuine failure should still surface,
@@ -41,7 +46,7 @@ export default async function AccountPage() {
     <Stack gap={6}>
       <PageHeader
         title="Account"
-        description={`${selected.name} · signed in as ${session.email ?? selected.role}`}
+        description={`${selected.name} · signed in as ${personLabel(profile)}`}
       />
 
       <SimpleGrid columns={{ base: 1, lg: 2 }} gap={4}>
@@ -97,15 +102,11 @@ export default async function AccountPage() {
                 </DataList.Item>
                 <DataList.Item>
                   <DataList.ItemLabel>Automation runs</DataList.ItemLabel>
-                  <DataList.ItemValue>
-                    {usage.workflow_runs.toLocaleString()}
-                  </DataList.ItemValue>
+                  <DataList.ItemValue>{usage.workflow_runs.toLocaleString()}</DataList.ItemValue>
                 </DataList.Item>
                 <DataList.Item>
                   <DataList.ItemLabel>Records written</DataList.ItemLabel>
-                  <DataList.ItemValue>
-                    {usage.records_written.toLocaleString()}
-                  </DataList.ItemValue>
+                  <DataList.ItemValue>{usage.records_written.toLocaleString()}</DataList.ItemValue>
                 </DataList.Item>
                 <DataList.Item>
                   <DataList.ItemLabel>Storage</DataList.ItemLabel>
@@ -120,8 +121,7 @@ export default async function AccountPage() {
               </DataList.Root>
             ) : (
               <Text fontSize="sm" color="fg.muted">
-                No usage recorded yet. Figures appear once the day&apos;s activity is
-                aggregated.
+                No usage recorded yet. Figures appear once the day&apos;s activity is aggregated.
               </Text>
             )}
           </Card.Body>
@@ -132,8 +132,8 @@ export default async function AccountPage() {
         <Card.Header>
           <Card.Title fontSize="md">Organisations</Card.Title>
           <Card.Description>
-            Each organisation has its own database, storage and members. Nothing is shared
-            between them.
+            Each organisation has its own database, storage and members. Nothing is shared between
+            them.
           </Card.Description>
         </Card.Header>
         <Card.Body>

@@ -110,6 +110,13 @@ What was given up is model breadth — the allowlist is Anthropic-only, because 
 `af-south-1` offers. `ModelFactory` is the single seam if that changes, but the NAT
 question comes back with it.
 
+> **"Zero egress" still describes the VPC, and now needs one footnote.** Email cannot be
+> reached through an interface endpoint — Resend is not an AWS service — so
+> `NotificationsStack` runs three Lambda functions with **no VPC attachment at all**. The
+> VPC's egress is unchanged (`natGateways: 0`, isolated subnets with no internet route),
+> and §1.9 holds because those functions have no route _into_ the VPC either. The
+> boundary between them is an SQS queue. See §2.15.
+
 ### 2.2 Templates install on demand, not during provisioning
 
 The specification installed a template inside the provisioning workflow, which would have
@@ -266,6 +273,49 @@ a defaulted `workspace_id`; `0007` drops the defaults and re-keys the constraint
 one file breaks every insert and upsert at once, forcing the schema and several thousand
 lines of callers into a single unreviewable commit.
 
+### 2.15 Email leaves through a queue and a non-VPC Lambda
+
+The alternative was a NAT gateway, and it costs more than money: it would give **every**
+task in the isolated subnets general internet egress as a side effect of wanting to send
+an invitation. §2.1 declined a NAT for one feature; granting one for another would undo
+the reasoning rather than extend it.
+
+So a VPC task publishes to a standard SQS queue — the interface endpoint already exists —
+and `apps/email-sender`, deployed three times from one image with no VPC attachment,
+consumes it and calls the provider.
+
+The honest cost is stated once so nobody rediscovers it: **email is asynchronous only.**
+There is no send-and-await, no synchronous failure, and no way for a request handler to
+tell a user "we could not send that". A caller learns the outcome from `email-log` or not
+at all.
+
+Two consequences worth knowing before changing anything here:
+
+- **The notifications queue is standard, not FIFO.** Email has no ordering requirement,
+  and sharing the FIFO workflow queue would serialise every message behind record events
+  and couple delivery to the worker's health. At-least-once delivery is therefore a
+  certainty rather than an edge case, and the send log — keyed by `message_id` — is what
+  stops a redelivery becoming a second copy in somebody's inbox.
+- **Templates resolve at delivery, not at publish.** The queued message names a template
+  and carries variables; nothing is rendered until the sender picks it up. That is what
+  makes an edit take effect on the next email, including one already queued.
+
+### 2.16 `CustomEmailSender`, not `customMessage`
+
+`customMessage` only rewrites the body — **Cognito still does the sending**, so it keeps
+the built-in sender and its low daily cap, which is the entire thing this replaced. The
+two are not substitutes, and the cheaper-looking one changes nothing that matters.
+
+The trap is what `CustomEmailSender` requires. A user pool using it encrypts every
+one-time code with a KMS key and hands the Lambda **ciphertext**; there is no way to ask
+Cognito for plaintext. The function must therefore hold `kms:Decrypt` and do the decoding
+itself (`request.code` is base64-encoded ciphertext, not a code).
+
+That trigger sends **directly** rather than publishing, unlike everything else. It holds a
+decrypted one-time code, and enqueuing would widen that code's exposure from one
+function's memory to a queue with four days of retention, in exchange for nothing — it is
+already outside the VPC and can reach the provider itself.
+
 ---
 
 ## 3. Traps
@@ -322,6 +372,14 @@ that points somewhere else.
   Local ignores credentials entirely, so omit the fake ones and let the default provider
   chain supply a real profile.
 - **`apps/api` has no dotenv loader.** Variables must be exported into the environment.
+- **`local://user:password` secret references are honoured only in local mode.** They are
+  the one development shortcut selected by _data_ — a registry row's
+  `runtime_secret_arn` — rather than by this process's environment, so
+  `SecretsManagerCredentialsProvider` re-checks `BMSCORE_RUNTIME_MODE` on the read side
+  instead of trusting that only gated code ever writes such a row (§1.8). A test suite
+  that connects to the docker-compose Postgres therefore declares
+  `env: { BMSCORE_RUNTIME_MODE: 'local' }` in its `vitest.config.ts`; without it the
+  suite fails with a refusal rather than a connection error.
 
 ---
 
@@ -427,7 +485,11 @@ RESTRICT` so a non-empty one cannot be removed by hand either. Deliberate until 
 - TLS terminates at CloudFront; the ALB listens on plain HTTP. Add a domain and
   certificate, then move TLS to the ALB and restrict its security group to CloudFront's
   prefix list.
-- Cognito uses its built-in email sender, which is rate-limited and development-only.
+- ~~Cognito uses its built-in email sender, which is rate-limited and development-only.~~
+  Closed: replaced by a `CustomEmailSender` trigger rendering from `email-templates` and
+  sending through Resend (§2.16). **A Resend API key and a verified sending domain are
+  still needed** — until the provider secret is filled in, the sender logs what it would
+  have sent rather than sending it.
 - The deployer policy can delete tenant databases — correct for a sandbox, not for an
   account holding customer data.
 - The `dev` stage uses `DESTROY` removal policies. Any shared or production stage must use

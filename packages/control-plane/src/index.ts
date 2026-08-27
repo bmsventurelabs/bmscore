@@ -4,6 +4,7 @@ export * from './client.js';
 export * from './control-plane.js';
 export * from './repositories/organisations.repository.js';
 export * from './repositories/memberships.repository.js';
+export * from './repositories/users.repository.js';
 export * from './repositories/tenant-registry.repository.js';
 export * from './repositories/provisioning-jobs.repository.js';
 export * from './repositories/tenant-usage-daily.repository.js';

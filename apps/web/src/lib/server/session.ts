@@ -31,13 +31,16 @@ export interface Session {
    */
   workspaceKey?: string;
   /**
-   * The signed-in user's email, for display in the profile menu only.
+   * The signed-in user's email, remembered at sign-in.
    *
-   * The access token is a Cognito *access* token, which carries `sub` and `username`
-   * but not a verified email, and no API route returns the caller's own profile. So
-   * rather than add one, the email is remembered at sign-in the same way the
-   * organisation is — and with exactly as little authority. Nothing reads this to
-   * decide anything; it is a label.
+   * This was once the only thing the app knew about the person, because no API route
+   * returned the caller's own profile. `GET /api/me` now does, and this has been
+   * demoted to a **fast path**: `resolveProfile` prefers the real profile and falls
+   * back to this when the API cannot be reached, so a transient failure degrades the
+   * account menu to an email rather than to nothing.
+   *
+   * Its authority is unchanged, which is to say none. Nothing reads this to decide
+   * anything; it is a label.
    */
   email?: string;
 }

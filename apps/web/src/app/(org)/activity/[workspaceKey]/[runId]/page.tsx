@@ -1,22 +1,14 @@
 import type { Metadata } from 'next';
 import NextLink from 'next/link';
 import { notFound } from 'next/navigation';
-import {
-  Button,
-  Card,
-  Code,
-  DataList,
-  Flex,
-  Heading,
-  Stack,
-  Table,
-  Text,
-} from '@chakra-ui/react';
+import { Button, Card, Code, DataList, Flex, Heading, Stack, Table, Text } from '@chakra-ui/react';
 import { LuArrowLeft } from 'react-icons/lu';
 import { PageHeader } from '@/components/page-header';
 import { StatusBadge } from '@/components/status-badge';
 import { ApiRequestError, api } from '@/lib/server/api';
 import { resolveOrganisation } from '@/lib/server/organisation';
+import { resolveDirectory } from '@/lib/server/profile';
+import { labelFor } from '@/lib/people';
 
 export const metadata: Metadata = { title: 'Run · bmscore' };
 
@@ -51,6 +43,10 @@ export default async function RunDetailPage({
   }
 
   const { run, approvals, waits, agent_runs: agentRuns } = detail;
+  // Only fetched when there is somebody to name. An approvals table is the one place on
+  // this page that carries a user id.
+  const people =
+    approvals.length > 0 ? await resolveDirectory(session, selected.organisation_id) : {};
   const input = pretty(run.input);
   const output = pretty(run.output);
 
@@ -146,6 +142,7 @@ export default async function RunDetailPage({
                   <Table.ColumnHeader>Step</Table.ColumnHeader>
                   <Table.ColumnHeader>Title</Table.ColumnHeader>
                   <Table.ColumnHeader>Status</Table.ColumnHeader>
+                  <Table.ColumnHeader>Decided by</Table.ColumnHeader>
                   <Table.ColumnHeader>Decided</Table.ColumnHeader>
                 </Table.Row>
               </Table.Header>
@@ -158,6 +155,9 @@ export default async function RunDetailPage({
                     <Table.Cell>{approval.title}</Table.Cell>
                     <Table.Cell>
                       <StatusBadge status={approval.status} />
+                    </Table.Cell>
+                    <Table.Cell fontSize="sm">
+                      {approval.decided_by ? labelFor(people, approval.decided_by) : '—'}
                     </Table.Cell>
                     <Table.Cell fontSize="sm" color="fg.muted">
                       {when(approval.decided_at)}

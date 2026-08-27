@@ -7,6 +7,8 @@ import { Tooltip } from '@/components/ui/tooltip';
 import type { NavItem } from '@/components/nav-link';
 import { ApiRequestError, api } from '@/lib/server/api';
 import { resolveOrganisation } from '@/lib/server/organisation';
+import { resolveProfile } from '@/lib/server/profile';
+import { personLabel } from '@/lib/people';
 
 /**
  * The workspace shell — the inner of the app's two levels.
@@ -46,6 +48,7 @@ export default async function WorkspaceLayout({
   const { session, organisations, selected } = await resolveOrganisation(
     `/w/${encodeURIComponent(workspaceKey)}/data`,
   );
+  const profile = await resolveProfile(session);
 
   let workspaceName: string;
   try {
@@ -100,7 +103,7 @@ export default async function WorkspaceLayout({
         groups={navFor(workspaceKey)}
         organisations={organisations}
         selected={selected}
-        email={session.email ?? 'Signed in'}
+        person={{ name: personLabel(profile), email: profile.email }}
       />
       <AppMain>{children}</AppMain>
     </Flex>

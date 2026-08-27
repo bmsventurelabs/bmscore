@@ -19,6 +19,7 @@ import { fileRoutes } from './routes/files.js';
 import { organisationRoutes } from './routes/organisations.js';
 import { recordRoutes } from './routes/records.js';
 import { templateRoutes } from './routes/templates.js';
+import { userRoutes } from './routes/users.js';
 import { workspaceRoutes } from './routes/workspaces.js';
 
 export async function buildApp(context: AppContext): Promise<FastifyInstance> {
@@ -61,6 +62,7 @@ export async function buildApp(context: AppContext): Promise<FastifyInstance> {
     tenant_pools: context.connections.size,
   }));
 
+  await fastify.register(userRoutes(context), { prefix: '/api' });
   await fastify.register(organisationRoutes(context), { prefix: '/api' });
   await fastify.register(dashboardRoutes(context), { prefix: '/api' });
   await fastify.register(workspaceRoutes(context), { prefix: '/api' });

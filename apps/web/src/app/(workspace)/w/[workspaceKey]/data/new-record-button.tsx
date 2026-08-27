@@ -16,6 +16,7 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { isEditable } from '@/lib/fields';
+import type { PeopleIndex } from '@/lib/people';
 import type { FieldView, RecordFieldValue, RecordWriteValue } from '@/lib/server/api';
 import { FieldInput, toApiValue, type LinkOptions } from './field-input';
 import { createRecordAction } from './actions';
@@ -32,13 +33,14 @@ export function NewRecordButton({
   fields,
   workspaceKey,
   collectionKey,
-  members,
+  people,
   linkOptions,
 }: {
   fields: FieldView[];
   workspaceKey: string;
   collectionKey: string;
-  members: string[];
+  /** The organisation directory, id to name, for `user` fields and cells. */
+  people: PeopleIndex;
   linkOptions: LinkOptions;
 }) {
   const [open, setOpen] = useState(false);
@@ -110,7 +112,7 @@ export function NewRecordButton({
                 <FieldInput
                   field={field}
                   value={values[field.key] ?? null}
-                  members={members}
+                  people={people}
                   linkOptions={linkOptions}
                   disabled={pending}
                   onChange={(next) => setValues((current) => ({ ...current, [field.key]: next }))}

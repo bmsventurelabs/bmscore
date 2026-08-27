@@ -8,6 +8,7 @@ import { FormAlert } from '@/components/form-alert';
 import { ScrollFade, useHorizontalOverflow } from '@/components/scroll-fade';
 import { Checkbox } from '@/components/ui/checkbox';
 import { isSortable } from '@/lib/fields';
+import type { PeopleIndex } from '@/lib/people';
 import type { FieldView, RecordPage, RecordViewData } from '@/lib/server/api';
 import {
   nextPage,
@@ -29,7 +30,8 @@ interface RecordGridProps {
   basePath: string;
   workspaceKey: string;
   collectionKey: string;
-  members: string[];
+  /** The organisation directory, id to name, for `user` fields and cells. */
+  people: PeopleIndex;
   linkOptions: LinkOptions;
   /** Rendered into the header's trailing cell — the "add field" control. */
   addField: React.ReactNode;
@@ -49,7 +51,7 @@ export function RecordGrid({
   basePath,
   workspaceKey,
   collectionKey,
-  members,
+  people,
   linkOptions,
   addField,
 }: RecordGridProps) {
@@ -231,7 +233,11 @@ export function RecordGrid({
 
                     {fields.map((field) => (
                       <Table.Cell key={field.key} maxW="18rem">
-                        <CellValue field={field} value={row.fields[field.key] ?? null} />
+                        <CellValue
+                          field={field}
+                          value={row.fields[field.key] ?? null}
+                          people={people}
+                        />
                       </Table.Cell>
                     ))}
 
@@ -308,7 +314,7 @@ export function RecordGrid({
         fields={fields}
         workspaceKey={workspaceKey}
         collectionKey={collectionKey}
-        members={members}
+        people={people}
         linkOptions={linkOptions}
         onClose={() => setOpen(null)}
       />

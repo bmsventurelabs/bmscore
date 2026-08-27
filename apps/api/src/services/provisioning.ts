@@ -108,7 +108,7 @@ export async function startTenantProvisioning(
         // already running — so the remaining work is doable right here. See
         // `provision-shared-locally.ts` for why this is not the same situation as a
         // dedicated tenant.
-        await provisionSharedTenantLocally(context, result);
+        await provisionSharedTenantLocally(context, result, env);
         return undefined;
       }
 

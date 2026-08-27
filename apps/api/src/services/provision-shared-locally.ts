@@ -32,7 +32,7 @@ import {
   schemaVersionFrom,
   setupLangGraphPersistence,
 } from '@bmscore/tenant-db';
-import { tenantAppRole } from '@bmscore/shared';
+import { isLocalMode, tenantAppRole } from '@bmscore/shared';
 import type { AppContext } from '../context.js';
 
 const { Client } = pg;
@@ -47,7 +47,19 @@ function splitEndpoint(endpoint: string): [string, number] {
 export async function provisionSharedTenantLocally(
   context: AppContext,
   result: CreateOrganisationResult,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
+  // The caller already checks this. It is checked again here because the row this
+  // writes carries a password in `runtime_secret_arn`, and a write that only a caller
+  // stands between and a real registry is one refactor away from happening.
+  if (!isLocalMode(env)) {
+    throw new Error(
+      'provisionSharedTenantLocally is for local development only and requires ' +
+        'BMSCORE_RUNTIME_MODE=local. Deployed provisioning runs through Step Functions, ' +
+        'which writes a Secrets Manager ARN rather than literal credentials.',
+    );
+  }
+
   const { tenant } = result;
   if (!tenant.shared_cluster_id) {
     throw new Error('Tenant is on shared infrastructure but names no shared cluster');

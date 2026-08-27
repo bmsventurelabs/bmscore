@@ -53,7 +53,7 @@ export function buildWorkerContext(env: NodeJS.ProcessEnv = process.env): Worker
   const controlPlane = ControlPlane.fromEnv(env);
   const connections = new TenantConnectionManager({
     logger,
-    credentialsProvider: new SecretsManagerCredentialsProvider({ region }),
+    credentialsProvider: new SecretsManagerCredentialsProvider({ region, env }),
     ssl: local ? undefined : auroraTlsOptions(),
   });
 

@@ -197,24 +197,35 @@ Two things follow that surprise people:
 
 ## 5. The stacks
 
-Seven CDK stacks, one dependency direction:
+Eight CDK stacks, one dependency direction:
 
 ```text
 Network ──┬──> TenantProvisioning ──> SharedCompute ──> Observability
 ControlPlane ─┘                     ┌──┘
 Auth ───────────────────────────────┘
 Messaging ──────────────────────────┘
+
+ControlPlane ─┬─> Notifications ──> Auth   (the email tables, the custom sender, the KMS key)
+Messaging ────┘                            (and the users table, for PostConfirmation)
 ```
 
-| Stack                  | Holds                                                                                                                                 |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| **Network**            | VPC, isolated subnets, security groups, **and the ECS cluster**                                                                       |
-| **ControlPlane**       | Seven DynamoDB tables: organisations, memberships, tenant registry, provisioning jobs, usage, template installations, shared clusters |
-| **Auth**               | Cognito user pool and client                                                                                                          |
-| **Messaging**          | The FIFO workflow queue, its DLQ, the EventBridge schedule group and the role schedules assume                                        |
-| **TenantProvisioning** | Three Step Functions state machines — provision, install template, upgrade shared→dedicated — and the one-shot ECS task they run      |
-| **SharedCompute**      | ALB, CloudFront, the three Fargate services and their autoscaling                                                                     |
-| **Observability**      | Two dashboards, sixteen alarms, one SNS topic                                                                                         |
+| Stack                  | Holds                                                                                                                                           |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Network**            | VPC, isolated subnets, security groups, **and the ECS cluster**                                                                                 |
+| **ControlPlane**       | Eight DynamoDB tables: organisations, memberships, users, tenant registry, provisioning jobs, usage, template installations, shared clusters    |
+| **Auth**               | Cognito user pool and client, and the non-VPC PostConfirmation trigger that projects each new account into `users`                              |
+| **Messaging**          | The FIFO workflow queue and the standard notifications queue, both DLQs, the EventBridge schedule group and the role schedules assume           |
+| **Notifications**      | Outbound email: one image, three non-VPC Lambdas (queue consumer, Cognito custom sender, delivery webhook), the provider secret and the KMS key |
+| **TenantProvisioning** | Three Step Functions state machines — provision, install template, upgrade shared→dedicated — and the one-shot ECS task they run                |
+| **SharedCompute**      | ALB, CloudFront, the three Fargate services and their autoscaling                                                                               |
+| **Observability**      | Two dashboards, sixteen alarms, one SNS topic                                                                                                   |
+
+**Notifications is the one stack with internet egress, and it has no VPC attachment.**
+Every other compute in the platform runs `PRIVATE_ISOLATED` behind `natGateways: 0` and
+reaches AWS services through interface endpoints. Email cannot work that way — Resend is
+not an AWS service — so the boundary is a queue: a VPC task publishes, and a Lambda
+_outside_ the VPC consumes and sends. Invariant 9 survives because that Lambda has no
+route **into** the VPC either.
 
 The ECS cluster lives in **Network** rather than SharedCompute on purpose: tenant
 provisioning needs to run a task, and SharedCompute needs the provisioning state machine's

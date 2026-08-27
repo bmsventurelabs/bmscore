@@ -198,6 +198,35 @@ export interface OrganisationDetail {
   };
 }
 
+/**
+ * The signed-in user's own profile, from `GET /api/me`.
+ *
+ * `email` and `display_name` are nullable because the projection can lag Cognito —
+ * see the note on the API's `users` table. Every renderer therefore has to have an
+ * answer for "we do not know this person's name yet", which is why `personLabel`
+ * exists rather than each call site inventing its own fallback.
+ */
+export interface MeView {
+  user_id: string;
+  email: string | null;
+  display_name: string | null;
+  preferences: {
+    theme?: 'system' | 'light' | 'dark';
+    locale?: string;
+    timezone?: string;
+    date_format?: 'iso' | 'day_first' | 'month_first';
+  };
+}
+
+/** Somebody else in the same organisation, from the directory. */
+export interface DirectoryUserView {
+  user_id: string;
+  email: string | null;
+  display_name: string | null;
+  role: 'owner' | 'admin' | 'member';
+  joined_at: string;
+}
+
 export interface PlanView {
   key: string;
   name: string;
@@ -512,6 +541,28 @@ export interface WorkflowRunDetail {
 }
 
 export const api = {
+  /** The caller's own profile. Self-heals a missing projection row server-side. */
+  getMe: (session: Session) => apiFetch<{ user: MeView }>(session, '/api/me'),
+
+  updateMe: (
+    session: Session,
+    input: { display_name?: string; preferences?: MeView['preferences'] },
+  ) =>
+    apiFetch<{ user: MeView }>(session, '/api/me', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }),
+
+  /**
+   * Everyone in the organisation, so an id can be rendered as a person.
+   *
+   * Readable by any member, unlike `listWorkspaceMembers` — which is why this, not
+   * that, is what the `user` field picker offers: a `user` field holds an organisation
+   * member, and an ordinary member has to be able to pick one.
+   */
+  listOrganisationUsers: (session: Session, organisationId: string) =>
+    apiFetch<{ users: DirectoryUserView[] }>(session, `/api/organisations/${organisationId}/users`),
+
   listOrganisations: (session: Session) =>
     apiFetch<{ organisations: OrganisationSummary[] }>(session, '/api/organisations'),
 

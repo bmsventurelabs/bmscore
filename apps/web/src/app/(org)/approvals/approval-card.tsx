@@ -2,18 +2,11 @@
 
 import { useActionState } from 'react';
 import NextLink from 'next/link';
-import {
-  Button,
-  Card,
-  Flex,
-  Link as ChakraLink,
-  Stack,
-  Text,
-  Textarea,
-} from '@chakra-ui/react';
+import { Button, Card, Flex, Link as ChakraLink, Stack, Text, Textarea } from '@chakra-ui/react';
 import { LuCheck, LuX } from 'react-icons/lu';
 import { FormAlert } from '@/components/form-alert';
 import { StatusBadge } from '@/components/status-badge';
+import { isResolved, labelFor, type PeopleIndex } from '@/lib/people';
 import type { ApprovalView, WorkspaceSummary } from '@/lib/server/api';
 import { decideApprovalAction, type DecideApprovalState } from './actions';
 
@@ -28,9 +21,12 @@ import { decideApprovalAction, type DecideApprovalState } from './actions';
 export function ApprovalCard({
   approval,
   workspace,
+  people,
 }: {
   approval: ApprovalView;
   workspace: WorkspaceSummary;
+  /** The organisation directory, so the requester is a person rather than a `sub`. */
+  people: PeopleIndex;
 }) {
   const [state, formAction, pending] = useActionState<DecideApprovalState, FormData>(
     decideApprovalAction,
@@ -50,12 +46,22 @@ export function ApprovalCard({
               {approval.workflowKey ? ` · ${approval.workflowKey}` : ''}
               {approval.stepId ? ` · ${approval.stepId}` : ''}
             </Text>
+            {/* Who is waiting on this. An automation that parked itself has no
+                requester, so the line is omitted rather than shown as a dash — an
+                absent name and an unattributed one read very differently to whoever
+                has to make the decision. */}
+            {approval.requestedBy ? (
+              <Text
+                fontSize="xs"
+                color={isResolved(people, approval.requestedBy) ? 'fg.muted' : 'fg.subtle'}
+              >
+                Requested by {labelFor(people, approval.requestedBy)}
+              </Text>
+            ) : null}
           </Stack>
           <StatusBadge status={approval.status} />
         </Flex>
-        {approval.description ? (
-          <Card.Description>{approval.description}</Card.Description>
-        ) : null}
+        {approval.description ? <Card.Description>{approval.description}</Card.Description> : null}
       </Card.Header>
 
       <Card.Body>
@@ -63,8 +69,8 @@ export function ApprovalCard({
           {state.error ? <FormAlert>{state.error}</FormAlert> : null}
           {decided ? (
             <FormAlert status="success">
-              Decision recorded. The automation resumes in the background — it may take a
-              moment to show as continued.
+              Decision recorded. The automation resumes in the background — it may take a moment to
+              show as continued.
             </FormAlert>
           ) : (
             <form action={formAction}>

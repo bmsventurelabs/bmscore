@@ -130,18 +130,41 @@ const SIZING = {
  * on `dynamodb:GetItem`. Locally it worked, because DynamoDB Local ignores IAM
  * entirely — there is no environment short of AWS where that bug is visible.
  *
- * Keeping it as data means `control-plane-grants.test.ts` can assert it covers every
- * table `ControlPlaneTables` declares, so adding a table forces a decision about who
- * may read it instead of silently granting nobody.
+ * Keeping it as data means the compiler can assert it covers every table
+ * `ControlPlaneStack` declares — see `_GrantsAreComplete` below — so adding a table
+ * forces a decision about who may reach it instead of silently granting nobody.
  */
 export const GRANTED_CONTROL_PLANE_TABLES = [
   'organisations',
   'memberships',
+  'users',
   'tenantRegistry',
   'provisioningJobs',
   'tenantUsageDaily',
   'templateInstallations',
   'sharedClusters',
+] as const satisfies readonly ControlPlaneTableName[];
+
+/**
+ * Control-plane tables no application task may reach, and why.
+ *
+ * This list exists so that "nobody" is a *decision* rather than an omission. The check
+ * below demands every table appear in one list or the other, and without somewhere to
+ * record a deliberate refusal the only way to satisfy it would be to grant access that
+ * nothing needs.
+ *
+ * Both entries belong to email, and both are reached by `apps/email-sender` — a Lambda
+ * with **no VPC attachment**, granted directly in `MessagingStack`. An API task that
+ * could read them would gain nothing: it cannot send email (there is no egress), and it
+ * publishes to a queue instead. `email-log` in particular is a list of every address the
+ * platform has mailed, which is exactly the sort of thing worth not granting by reflex.
+ *
+ * Stage 4's settings UI will want to *edit* `email-templates`, and that is when the
+ * entry moves — with a route to justify it.
+ */
+export const UNGRANTED_CONTROL_PLANE_TABLES = [
+  'emailTemplates',
+  'emailLog',
 ] as const satisfies readonly ControlPlaneTableName[];
 
 /**
@@ -161,15 +184,15 @@ type ControlPlaneTableName = NonNullable<
  *
  * `satisfies` alone only checks that each entry is a real table; it says nothing about
  * the ones left out, which is precisely how `sharedClusters` went ungranted. This
- * resolves to `never` when the list is complete and to the missing name when it is not,
- * so the error names the table nobody granted.
+ * resolves to `never` when every table appears in one of the two lists above, and to the
+ * missing name when one does not — so the error names the table nobody decided about.
  */
-type UngrantedControlPlaneTables = Exclude<
+type UnplacedControlPlaneTables = Exclude<
   ControlPlaneTableName,
-  (typeof GRANTED_CONTROL_PLANE_TABLES)[number]
+  (typeof GRANTED_CONTROL_PLANE_TABLES)[number] | (typeof UNGRANTED_CONTROL_PLANE_TABLES)[number]
 >;
-type EveryControlPlaneTableIsGranted<T extends never> = T;
-export type _GrantsAreComplete = EveryControlPlaneTableIsGranted<UngrantedControlPlaneTables>;
+type EveryControlPlaneTableIsPlaced<T extends never> = T;
+export type _GrantsAreComplete = EveryControlPlaneTableIsPlaced<UnplacedControlPlaneTables>;
 
 export class SharedComputeStack extends Stack {
   readonly distribution: cloudfront.Distribution;

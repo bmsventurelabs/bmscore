@@ -66,9 +66,23 @@ const MAX_RECEIVE_COUNT = 5;
  */
 const VISIBILITY_TIMEOUT = Duration.minutes(5);
 
+/**
+ * How long the email sender has to render a template, call the provider and write the
+ * log.
+ *
+ * Comfortably above the provider client's own 10-second timeout, so a hung provider
+ * fails on our terms and is redelivered, rather than the message going invisible until
+ * SQS decides for us. Nothing like the workflow queue's five minutes, because nothing
+ * here calls a model.
+ */
+const NOTIFICATION_VISIBILITY_TIMEOUT = Duration.seconds(60);
+
 export class MessagingStack extends Stack {
   readonly workflowQueue: sqs.Queue;
   readonly workflowDlq: sqs.Queue;
+  /** Outbound email. Standard, not FIFO — see the queue itself for why. */
+  readonly notificationsQueue: sqs.Queue;
+  readonly notificationsDlq: sqs.Queue;
   readonly scheduleGroup: scheduler.CfnScheduleGroup;
   readonly scheduleGroupName: string;
   /** The role EventBridge Scheduler assumes to put a message on the queue. */
@@ -99,6 +113,42 @@ export class MessagingStack extends Stack {
       removalPolicy: config.removalPolicy,
     });
 
+    // ---------------------------------------------------------------------
+    // Notifications — outbound email
+    // ---------------------------------------------------------------------
+    //
+    // A second queue rather than a second message type on the first one, and
+    // **standard rather than FIFO**. Three reasons, and none of them is preference:
+    //
+    //   - Email has no ordering requirement. The FIFO queue's whole justification is
+    //     that a single record's history must not be reordered; two unrelated emails
+    //     have no such relationship.
+    //   - A FIFO queue delivers one message group at a time. Sharing the workflow
+    //     queue would serialise every email behind record events, so a backlog of
+    //     record changes would delay an invitation for no reason.
+    //   - It would couple email delivery to the worker's health. The consumer here is
+    //     a Lambda outside the VPC; the workflow queue's consumer is a Fargate task
+    //     inside it. They must be able to fail independently.
+    //
+    // Deduplication moves to the sender, which a standard queue's at-least-once
+    // delivery requires: the send log is keyed by `message_id`, and a message already
+    // marked `sent` is skipped rather than mailed twice.
+    this.notificationsDlq = new sqs.Queue(this, 'NotificationsDlq', {
+      queueName: `bmscore-${config.stage}-notifications-dlq`,
+      retentionPeriod: Duration.days(14),
+      enforceSSL: true,
+      removalPolicy: config.removalPolicy,
+    });
+
+    this.notificationsQueue = new sqs.Queue(this, 'NotificationsQueue', {
+      queueName: `bmscore-${config.stage}-notifications`,
+      visibilityTimeout: NOTIFICATION_VISIBILITY_TIMEOUT,
+      retentionPeriod: Duration.days(4),
+      enforceSSL: true,
+      deadLetterQueue: { queue: this.notificationsDlq, maxReceiveCount: MAX_RECEIVE_COUNT },
+      removalPolicy: config.removalPolicy,
+    });
+
     // A group per stage keeps dev schedules from being listed, or deleted, alongside
     // any other stage's.
     this.scheduleGroupName = `bmscore-${config.stage}-workflows`;
@@ -121,6 +171,8 @@ export class MessagingStack extends Stack {
     });
     this.workflowQueue.grantSendMessages(this.schedulerExecutionRole);
 
+    new CfnOutput(this, 'NotificationsQueueUrl', { value: this.notificationsQueue.queueUrl });
+    new CfnOutput(this, 'NotificationsDlqUrl', { value: this.notificationsDlq.queueUrl });
     new CfnOutput(this, 'WorkflowQueueUrl', { value: this.workflowQueue.queueUrl });
     new CfnOutput(this, 'WorkflowDlqUrl', { value: this.workflowDlq.queueUrl });
     new CfnOutput(this, 'ScheduleGroupName', { value: this.scheduleGroupName });

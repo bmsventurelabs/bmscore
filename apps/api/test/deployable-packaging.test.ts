@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 const WORKSPACE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 /** Every app with a Dockerfile is shipped as its own image and must stand alone. */
-const DEPLOYABLE = ['api', 'web', 'worker', 'provisioning-task'];
+const DEPLOYABLE = ['api', 'web', 'worker', 'provisioning-task', 'email-sender'];
 
 function sourceFiles(dir: string): string[] {
   const found: string[] = [];
@@ -74,19 +74,47 @@ function isPackageSpecifier(specifier: string): boolean {
   return true;
 }
 
-/** Bare module specifiers, reduced to the package name a resolver would look up. */
+/**
+ * Bare module specifiers that survive compilation, reduced to the package name a
+ * resolver would look up.
+ *
+ * **`import type` is excluded**, and that exclusion is about what this file is for
+ * rather than about tidiness. A type-only import is erased by `tsc` and never appears in
+ * the emitted JavaScript, so it cannot produce the `ERR_MODULE_NOT_FOUND` this test
+ * exists to prevent — there is nothing at runtime for pnpm to have failed to install.
+ *
+ * The distinction became load-bearing with `apps/email-sender`, which imports Lambda's
+ * event shapes from `aws-lambda`. That package is **types only**: `@types/aws-lambda`
+ * provides it, there is no runtime package of that name at all, and declaring one to
+ * satisfy this check would mean adding a dependency that does not exist.
+ *
+ * A value import of the same specifier is still caught, which is the property worth
+ * keeping: erring toward a false positive is a one-line fix, and a false negative is a
+ * container that will not start.
+ */
 function importedPackages(files: readonly string[]): Set<string> {
   const packages = new Set<string>();
-  const pattern = /(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g;
+  // The optional `type` keyword is what does the work here: `import type {` and
+  // `export type {` are matched and skipped, while a plain `import {` is not.
+  const pattern = /(?:^|[\s;])(?:import|export)\s+(type\s+)?[^'"]*?from\s*['"]([^'"]+)['"]/gm;
+  // Dynamic `import('x')` and bare `import 'x'` have no `from`, and neither can be
+  // type-only, so they are matched separately and always count.
+  const sideEffectPattern = /import\s*\(?\s*['"]([^'"]+)['"]/g;
+
+  const add = (specifier: string) => {
+    if (!isPackageSpecifier(specifier)) return;
+    const parts = specifier.split('/');
+    packages.add(specifier.startsWith('@') ? `${parts[0]!}/${parts[1]!}` : parts[0]!);
+  };
 
   for (const file of files) {
     const source = readFileSync(file, 'utf8');
+
     for (const match of source.matchAll(pattern)) {
-      const specifier = match[1]!;
-      if (!isPackageSpecifier(specifier)) continue;
-      const parts = specifier.split('/');
-      packages.add(specifier.startsWith('@') ? `${parts[0]!}/${parts[1]!}` : parts[0]!);
+      if (match[1]) continue; // `import type` / `export type` — erased at compile time.
+      add(match[2]!);
     }
+    for (const match of source.matchAll(sideEffectPattern)) add(match[1]!);
   }
   return packages;
 }

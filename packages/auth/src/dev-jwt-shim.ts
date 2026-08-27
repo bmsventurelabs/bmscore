@@ -15,6 +15,7 @@
 import { SignJWT, jwtVerify, generateKeyPair, exportJWK, importJWK, type JWK } from 'jose';
 import { UnauthorizedError, isLocalMode } from '@bmscore/shared';
 import type { AuthenticatedUser, TokenVerifier } from './types.js';
+import type { CognitoUserProfile, UserProfileClient } from './user-profile-client.js';
 
 const ALGORITHM = 'RS256';
 export const DEV_ISSUER = 'https://local.bmscore.invalid/dev-user-pool';
@@ -105,5 +106,55 @@ export class DevTokenVerifier implements TokenVerifier {
         reason: (error as Error).message,
       });
     }
+  }
+}
+
+/**
+ * Stands in for Cognito's self-service profile API when there is no Cognito.
+ *
+ * Local development has no user pool at all — that is the whole point of the shim above
+ * — so `CognitoUserProfileClient` fails every call with a 401 that reads like an expired
+ * token and is nothing of the sort. Without this, `PATCH /api/me` cannot set a display
+ * name locally, which makes the one route Stage 5's profile screen is built on
+ * untestable outside AWS.
+ *
+ * What it stands in for, it drops: **the display name is written only to the
+ * projection**, because locally the projection is the only store there is. That is a
+ * real difference from production, where Cognito is the source of truth and the
+ * projection follows it — so a local run cannot prove the ordering in `PATCH /api/me`.
+ * The route test does that instead, with a stub that records both writes.
+ *
+ * Same safety as the rest of this file: construction hard-fails outside local mode, so
+ * a deployed task cannot silently stop writing to Cognito.
+ */
+export class DevUserProfileClient implements UserProfileClient {
+  constructor(
+    private readonly publicJwk: JWK,
+    env: NodeJS.ProcessEnv = process.env,
+  ) {
+    assertLocalMode(env);
+  }
+
+  /**
+   * The token's own claims, verified again rather than merely decoded.
+   *
+   * The auth plugin has already verified this exact token before any handler runs, so
+   * re-verifying proves nothing new — but it costs a signature check and means this
+   * class cannot be turned into a "decode any JWT" helper by a later caller who does
+   * not know that.
+   */
+  async getProfile(accessToken: string): Promise<CognitoUserProfile> {
+    const user = await new DevTokenVerifier(this.publicJwk).verify(accessToken);
+    return {
+      userId: user.userId,
+      ...(user.email ? { email: user.email } : {}),
+      // A dev token carries no `name` claim, so there is never a display name to
+      // recover here — locally, the projection is where a name comes from.
+    };
+  }
+
+  /** A no-op. The route writes the projection immediately afterwards, which is the store. */
+  async setDisplayName(): Promise<void> {
+    return Promise.resolve();
   }
 }

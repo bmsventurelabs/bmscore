@@ -12,7 +12,8 @@ interface AppSidebarProps {
   groups: { title?: string; items: NavItem[] }[];
   organisations: OrganisationSummary[];
   selected: OrganisationSummary;
-  email: string;
+  /** The signed-in person, as the profile menu should name them. */
+  person: { name: string; email: string | null };
   /**
    * Icons only, with labels in tooltips.
    *
@@ -44,7 +45,7 @@ export function AppSidebar({
   groups,
   organisations,
   selected,
-  email,
+  person,
   collapsed = false,
 }: AppSidebarProps) {
   return (
@@ -103,7 +104,8 @@ export function AppSidebar({
       <Box px={2} py={2} borderTopWidth="1px" borderColor="border">
         <ProfileMenu
           collapsed={collapsed}
-          email={email}
+          name={person.name}
+          email={person.email}
           organisationName={selected.name}
           role={selected.role}
           organisations={organisations.map((organisation) => ({

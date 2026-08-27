@@ -22,6 +22,19 @@ declare module 'fastify' {
   }
 }
 
+/**
+ * The raw access token from the Authorization header.
+ *
+ * Exported because the self-service Cognito calls behind `/api/me` are authorised by
+ * the caller's own token rather than by the task's IAM identity — so a handler
+ * genuinely needs the token itself, not only the identity it proved. Re-read from the
+ * header rather than stashed on the request: one copy of a credential is enough, and
+ * Fastify's logger already redacts this header.
+ */
+export function accessTokenOf(request: FastifyRequest): string {
+  return bearerToken(request);
+}
+
 function bearerToken(request: FastifyRequest): string {
   const header = request.headers.authorization;
   if (!header) throw new UnauthorizedError('Missing Authorization header');

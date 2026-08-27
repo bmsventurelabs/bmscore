@@ -14,6 +14,7 @@ import {
   DrawerTitle,
 } from '@/components/ui/drawer';
 import { isEditable } from '@/lib/fields';
+import type { PeopleIndex } from '@/lib/people';
 import type {
   FieldView,
   RecordFieldValue,
@@ -28,7 +29,8 @@ interface RecordDrawerProps {
   fields: FieldView[];
   workspaceKey: string;
   collectionKey: string;
-  members: string[];
+  /** The organisation directory, id to name, for `user` fields and cells. */
+  people: PeopleIndex;
   linkOptions: LinkOptions;
   onClose: () => void;
 }
@@ -50,7 +52,7 @@ export function RecordDrawer({
   fields,
   workspaceKey,
   collectionKey,
-  members,
+  people,
   linkOptions,
   onClose,
 }: RecordDrawerProps) {
@@ -166,7 +168,7 @@ export function RecordDrawer({
                   <FieldInput
                     field={field}
                     value={valueOf(field)}
-                    members={members}
+                    people={people}
                     linkOptions={linkOptions}
                     disabled={pending || !isEditable(field.type)}
                     onChange={(next) => {

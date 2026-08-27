@@ -19,6 +19,7 @@ import type {
   RecordFieldValue,
   RecordWriteValue,
 } from '@/lib/server/api';
+import { labelFor, type PeopleIndex } from '@/lib/people';
 
 /** Candidate records for a relationship field, keyed by the field it belongs to. */
 export type LinkOptions = Record<string, LinkedRecord[]>;
@@ -27,8 +28,11 @@ interface FieldInputProps {
   field: FieldView;
   value: RecordFieldValue;
   onChange: (value: RecordFieldValue) => void;
-  /** Workspace members, for `user` fields. Empty when the caller may not list them. */
-  members: string[];
+  /**
+   * The organisation directory, for `user` fields — id to name, in the order the API
+   * sorted it. Empty only if the directory itself could not be read.
+   */
+  people: PeopleIndex;
   linkOptions: LinkOptions;
   disabled?: boolean;
 }
@@ -49,7 +53,7 @@ export function FieldInput({
   field,
   value,
   onChange,
-  members,
+  people,
   linkOptions,
   disabled,
 }: FieldInputProps) {
@@ -141,33 +145,46 @@ export function FieldInput({
       );
     }
 
-    case 'user':
-      // Members can only be listed by a workspace admin. Everyone else gets a plain
-      // box — the API checks the id against the organisation's memberships either way,
-      // so a stranger is refused rather than quietly stored.
-      return members.length > 0 ? (
+    case 'user': {
+      // The organisation directory, readable by any member — so this is a picker of
+      // names for everyone, not only for a workspace admin as it was when the options
+      // came from the workspace member list. The API still checks the chosen id against
+      // the organisation's memberships, so a stranger is refused either way.
+      const candidates = Object.keys(people);
+      const current = typeof value === 'string' ? value : '';
+
+      return candidates.length > 0 ? (
         <NativeSelect.Root disabled={disabled}>
           <NativeSelect.Field
-            value={typeof value === 'string' ? value : ''}
+            value={current}
             onChange={(event) => onChange(event.target.value === '' ? null : event.target.value)}
           >
             <option value="">—</option>
-            {members.map((member) => (
-              <option key={member} value={member}>
-                {member}
+            {/* A value already on the record whose owner has left the organisation is
+                not in the directory. Listing it keeps the select from silently
+                re-pointing the field at whoever happens to sort first. */}
+            {current && !candidates.includes(current) ? (
+              <option value={current}>{current}</option>
+            ) : null}
+            {candidates.map((userId) => (
+              <option key={userId} value={userId}>
+                {labelFor(people, userId)}
               </option>
             ))}
           </NativeSelect.Field>
           <NativeSelect.Indicator />
         </NativeSelect.Root>
       ) : (
+        // Only reachable when the directory could not be read at all. A plain box still
+        // lets the record be saved, and the API validates whatever is typed.
         <Input
           disabled={disabled}
           placeholder="User id"
-          value={typeof value === 'string' ? value : ''}
+          value={current}
           onChange={(event) => onChange(event.target.value === '' ? null : event.target.value)}
         />
       );
+    }
 
     case 'relationship': {
       const linked = Array.isArray(value) ? (value as LinkedRecord[]) : [];

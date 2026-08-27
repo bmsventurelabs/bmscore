@@ -2,6 +2,7 @@
 
 import { Badge, Flex, Icon, Text } from '@chakra-ui/react';
 import { LuCheck, LuLink, LuPaperclip, LuUser, LuX } from 'react-icons/lu';
+import { isResolved, labelFor, type PeopleIndex } from '@/lib/people';
 import type { AttachedFile, FieldView, LinkedRecord, RecordFieldValue } from '@/lib/server/api';
 
 /**
@@ -12,7 +13,19 @@ import type { AttachedFile, FieldView, LinkedRecord, RecordFieldValue } from '@/
  * arrive already hydrated with the list — one query per relationship field and one for
  * all file fields, not one per row — so nothing here needs to fetch.
  */
-export function CellValue({ field, value }: { field: FieldView; value: RecordFieldValue }) {
+export function CellValue({
+  field,
+  value,
+  people = {},
+}: {
+  field: FieldView;
+  value: RecordFieldValue;
+  /**
+   * The organisation directory, already resolved. Passed down rather than fetched so a
+   * page of 200 rows costs one directory request, not one per `user` cell.
+   */
+  people?: PeopleIndex;
+}) {
   if (value === null || value === undefined || value === '') {
     return (
       <Text as="span" color="fg.subtle" fontSize="sm">
@@ -65,17 +78,30 @@ export function CellValue({ field, value }: { field: FieldView; value: RecordFie
         </Text>
       );
 
-    case 'user':
+    case 'user': {
+      // A `user` field holds a Cognito `sub`, which is meaningless to read. The
+      // directory turns it into a name; when it cannot — the person has left the
+      // organisation, so there is no membership row left to name them by — the id is
+      // shown muted rather than replaced by a placeholder that claims more than we know.
+      const userId = String(value);
+      const known = isResolved(people, userId);
       return (
         <Flex as="span" align="center" gap={1.5} minW={0}>
           <Icon asChild boxSize={3.5} color="fg.muted">
             <LuUser />
           </Icon>
-          <Text as="span" fontSize="sm" truncate>
-            {String(value)}
+          <Text
+            as="span"
+            fontSize="sm"
+            truncate
+            color={known ? undefined : 'fg.subtle'}
+            title={known ? undefined : 'No longer a member of this organisation'}
+          >
+            {labelFor(people, userId)}
           </Text>
         </Flex>
       );
+    }
 
     case 'relationship': {
       const links = Array.isArray(value) ? (value as LinkedRecord[]) : [];

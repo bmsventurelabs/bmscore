@@ -1,0 +1,21 @@
+{
+  "name": "@bmscore/email-sender",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/sqs.js",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --force"
+  },
+  "dependencies": {
+    "@aws-sdk/client-kms": "^3.1116.0",
+    "@aws-sdk/client-secrets-manager": "^3.1116.0",
+    "@bmscore/notifications": "workspace:*",
+    "@bmscore/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.161",
+    "vitest": "^4.1.11"
+  }
+}

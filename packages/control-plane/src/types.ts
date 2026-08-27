@@ -45,6 +45,68 @@ export const MembershipSchema = z.object({
 export type Membership = z.infer<typeof MembershipSchema>;
 
 // ---------------------------------------------------------------------------
+// users — the identity projection
+// ---------------------------------------------------------------------------
+
+/**
+ * Per-user settings. Every field optional, and absence means "the client decides".
+ *
+ * Stored here rather than in Cognito because these are the platform's own settings, not
+ * identity: Cognito owns what proves who you are (email, password, MFA), and a custom
+ * attribute per preference would need a user-pool schema change — which is one-way, as
+ * Cognito custom attributes can never be removed — every time a new one is wanted.
+ *
+ * Nothing reads these yet. They are written by `PATCH /api/me` and are where Stage 5's
+ * appearance and locale controls put their answers; declaring the shape now is what
+ * stops that stage from being a schema change as well as a UI one.
+ */
+export const UserPreferencesSchema = z
+  .object({
+    theme: z.enum(['system', 'light', 'dark']).optional(),
+    /** BCP 47, e.g. `en-ZA`. */
+    locale: z.string().min(2).max(35).optional(),
+    /** IANA zone, e.g. `Africa/Johannesburg`. */
+    timezone: z.string().min(1).max(64).optional(),
+    date_format: z.enum(['iso', 'day_first', 'month_first']).optional(),
+  })
+  .strict();
+export type UserPreferences = z.infer<typeof UserPreferencesSchema>;
+
+/**
+ * Table `users`: PK `user_id`, GSI `by-email`.
+ *
+ * A **projection** of Cognito, not a second source of truth. Cognito remains the only
+ * place a credential lives (plan.md line 368); this holds the parts of a person that
+ * have to be readable to render a screen — a display name beside an audit row, a member
+ * list, a `user` field cell — without every such render becoming an `AdminGetUser`.
+ *
+ * That distinction decides the write paths. A PostConfirmation trigger writes the row at
+ * registration, and `PATCH /api/me` writes Cognito first and this second, so the
+ * projection can only ever lag; it can never hold a name Cognito rejected. Reading a
+ * stale display name is a cosmetic fault. Treating this table as authorisation would not
+ * be, which is why it holds no role and no organisation — those live in `memberships`
+ * and are the only thing §1.3 lets turn an id into access.
+ *
+ * `email` is duplicated from `memberships` deliberately: that copy is per organisation
+ * and written at join time, this one is per person and follows the account.
+ */
+export const UserProfileSchema = z.object({
+  /** Cognito `sub`, the same identifier `memberships` partitions on. */
+  user_id: z.string().min(1),
+  email: z.string().email(),
+  /**
+   * Cognito's `name` standard attribute, which the register form has always collected
+   * and nothing has ever been able to read back. Optional because a user created by any
+   * path that does not ask for one still has to have a row.
+   */
+  display_name: z.string().min(1).max(120).optional(),
+  preferences: UserPreferencesSchema.default({}),
+  created_at: IsoDateSchema,
+  updated_at: IsoDateSchema,
+});
+export type UserProfile = z.infer<typeof UserProfileSchema>;
+
+// ---------------------------------------------------------------------------
 // tenant_registry
 // ---------------------------------------------------------------------------
 

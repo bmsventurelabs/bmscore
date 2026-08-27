@@ -17,6 +17,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "^3.1116.0",
     "@bmscore/control-plane": "workspace:*",
     "@bmscore/shared": "workspace:*",
     "aws-jwt-verify": "^5.2.1",

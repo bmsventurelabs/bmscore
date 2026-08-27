@@ -43,6 +43,13 @@ import {
 } from '@bmscore/tenant-db';
 import { generateDevKeyPair, DevTokenIssuer, type DevKeyPair } from '@bmscore/auth';
 import {
+  EmailTemplatesRepository,
+  createEmailDocumentClient,
+  listEmailTemplateDefinitions,
+  resolveEmailTableNames,
+  toEmailTemplate,
+} from '@bmscore/notifications';
+import {
   boundQueryable,
   CreateCollectionSchema,
   MetadataCache,
@@ -50,7 +57,7 @@ import {
 } from '@bmscore/records';
 import { SecretsManagerCredentialsProvider, TenantConnectionManager } from '@bmscore/tenant-db';
 import { toTenantRuntime } from '@bmscore/tenant-runtime';
-import { createWorkspace, grantShare, resolveSystemScope } from '@bmscore/workspaces';
+import { createWorkspace, grantShare, putMember, resolveSystemScope } from '@bmscore/workspaces';
 import { createLogger, newId, tenantAppRole, tenantDatabaseName } from '@bmscore/shared';
 
 const logger = createLogger({ service: 'dev-seed' });
@@ -100,10 +107,25 @@ const PG_SUPERUSER = process.env.DEV_PG_USER ?? 'bmscore';
 const PG_PASSWORD = process.env.DEV_PG_PASSWORD ?? 'bmscore_local';
 const PG_ADMIN_DB = process.env.DEV_PG_DATABASE ?? 'bmscore_dev';
 
-interface Fixture {
-  organisationName: string;
+/** One seeded person: the identity projection, and how they appear in a member list. */
+interface FixtureUser {
   userId: string;
   email: string;
+  displayName: string;
+}
+
+interface Fixture {
+  organisationName: string;
+  owner: FixtureUser;
+  /**
+   * A colleague, so every screen that renders a person has more than one to render.
+   *
+   * Without a second member the directory has one row, which is the caller's own — and
+   * a `user` field picker with a single option cannot distinguish "resolves names
+   * correctly" from "happens to be showing me myself". Seeded as a `member` rather than
+   * a second owner because that is also the role that exercises the narrower paths.
+   */
+  colleague: FixtureUser;
   planKey: PlanKey;
   /** Seed a second workspace, a same-keyed collection in it, and a share back. */
   secondWorkspace?: boolean;
@@ -122,8 +144,8 @@ interface Fixture {
 const FIXTURES: Fixture[] = [
   {
     organisationName: 'Northwind Facilities',
-    userId: 'dev-user-a',
-    email: 'a@example.test',
+    owner: { userId: 'dev-user-a', email: 'a@example.test', displayName: 'Ayanda Ntuli' },
+    colleague: { userId: 'dev-user-a2', email: 'a2@example.test', displayName: 'Riaan de Wet' },
     planKey: 'pro',
     // Only the `pro` fixture gets a second workspace, and that is itself the point:
     // `trial` allows exactly one, so seeding both would have quietly hidden the plan cap.
@@ -131,8 +153,8 @@ const FIXTURES: Fixture[] = [
   },
   {
     organisationName: 'Karoo Logistics',
-    userId: 'dev-user-b',
-    email: 'b@example.test',
+    owner: { userId: 'dev-user-b', email: 'b@example.test', displayName: 'Bongi Khumalo' },
+    colleague: { userId: 'dev-user-b2', email: 'b2@example.test', displayName: 'Thandi Mokoena' },
     planKey: 'trial',
   },
 ];
@@ -237,6 +259,37 @@ async function seedSecondWorkspace(
   }
 }
 
+/**
+ * Lets the seeded colleague actually enter the default workspace.
+ *
+ * Organisation `owner`/`admin` are implicitly admin in every workspace, so the owner
+ * fixture needs nothing. A plain `member` does not get that escape hatch — by design,
+ * `resolveWorkspaceAccess` requires an explicit `core.workspace_members` row — so
+ * without this the colleague can be *named* everywhere and can open nothing, which is a
+ * fixture that only half exists. There is still no UI for workspace membership (§5), so
+ * this is the only way one gets written locally.
+ */
+async function seedWorkspaceMembership(
+  entry: TenantRegistryEntry,
+  person: FixtureUser,
+  actorId: string,
+): Promise<void> {
+  const runtime = toTenantRuntime(entry);
+  const connections = new TenantConnectionManager({
+    credentialsProvider: new SecretsManagerCredentialsProvider(),
+    maxConnectionsPerPool: 2,
+  });
+
+  try {
+    const db = boundQueryable(connections, runtime);
+    const scope = await resolveSystemScope(db, runtime);
+    // Upsert — re-seeding must converge rather than fail on the row it wrote last time.
+    await putMember(db, scope.workspaceId, person.userId, 'member', { actorId });
+  } finally {
+    await connections.drain();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // DynamoDB Local: create the control-plane tables CDK would create in AWS.
 // ---------------------------------------------------------------------------
@@ -289,6 +342,23 @@ async function ensureControlPlaneTables(): Promise<void> {
           { AttributeName: 'organisation_id', KeyType: 'HASH' },
           { AttributeName: 'user_id', KeyType: 'RANGE' },
         ],
+        Projection: { ProjectionType: 'ALL' },
+      },
+    ],
+  });
+
+  await ensureTable(client, {
+    TableName: tables.users,
+    BillingMode: PAY,
+    AttributeDefinitions: [
+      { AttributeName: 'user_id', AttributeType: S },
+      { AttributeName: 'email', AttributeType: S },
+    ],
+    KeySchema: [{ AttributeName: 'user_id', KeyType: 'HASH' }],
+    GlobalSecondaryIndexes: [
+      {
+        IndexName: 'by-email',
+        KeySchema: [{ AttributeName: 'email', KeyType: 'HASH' }],
         Projection: { ProjectionType: 'ALL' },
       },
     ],
@@ -355,7 +425,59 @@ async function ensureControlPlaneTables(): Promise<void> {
     KeySchema: [{ AttributeName: 'shared_cluster_id', KeyType: 'HASH' }],
   });
 
+  const emailTables = resolveEmailTableNames();
+
+  await ensureTable(client, {
+    TableName: emailTables.emailTemplates,
+    BillingMode: PAY,
+    AttributeDefinitions: [{ AttributeName: 'template_key', AttributeType: S }],
+    KeySchema: [{ AttributeName: 'template_key', KeyType: 'HASH' }],
+  });
+
+  await ensureTable(client, {
+    TableName: emailTables.emailLog,
+    BillingMode: PAY,
+    AttributeDefinitions: [
+      { AttributeName: 'message_id', AttributeType: S },
+      { AttributeName: 'provider_message_id', AttributeType: S },
+    ],
+    KeySchema: [{ AttributeName: 'message_id', KeyType: 'HASH' }],
+    GlobalSecondaryIndexes: [
+      {
+        IndexName: 'by-provider-id',
+        KeySchema: [{ AttributeName: 'provider_message_id', KeyType: 'HASH' }],
+        Projection: { ProjectionType: 'ALL' },
+      },
+    ],
+  });
+
   client.destroy();
+}
+
+/**
+ * Writes the shipped email templates into the local table.
+ *
+ * The same thing `pnpm email:seed-templates` does against a deployed stage, run here so
+ * local development has rows to *edit* — which is the only way to see the property this
+ * stage is built on, that changing a row changes the next email sent. With no rows the
+ * sender silently falls back to the code defaults and looks identical.
+ *
+ * Overwrites on every re-seed, deliberately: `dev-seed-tenant` converges on known
+ * fixtures rather than preserving whatever a previous run left behind, and an edited
+ * local template is a thing you were experimenting with, not work you care about.
+ */
+async function seedEmailTemplates(now: string): Promise<void> {
+  const tables = resolveEmailTableNames();
+  const repository = new EmailTemplatesRepository(
+    createEmailDocumentClient(),
+    tables.emailTemplates,
+  );
+
+  for (const definition of listEmailTemplateDefinitions()) {
+    await repository.put(toEmailTemplate(definition, now));
+  }
+
+  logger.info('seeded email templates', { count: listEmailTemplateDefinitions().length });
 }
 
 /**
@@ -499,6 +621,7 @@ async function main(): Promise<void> {
   const now = new Date().toISOString();
 
   await ensureLocalSharedCluster(controlPlane, now);
+  await seedEmailTemplates(now);
 
   const keys = await loadOrCreateDevKeys();
   const issuer = new DevTokenIssuer(keys);
@@ -508,7 +631,7 @@ async function main(): Promise<void> {
 
   for (const fixture of FIXTURES) {
     const organisationId =
-      previous.find((entry) => entry.userId === fixture.userId)?.organisationId ?? newId();
+      previous.find((entry) => entry.userId === fixture.owner.userId)?.organisationId ?? newId();
     const databaseName = tenantDatabaseName(organisationId);
     // The same derivation the AWS path uses, so a role name that would collide on a
     // shared cluster collides here too rather than only in production.
@@ -536,19 +659,29 @@ async function main(): Promise<void> {
     const organisation: Organisation = {
       organisation_id: organisationId,
       name: fixture.organisationName,
-      created_by: fixture.userId,
+      created_by: fixture.owner.userId,
       created_at: now,
       updated_at: now,
     };
 
-    const membership: Membership = {
-      user_id: fixture.userId,
-      organisation_id: organisationId,
-      role: 'owner',
-      email: fixture.email,
-      created_at: now,
-      updated_at: now,
-    };
+    const memberships: Membership[] = [
+      {
+        user_id: fixture.owner.userId,
+        organisation_id: organisationId,
+        role: 'owner',
+        email: fixture.owner.email,
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        user_id: fixture.colleague.userId,
+        organisation_id: organisationId,
+        role: 'member',
+        email: fixture.colleague.email,
+        created_at: now,
+        updated_at: now,
+      },
+    ];
 
     const tenant: TenantRegistryEntry = {
       // Stable across re-seeds so the connection manager's cache key does not churn.
@@ -577,22 +710,42 @@ async function main(): Promise<void> {
     };
 
     await controlPlane.organisations.put(organisation);
-    await controlPlane.memberships.put(membership);
+    for (const membership of memberships) await controlPlane.memberships.put(membership);
+
+    // The identity projection the PostConfirmation trigger writes on AWS. Seeded here
+    // because local development never runs Cognito at all — without these rows every
+    // person renders as a `dev-user-*` id, which is exactly the state this stage
+    // exists to leave behind, and the seeder would be quietly testing the fallback.
+    for (const person of [fixture.owner, fixture.colleague]) {
+      await controlPlane.users.put({
+        user_id: person.userId,
+        email: person.email,
+        display_name: person.displayName,
+        preferences: {},
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
     await controlPlane.tenantRegistry
       .create(tenant)
       .catch(() => controlPlane.tenantRegistry.patch(organisationId, tenant));
 
+    await seedWorkspaceMembership(tenant, fixture.colleague, fixture.owner.userId);
+
     const extras = fixture.secondWorkspace
-      ? await seedSecondWorkspace(tenant, fixture.userId)
+      ? await seedSecondWorkspace(tenant, fixture.owner.userId)
       : undefined;
 
-    tokens[fixture.userId] = await issuer.issue({
-      userId: fixture.userId,
-      email: fixture.email,
-    });
+    for (const person of [fixture.owner, fixture.colleague]) {
+      tokens[person.userId] = await issuer.issue({
+        userId: person.userId,
+        email: person.email,
+      });
+    }
 
     seeded.push({
-      userId: fixture.userId,
+      userId: fixture.owner.userId,
       organisationId,
       name: fixture.organisationName,
     });

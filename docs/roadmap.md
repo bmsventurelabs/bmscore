@@ -19,18 +19,19 @@ bmscore has a deep vertical product — collections, records, agents, workflows,
 tenant isolation — sitting on an application shell that assumes a single human. That is not
 an oversight inside the vertical product; it is a layer that was never started.
 
-The evidence, all of it current:
+The evidence. **Stage 1 is done** — the two rows it closed are struck through and kept,
+because what was true and why it stopped being true is more use than a shorter table.
 
-| Observation                                                                                                                                                                        | Where                                                |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| **Nobody can join an organisation.** `memberships.put` is called from exactly two places: organisation creation, and the dev seed.                                                 | `create-organisation.ts:143`                         |
-| **There is no user profile anywhere.** The signed-in email lives in a cookie _because no API route returns the caller's own profile_. No `GET /me`, no display name, no directory. | `session.ts:35`                                      |
-| Consequently the `user` field type renders a raw Cognito `sub`, and every audit row, approval decision and member list is unrenderable as a person.                                | `cell-value.tsx:68`                                  |
-| **An organisation cannot be renamed.** `organisations.ts` has no `PATCH`.                                                                                                          | `apps/api/src/routes/organisations.ts`               |
-| **The audit trail is write-only.** Written transactionally, read by nothing.                                                                                                       | `core.audit_events`, `packages/records/src/audit.ts` |
-| **Every delete is a hard delete.** Recovery means an operator restoring the whole tenant — and on a shared cluster, its neighbours too.                                            | `record-engine.ts:326`                               |
-| **The theme toggle is built and imported by nothing.**                                                                                                                             | `components/ui/color-mode.tsx`                       |
-| **The shell is desktop-only by construction** — a fixed-width sticky column, no breakpoint, no drawer.                                                                             | `app-sidebar.tsx`                                    |
+| Observation                                                                                                                                                                                                   | Where                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| **Nobody can join an organisation.** `memberships.put` is called from exactly two places: organisation creation, and the dev seed.                                                                            | `create-organisation.ts:143`                         |
+| ~~**There is no user profile anywhere.**~~ Closed by Stage 1: a `users` projection, `GET`/`PATCH /api/me`, and an organisation directory. The cookie remains as a fast-path label only.                       | `routes/users.ts`, `server/profile.ts`               |
+| ~~Consequently the `user` field type renders a raw Cognito `sub`.~~ Closed by Stage 1 for the `user` cell, the `user` picker, approvals and the run detail. Audit rows still have no reader at all — Stage 9. | `lib/people.ts`, `cell-value.tsx`                    |
+| **An organisation cannot be renamed.** `organisations.ts` has no `PATCH`.                                                                                                                                     | `apps/api/src/routes/organisations.ts`               |
+| **The audit trail is write-only.** Written transactionally, read by nothing.                                                                                                                                  | `core.audit_events`, `packages/records/src/audit.ts` |
+| **Every delete is a hard delete.** Recovery means an operator restoring the whole tenant — and on a shared cluster, its neighbours too.                                                                       | `record-engine.ts:326`                               |
+| **The theme toggle is built and imported by nothing.**                                                                                                                                                        | `components/ui/color-mode.tsx`                       |
+| **The shell is desktop-only by construction** — a fixed-width sticky column, no breakpoint, no drawer.                                                                                                        | `app-sidebar.tsx`                                    |
 
 ---
 
@@ -83,9 +84,11 @@ line of code in this document.
 
 ---
 
-## Stage 1 — Identity foundation
+## Stage 1 — Identity foundation — **done**
 
-Everything below blocks on being able to name a person. Do this first.
+Everything below blocked on being able to name a person, so this went first. What follows
+is what was built, kept in the imperative it was written in; the notes marked **Shipped**
+record where it landed and the two places the plan met something it had not anticipated.
 
 **Control plane.** Add `'users'` to the table-name union in `packages/shared/src/naming.ts`
 and a table in `infra/cdk/lib/control-plane-stack.ts`, following the `memberships` pattern —
@@ -115,9 +118,32 @@ approvals, activity.
 
 **Done when** a user id never appears in the UI where a person is meant to.
 
+**Shipped.** Two departures from the plan above, both forced by the code rather than
+chosen:
+
+- **`GET /api/me` self-heals.** The plan has the PostConfirmation trigger as the only
+  writer, and a backfill script for everyone older than it. But the trigger must swallow
+  its own errors — Cognito treats a throwing PostConfirmation as a failed confirmation,
+  which would cost someone their account to save a display name — so a missing row is a
+  reachable state, not only a historical one. `GET /api/me` therefore reads Cognito with
+  **the caller's own access token** (`GetUser`, the same no-admin-IAM mechanism `PATCH`
+  uses for `UpdateUserAttributes`) and writes the projection from it. The backfill script
+  still exists, and its job is now other people's member lists rather than this route.
+
+- **The `user` field picker moved off workspace members.** It listed
+  `GET .../workspaces/:key/members`, which needs workspace admin — so an ordinary member
+  editing a `user` field got a text box and typed a raw Cognito `sub`. A `user` field
+  holds an _organisation_ member, so the directory was always the correct set; it is also
+  readable by everyone, which is what the picker needed.
+
+`PATCH /api/me` has no UI yet and is not meant to: Stage 5 owns user settings, and this is
+the storage it expects to find. `scripts/dev-seed-tenant.ts` now seeds a named colleague
+per organisation — with a `core.workspace_members` row, since a plain member gets no
+implied workspace access — so every screen that renders a person has more than one.
+
 ---
 
-## Stage 2 — Email delivery
+## Stage 2 — Email delivery — **done**
 
 **Infra.** In `messaging-stack.ts`, a **standard** (not FIFO) notifications queue plus DLQ,
 alongside the existing FIFO workflow queue. Standard deliberately: email needs no per-record
@@ -143,6 +169,40 @@ Finish with bounce and complaint handling, and a send log, so a failed invite is
 
 **Done when** a template edited in the control plane changes the next email sent, and nothing
 inside the VPC has gained egress.
+
+**Shipped.** Both halves verified locally: a `user.welcome` row edited in DynamoDB Local
+changed the very next message drained off ElasticMQ, with no restart and no redeploy; and
+the synthesised templates still show `natGateways: 0`, no internet route on either
+isolated subnet, and no `VpcConfig` on any Lambda in the platform.
+
+Three departures from the plan above:
+
+- **An eighth stack, `NotificationsStack`.** The three functions need the notifications
+  queue, the email tables and a KMS key, and the user pool needs two of those back — so
+  the wiring had to live somewhere that both Auth and Messaging could see. Folding it
+  into `AuthStack` would have meant Auth sending invitations; folding it into
+  `SharedComputeStack` would have put three Lambdas inside "the three Fargate services".
+  Naming the **egress boundary** turned out to be the useful thing: every function in
+  that stack has no VPC attachment, and that absence is easier to keep true when it is
+  the stack's stated purpose.
+
+- **A Docker image, not a bundled zip.** `apps/email-sender` imports
+  `@bmscore/notifications`, so a zip would have meant introducing esbuild as a second
+  packaging mechanism beside the Docker one the other four apps already use. One image
+  is deployed three times with different `CMD` handlers, so a template or logging change
+  cannot reach one entry point and miss another. `deployable-packaging.test.ts` covers it
+  for free.
+
+- **The Cognito trigger sends directly instead of publishing.** It holds a _decrypted_
+  one-time code; enqueuing would widen that code's exposure from one function's memory to
+  a queue with four days of retention, for no gain. Recorded as §2.16 in `decisions.md`.
+
+**Still needed before this sends anything real:** a Resend API key and a verified sending
+domain, put into the `bmscore/<stage>/email/provider` secret. Until then the sender uses
+the stub provider and logs what it would have sent — deliberately, so a stage is usable
+before anybody has a mail account. `pnpm email:drain` renders queued mail locally without
+sending, and `pnpm email:seed-templates` writes the shipped wording into the table so
+there is something to edit.
 
 ---
 
@@ -294,8 +354,9 @@ settings. These usually surface as blockers on a first enterprise deal rather th
 
 ## Documentation that moves with the code
 
-- §2.1 claims zero egress. Still true of the VPC after Stage 2, but it needs the footnote
-  that one out-of-VPC function talks to Resend.
+- ~~§2.1 claims zero egress. Still true of the VPC after Stage 2, but it needs the footnote
+  that one out-of-VPC function talks to Resend.~~ Footnote added, and §2.15/§2.16 record
+  the queue boundary and the `CustomEmailSender` trap.
 - §4's non-goals list contains "visual workflow canvas", which now exists as
   `automations/flow-canvas.tsx`. Correct it, or the list stops being trustworthy.
 - §5 "Still open" overlaps this roadmap. Each stage deletes the entries it closes.
@@ -315,10 +376,13 @@ pnpm infra:synth          # any stage touching infra/cdk
   `pnpm dev:up && pnpm dev:seed-tenant` and drive it. §5 notes that both defects which
   shipped in `apps/web` were caught by clicking rather than by any gate; that is still true,
   because the web app has no component or end-to-end tests.
-- **Stage 1 needs a second seeded user** to mean anything. Extend
-  `scripts/dev-seed-tenant.ts` rather than testing single-user.
-- **Stage 2** verifies locally against ElasticMQ with a stubbed sender, and on AWS by
-  confirming `natGateways: 0` still holds in the synthesised template.
+- ~~**Stage 1 needs a second seeded user** to mean anything.~~ Done: each fixture
+  organisation now has a named owner and a named colleague, both with projection rows and
+  both issued a dev token.
+- ~~**Stage 2** verifies locally against ElasticMQ with a stubbed sender, and on AWS by
+  confirming `natGateways: 0` still holds in the synthesised template.~~ Done, both:
+  `pnpm email:drain` is the local consumer, and the egress audit covers every stack
+  rather than only the network one.
 - **Stage 8** must run its migration against real PostgreSQL. Tests run real DDL on purpose;
   a mocked pool would prove nothing here.
 

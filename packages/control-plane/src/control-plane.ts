@@ -11,6 +11,7 @@ import { SharedClustersRepository } from './repositories/shared-clusters.reposit
 import { TemplateInstallationsRepository } from './repositories/template-installations.repository.js';
 import { TenantRegistryRepository } from './repositories/tenant-registry.repository.js';
 import { TenantUsageDailyRepository } from './repositories/tenant-usage-daily.repository.js';
+import { UsersRepository } from './repositories/users.repository.js';
 
 /**
  * One handle carrying every control-plane repository, so callers construct the
@@ -19,6 +20,8 @@ import { TenantUsageDailyRepository } from './repositories/tenant-usage-daily.re
 export class ControlPlane {
   readonly organisations: OrganisationsRepository;
   readonly memberships: MembershipsRepository;
+  /** The identity projection — who a `user_id` is, never what they may reach. */
+  readonly users: UsersRepository;
   readonly tenantRegistry: TenantRegistryRepository;
   readonly provisioningJobs: ProvisioningJobsRepository;
   readonly tenantUsageDaily: TenantUsageDailyRepository;
@@ -31,6 +34,7 @@ export class ControlPlane {
   ) {
     this.organisations = new OrganisationsRepository(client, tables.organisations);
     this.memberships = new MembershipsRepository(client, tables.memberships);
+    this.users = new UsersRepository(client, tables.users);
     this.tenantRegistry = new TenantRegistryRepository(client, tables.tenantRegistry);
     this.provisioningJobs = new ProvisioningJobsRepository(client, tables.provisioningJobs);
     this.tenantUsageDaily = new TenantUsageDailyRepository(client, tables.tenantUsageDaily);

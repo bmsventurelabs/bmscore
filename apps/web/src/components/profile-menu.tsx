@@ -4,6 +4,7 @@ import { useRef } from 'react';
 import NextLink from 'next/link';
 import { Avatar, Box, Button, Flex, Icon, Text } from '@chakra-ui/react';
 import { LuChevronsUpDown, LuBuilding2, LuLogOut, LuUserCog } from 'react-icons/lu';
+import { initialsFor } from '@/lib/people';
 import {
   MenuContent,
   MenuItem,
@@ -19,7 +20,10 @@ export interface ProfileMenuOrganisation {
 }
 
 interface ProfileMenuProps {
-  email: string;
+  /** What to call the person — their display name, or their email if we have no name. */
+  name: string;
+  /** Shown under the name when it adds something. `null` while the profile is unknown. */
+  email: string | null;
   organisationName: string;
   role: string;
   organisations: ProfileMenuOrganisation[];
@@ -45,6 +49,7 @@ interface ProfileMenuProps {
  * gets to the submit. Keeping the form outside the portal is what makes the click work.
  */
 export function ProfileMenu({
+  name,
   email,
   organisationName,
   role,
@@ -58,7 +63,11 @@ export function ProfileMenu({
   const switchForm = useRef<HTMLFormElement>(null);
   const switchTarget = useRef<HTMLInputElement>(null);
 
-  const initial = email.trim().charAt(0).toUpperCase() || '?';
+  const initials = initialsFor(name);
+  // The email only earns its line when it is not already the name. For a profile with
+  // no display name the two are identical, and repeating it would push the organisation
+  // — the thing that actually changes as you switch — out of the menu button.
+  const secondary = email && email !== name ? email : `${organisationName} · ${role}`;
 
   function switchTo(organisationId: string) {
     if (!switchTarget.current || !switchForm.current) return;
@@ -78,23 +87,23 @@ export function ProfileMenu({
             py={2}
             justifyContent={collapsed ? 'center' : 'flex-start'}
             borderRadius="l2"
-            aria-label={collapsed ? `${email} · ${organisationName}` : undefined}
+            aria-label={collapsed ? `${name} · ${organisationName}` : undefined}
           >
             {collapsed ? (
               <Avatar.Root size="xs">
-                <Avatar.Fallback>{initial}</Avatar.Fallback>
+                <Avatar.Fallback>{initials}</Avatar.Fallback>
               </Avatar.Root>
             ) : (
               <Flex align="center" gap={2.5} width="full" minW={0}>
                 <Avatar.Root size="xs" flexShrink={0}>
-                  <Avatar.Fallback>{initial}</Avatar.Fallback>
+                  <Avatar.Fallback>{initials}</Avatar.Fallback>
                 </Avatar.Root>
                 <Box textAlign="left" minW={0} flex="1">
                   <Text fontSize="xs" fontWeight="semibold" truncate>
-                    {email}
+                    {name}
                   </Text>
                   <Text fontSize="2xs" color="fg.muted" truncate>
-                    {organisationName} · {role}
+                    {secondary}
                   </Text>
                 </Box>
                 <Icon as={LuChevronsUpDown} boxSize={3.5} color="fg.muted" flexShrink={0} />

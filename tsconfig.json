@@ -11,9 +11,11 @@
     { "path": "packages/agents" },
     { "path": "packages/workflows" },
     { "path": "packages/events" },
+    { "path": "packages/notifications" },
     { "path": "packages/files" },
     { "path": "packages/templates" },
     { "path": "apps/api" },
+    { "path": "apps/email-sender" },
     { "path": "apps/worker" },
     { "path": "apps/provisioning-task" },
     { "path": "infra/cdk" }

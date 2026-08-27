@@ -23,11 +23,14 @@ export interface ControlPlaneStackProps extends StackProps {
 export class ControlPlaneStack extends Stack {
   readonly organisations: dynamodb.Table;
   readonly memberships: dynamodb.Table;
+  readonly users: dynamodb.Table;
   readonly tenantRegistry: dynamodb.Table;
   readonly provisioningJobs: dynamodb.Table;
   readonly tenantUsageDaily: dynamodb.Table;
   readonly templateInstallations: dynamodb.Table;
   readonly sharedClusters: dynamodb.Table;
+  readonly emailTemplates: dynamodb.Table;
+  readonly emailLog: dynamodb.Table;
 
   constructor(scope: Construct, id: string, props: ControlPlaneStackProps) {
     super(scope, id, props);
@@ -60,6 +63,27 @@ export class ControlPlaneStack extends Stack {
       indexName: 'by-organisation',
       partitionKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
+
+    // The identity projection: who a Cognito `sub` is, so a member list, an audit row
+    // or a `user` field cell can render a person instead of an opaque id. Written by
+    // the PostConfirmation trigger in AuthStack and by `PATCH /api/me`; it holds no
+    // role and no organisation, because membership is what turns an id into access and
+    // that lives in the table above.
+    this.users = new dynamodb.Table(this, 'Users', {
+      tableName: controlPlaneTableName(stage, 'users'),
+      partitionKey: { name: 'user_id', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
+    // "Which account owns this email?" — the question invite-accept asks before it has
+    // any `sub` to look up, and the one the backfill script asks per Cognito user.
+    // Emails are stored lowered, because Cognito's sign-in alias is case-insensitive
+    // and a GSI partition key is not.
+    this.users.addGlobalSecondaryIndex({
+      indexName: 'by-email',
+      partitionKey: { name: 'email', type: dynamodb.AttributeType.STRING },
       projectionType: dynamodb.ProjectionType.ALL,
     });
 
@@ -114,6 +138,33 @@ export class ControlPlaneStack extends Stack {
       ...common,
     });
 
+    // Every outbound email's wording, editable without a deployment. Resolved on each
+    // send rather than at enqueue, which is what makes an edit take effect on the next
+    // message — including one already sitting on the notifications queue.
+    this.emailTemplates = new dynamodb.Table(this, 'EmailTemplates', {
+      tableName: controlPlaneTableName(stage, 'email-templates'),
+      partitionKey: { name: 'template_key', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
+    // What was actually sent, and what became of it. The only table here with a TTL: a
+    // send log is for diagnosing this week's delivery, not for keeping a permanent
+    // record of every address the platform has ever mailed.
+    this.emailLog = new dynamodb.Table(this, 'EmailLog', {
+      tableName: controlPlaneTableName(stage, 'email-log'),
+      partitionKey: { name: 'message_id', type: dynamodb.AttributeType.STRING },
+      timeToLiveAttribute: 'expires_at',
+      ...common,
+    });
+
+    // A bounce webhook knows the provider's message id and nothing of ours. Without
+    // this index, acting on one would mean scanning every message ever sent.
+    this.emailLog.addGlobalSecondaryIndex({
+      indexName: 'by-provider-id',
+      partitionKey: { name: 'provider_message_id', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
+
     new CfnOutput(this, 'TenantRegistryTableName', { value: this.tenantRegistry.tableName });
     new CfnOutput(this, 'MembershipsTableName', { value: this.memberships.tableName });
   }
@@ -123,11 +174,14 @@ export class ControlPlaneStack extends Stack {
     return {
       CONTROL_PLANE_TABLE_ORGANISATIONS: this.organisations.tableName,
       CONTROL_PLANE_TABLE_MEMBERSHIPS: this.memberships.tableName,
+      CONTROL_PLANE_TABLE_USERS: this.users.tableName,
       CONTROL_PLANE_TABLE_TENANT_REGISTRY: this.tenantRegistry.tableName,
       CONTROL_PLANE_TABLE_PROVISIONING_JOBS: this.provisioningJobs.tableName,
       CONTROL_PLANE_TABLE_TENANT_USAGE_DAILY: this.tenantUsageDaily.tableName,
       CONTROL_PLANE_TABLE_TEMPLATE_INSTALLATIONS: this.templateInstallations.tableName,
       CONTROL_PLANE_TABLE_SHARED_CLUSTERS: this.sharedClusters.tableName,
+      CONTROL_PLANE_TABLE_EMAIL_TEMPLATES: this.emailTemplates.tableName,
+      CONTROL_PLANE_TABLE_EMAIL_LOG: this.emailLog.tableName,
     };
   }
 }

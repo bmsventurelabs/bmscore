@@ -5,7 +5,14 @@
  * handlers never branch on environment (plan.md §53).
  */
 import { ControlPlane } from '@bmscore/control-plane';
-import { CognitoTokenVerifier, DevTokenVerifier, type TokenVerifier } from '@bmscore/auth';
+import {
+  CognitoTokenVerifier,
+  CognitoUserProfileClient,
+  DevTokenVerifier,
+  DevUserProfileClient,
+  type TokenVerifier,
+  type UserProfileClient,
+} from '@bmscore/auth';
 import {
   ControlPlaneTenantRuntimeResolver,
   type TenantRuntimeResolver,
@@ -24,16 +31,34 @@ import {
   InMemoryEventPublisher,
   InMemoryScheduleManager,
   SqsEventPublisher,
+  createSqsClient,
   type EventPublisher,
   type ScheduleManager,
 } from '@bmscore/events';
 import { FileService } from '@bmscore/files';
+import {
+  EmailLogRepository,
+  EmailSender,
+  EmailTemplatesRepository,
+  InProcessEmailPublisher,
+  NoopEmailPublisher,
+  SqsEmailPublisher,
+  createEmailDocumentClient,
+  localEmailProvider,
+  resolveEmailTableNames,
+  type EmailPublisher,
+} from '@bmscore/notifications';
 import { createLogger, isLocalMode, optionalEnv, type Logger } from '@bmscore/shared';
 
 export interface AppContext {
   logger: Logger;
   controlPlane: ControlPlane;
   tokenVerifier: TokenVerifier;
+  /**
+   * Self-service Cognito profile access, authorised by the caller's own access token.
+   * Never admin: this can only ever act on whoever presented the token.
+   */
+  userProfiles: UserProfileClient;
   tenantResolver: TenantRuntimeResolver;
   connections: TenantConnectionManager;
   /** Shared by SchemaManager, RecordEngine and FileService so invalidation reaches all three. */
@@ -48,6 +73,15 @@ export interface AppContext {
   agentFactory: AgentFactory;
   /** Phase 4 — events, workflows and approvals (plan.md §§20-22, §§30-36). */
   eventPublisher: EventPublisher;
+  /**
+   * The only way a task inside the VPC can cause an email to be sent.
+   *
+   * **Nothing in the API publishes yet** — Stage 3's invitations are the first caller.
+   * It is wired here rather than with them because it is infrastructure rather than
+   * feature: the queue, the sender and the templates all exist, and the local
+   * in-process path below is what makes them exercisable before there is a route.
+   */
+  emailPublisher: EmailPublisher;
   workflows: WorkflowRunner;
   approvals: ApprovalService;
   scheduleManager: ScheduleManager;
@@ -69,6 +103,7 @@ export interface BuildContextOptions {
   /** Test seams — supplying any of these skips constructing the AWS-backed default. */
   controlPlane?: ControlPlane;
   tokenVerifier?: TokenVerifier;
+  userProfiles?: UserProfileClient;
   tenantResolver?: TenantRuntimeResolver;
   connections?: TenantConnectionManager;
   credentialsProvider?: CredentialsProvider;
@@ -81,6 +116,7 @@ export interface BuildContextOptions {
   threads?: ThreadService;
   agentFactory?: AgentFactory;
   eventPublisher?: EventPublisher;
+  emailPublisher?: EmailPublisher;
   workflows?: WorkflowRunner;
   approvals?: ApprovalService;
   scheduleManager?: ScheduleManager;
@@ -95,6 +131,8 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
 
   const tokenVerifier = options.tokenVerifier ?? (await buildTokenVerifier(env, logger));
 
+  const userProfiles = options.userProfiles ?? buildUserProfileClient(env, logger);
+
   const tenantResolver =
     options.tenantResolver ?? new ControlPlaneTenantRuntimeResolver(controlPlane, { logger });
 
@@ -106,6 +144,8 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
         options.credentialsProvider ??
         new SecretsManagerCredentialsProvider({
           region: optionalEnv('AWS_REGION', 'af-south-1', env),
+          // Decides whether a registry row's `local://` secret reference is honoured.
+          env,
         }),
       // Aurora requires TLS and is signed by an Amazon RDS root CA that is not in
       // Node's default trust store; local Postgres in Docker offers no TLS at all.
@@ -126,6 +166,8 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
           logger,
         })
       : new InMemoryEventPublisher());
+
+  const emailPublisher = options.emailPublisher ?? buildEmailPublisher(env, logger);
 
   // One metadata cache behind all three services: a schema change invalidates it once
   // and every reader sees the new shape (plan.md line 776).
@@ -184,6 +226,7 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
     logger,
     controlPlane,
     tokenVerifier,
+    userProfiles,
     tenantResolver,
     connections,
     metadata,
@@ -195,6 +238,7 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
     threads,
     agentFactory,
     eventPublisher,
+    emailPublisher,
     workflows,
     approvals,
     scheduleManager,
@@ -232,6 +276,71 @@ async function buildTokenVerifier(env: NodeJS.ProcessEnv, logger: Logger): Promi
     logger.warn('could not warm cognito jwks at startup; will fetch on first use', { error });
   }
   return verifier;
+}
+
+/**
+ * How this process causes an email to be sent, in three descending degrees of realism.
+ *
+ * **With a queue url** — production. Publish and forget; a Lambda outside the VPC
+ * renders and sends. This task cannot reach a mail provider and is not supposed to be
+ * able to (`decisions.md` §2, and `natGateways: 0`).
+ *
+ * **Local, without one** — render and "send" in process, against DynamoDB Local.
+ * Deliberately more than an `InMemory` collector: it resolves the real template row, runs
+ * the real renderer and writes a real send-log row, so everything the deployed sender
+ * does is exercised by clicking around. The outbound call is stubbed unless
+ * `RESEND_API_KEY` and `EMAIL_FROM_ADDRESS` are both set, which is the only way to reach
+ * a real inbox from a laptop. What this does *not* prove is the queue, which is what the
+ * ElasticMQ check is for.
+ *
+ * **Neither** — drop it, loudly. A deployment whose notifications queue is not yet
+ * configured should not refuse to boot over a feature nothing may be using.
+ */
+function buildEmailPublisher(env: NodeJS.ProcessEnv, logger: Logger): EmailPublisher {
+  const queueUrl = env.NOTIFICATIONS_QUEUE_URL;
+  if (queueUrl) {
+    return new SqsEmailPublisher({
+      queueUrl,
+      client: createSqsClient(env),
+      logger,
+    });
+  }
+
+  if (!isLocalMode(env)) return new NoopEmailPublisher(logger);
+
+  const client = createEmailDocumentClient(env);
+  const tables = resolveEmailTableNames(env);
+  const sender = new EmailSender({
+    templates: new EmailTemplatesRepository(client, tables.emailTemplates, logger),
+    log: new EmailLogRepository(client, tables.emailLog, logger),
+    // Stubbed unless RESEND_API_KEY *and* EMAIL_FROM_ADDRESS are both set — see
+    // `localEmailProvider`, which refuses to run outside local mode at all.
+    provider: localEmailProvider({ env, logger }),
+    from: optionalEnv('EMAIL_FROM_ADDRESS', 'bmscore <no-reply@bmscore.invalid>', env),
+    logger,
+  });
+
+  logger.warn('email is delivered in-process');
+  return new InProcessEmailPublisher((message) => sender.send(message), logger);
+}
+
+/**
+ * Cognito's self-service profile API, or a local stand-in.
+ *
+ * Chosen by the same rule as the token verifier immediately above, and for the same
+ * reason: local development has no user pool, so the real client would fail every call
+ * with a 401 that reads like an expired token. The stand-in writes the display name to
+ * the projection alone — see `DevUserProfileClient` for what that gives up.
+ */
+function buildUserProfileClient(env: NodeJS.ProcessEnv, logger: Logger): UserProfileClient {
+  if (isLocalMode(env) && env.BMSCORE_ALLOW_DEV_AUTH === 'true') {
+    const jwk = env.DEV_AUTH_PUBLIC_JWK;
+    if (!jwk) throw new Error('BMSCORE_ALLOW_DEV_AUTH=true requires DEV_AUTH_PUBLIC_JWK');
+    logger.warn('using development profile client — display names are not written to cognito');
+    return new DevUserProfileClient(JSON.parse(jwk), env);
+  }
+
+  return new CognitoUserProfileClient({ region: optionalEnv('AWS_REGION', 'af-south-1', env) });
 }
 
 /**
