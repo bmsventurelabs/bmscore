@@ -67,6 +67,7 @@ heard of. Leaving the stack up bills for every tenant Aurora cluster.
 | ------------------------------------------------ | --------------------------------------------------------------------------- |
 | Why is it built this way? What must I not break? | [`docs/decisions.md`](./docs/decisions.md)                                  |
 | How does it fit together?                        | [`docs/architecture.md`](./docs/architecture.md)                            |
+| What is being built next, and in what order?     | [`docs/roadmap.md`](./docs/roadmap.md) — staged; take one stage per session |
 | What do the numbers say?                         | [`docs/load-test-results.md`](./docs/load-test-results.md)                  |
 | What is proven, and what only looks proven?      | [`docs/acceptance-results.md`](./docs/acceptance-results.md)                |
 | It is broken at 2am                              | [`docs/runbooks/`](./docs/runbooks/)                                        |
