@@ -17,6 +17,7 @@ const ACCESS_TOKEN_COOKIE = 'bmscore_at';
 const REFRESH_TOKEN_COOKIE = 'bmscore_rt';
 const ORGANISATION_COOKIE = 'bmscore_org';
 const WORKSPACE_COOKIE = 'bmscore_ws';
+const EMAIL_COOKIE = 'bmscore_email';
 
 export interface Session {
   accessToken: string;
@@ -29,6 +30,16 @@ export interface Session {
    * request, so a forged cookie yields a 404, not somebody else's department.
    */
   workspaceKey?: string;
+  /**
+   * The signed-in user's email, for display in the profile menu only.
+   *
+   * The access token is a Cognito *access* token, which carries `sub` and `username`
+   * but not a verified email, and no API route returns the caller's own profile. So
+   * rather than add one, the email is remembered at sign-in the same way the
+   * organisation is — and with exactly as little authority. Nothing reads this to
+   * decide anything; it is a label.
+   */
+  email?: string;
 }
 
 const baseCookieOptions = {
@@ -55,6 +66,7 @@ export async function readSession(): Promise<Session | null> {
     refreshToken: store.get(REFRESH_TOKEN_COOKIE)?.value,
     organisationId: store.get(ORGANISATION_COOKIE)?.value,
     workspaceKey: store.get(WORKSPACE_COOKIE)?.value,
+    email: store.get(EMAIL_COOKIE)?.value,
   };
 }
 
@@ -107,6 +119,18 @@ export async function setCurrentWorkspace(workspaceKey: string): Promise<void> {
   });
 }
 
+/**
+ * Remembers the signed-in user's email for the profile menu. Display only — see the
+ * note on `Session.email`.
+ */
+export async function setCurrentEmail(email: string): Promise<void> {
+  const store = await cookies();
+  store.set(EMAIL_COOKIE, email, {
+    ...baseCookieOptions,
+    maxAge: 60 * 60 * 24 * 30,
+  });
+}
+
 export async function clearSession(): Promise<void> {
   const store = await cookies();
   for (const name of [
@@ -114,6 +138,7 @@ export async function clearSession(): Promise<void> {
     REFRESH_TOKEN_COOKIE,
     ORGANISATION_COOKIE,
     WORKSPACE_COOKIE,
+    EMAIL_COOKIE,
   ]) {
     store.delete(name);
   }

@@ -10,7 +10,7 @@ import { RegisterForm } from './register-form';
 export const metadata: Metadata = { title: 'Create account · bmscore' };
 
 export default async function RegisterPage() {
-  if (await readSession()) redirect('/dashboard');
+  if (await readSession()) redirect('/home');
 
   return (
     <AuthShell

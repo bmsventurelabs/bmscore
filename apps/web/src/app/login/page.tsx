@@ -13,7 +13,7 @@ export default async function LoginPage({
 }: {
   searchParams: Promise<{ next?: string }>;
 }) {
-  if (await readSession()) redirect('/dashboard');
+  if (await readSession()) redirect('/home');
 
   // Read here and handed to the form as a hidden field; the action re-validates it
   // before trusting it as a redirect target.

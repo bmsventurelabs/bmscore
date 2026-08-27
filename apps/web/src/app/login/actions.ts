@@ -2,7 +2,7 @@
 
 import { redirect } from 'next/navigation';
 import { describeCognitoError, login } from '@/lib/server/cognito';
-import { writeSession } from '@/lib/server/session';
+import { setCurrentEmail, writeSession } from '@/lib/server/session';
 
 export interface LoginState {
   /** Echoed back so the user does not retype it. The password never is. */
@@ -20,7 +20,7 @@ export interface LoginState {
  * browser-supplied now, so it is checked here on the server either way.
  */
 function safeNext(next: string): string {
-  return next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard';
+  return next.startsWith('/') && !next.startsWith('//') ? next : '/home';
 }
 
 export async function loginAction(_prev: LoginState, formData: FormData): Promise<LoginState> {
@@ -38,6 +38,7 @@ export async function loginAction(_prev: LoginState, formData: FormData): Promis
   try {
     const tokens = await login(email, password);
     await writeSession(tokens);
+    await setCurrentEmail(email);
     destination = safeNext(next);
   } catch (error) {
     // An unconfirmed account is not a failure to report — it is a step the user

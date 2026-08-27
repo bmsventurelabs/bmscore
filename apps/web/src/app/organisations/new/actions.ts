@@ -44,5 +44,5 @@ export async function createOrganisationAction(
     return { name, planKey, capacityPolicy: rawCapacity, error: message };
   }
 
-  redirect('/dashboard');
+  redirect('/home');
 }

@@ -11,7 +11,8 @@
  * on every call, which is where that decision belongs.
  */
 import 'server-only';
-import type { Session } from './session';
+import { refresh } from './cognito';
+import { writeSession, type Session } from './session';
 
 export interface ApiError {
   code: string;
@@ -35,19 +36,66 @@ function baseUrl(): string {
   return process.env.API_BASE_URL ?? 'http://localhost:3000';
 }
 
+/**
+ * Exchanges the refresh token for a new access token, returning it, or `null` if the
+ * refresh token is itself expired or revoked — in which case the caller lets the
+ * original 401 stand and the guard sends the user to /login.
+ */
+async function refreshSession(refreshToken: string): Promise<string | null> {
+  let tokens: Awaited<ReturnType<typeof refresh>>;
+  try {
+    tokens = await refresh(refreshToken);
+  } catch {
+    return null;
+  }
+
+  try {
+    await writeSession(tokens);
+  } catch {
+    // Rendering a Server Component: cookies are read-only here. The token is still
+    // good for this request, which is what the caller needs.
+  }
+
+  return tokens.accessToken;
+}
+
+async function send(accessToken: string, path: string, init: RequestInit): Promise<Response> {
+  return fetch(`${baseUrl()}${path}`, {
+    ...init,
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${accessToken}`,
+      ...init.headers,
+    },
+  });
+}
+
 export async function apiFetch<T>(
   session: Session,
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
-  const response = await fetch(`${baseUrl()}${path}`, {
-    ...init,
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${session.accessToken}`,
-      ...init.headers,
-    },
-  });
+  let response = await send(session.accessToken, path, init);
+
+  // One retry on 401, and only on 401.
+  //
+  // `refresh()` has existed in cognito.ts since the rewrite with nothing calling it,
+  // so an expired access token bounced the user to /login while a perfectly good
+  // refresh token sat in the cookie jar. That was survivable when the app was two
+  // pages; a table people sit on for an hour makes it constant. The retry is here
+  // rather than in a wrapper so every one of the ~50 call sites gets it without
+  // opting in.
+  //
+  // Note this can only rewrite the cookie from a Server Action or Route Handler —
+  // Next.js forbids cookie writes while rendering. From a Server Component the
+  // retried request still succeeds; the new token just is not persisted, and the
+  // next mutation persists it. `refreshSession` swallows that specific failure.
+  if (response.status === 401 && session.refreshToken) {
+    const renewed = await refreshSession(session.refreshToken);
+    if (renewed) {
+      response = await send(renewed, path, init);
+    }
+  }
 
   const text = await response.text();
   const body = text ? (JSON.parse(text) as unknown) : undefined;
@@ -85,6 +133,21 @@ export interface WorkspaceSummary {
   description: string | null;
   is_default: boolean;
   created_at: string;
+}
+
+/** A workspace membership row, as `GET .../workspaces/:key/members` returns it. */
+export interface WorkspaceMemberView {
+  workspaceId: number;
+  userId: string;
+  role: 'owner' | 'admin' | 'member';
+  createdAt: string;
+}
+
+export interface WorkspaceDetail {
+  workspace: { id: number; key: string; name: string };
+  role: 'owner' | 'admin' | 'member';
+  /** Collection ids shared *into* this workspace from another one. */
+  shared_collection_ids: number[];
 }
 
 export interface OrganisationDetail {
@@ -426,6 +489,60 @@ export const api = {
       `/api/organisations/${organisationId}/workspaces`,
     ),
 
+  getWorkspace: (session: Session, organisationId: string, workspaceKey: string) =>
+    apiFetch<WorkspaceDetail>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}`,
+    ),
+
+  /**
+   * Renames a workspace. The `key` is deliberately not renameable — it is the
+   * workspace's identity, and it is what every URL and audit row already points at.
+   */
+  renameWorkspace: (
+    session: Session,
+    organisationId: string,
+    workspaceKey: string,
+    input: { name?: string; description?: string },
+  ) =>
+    apiFetch<{ workspace: WorkspaceSummary }>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}`,
+      { method: 'PATCH', body: JSON.stringify(input) },
+    ),
+
+  listWorkspaceMembers: (session: Session, organisationId: string, workspaceKey: string) =>
+    apiFetch<{ members: WorkspaceMemberView[] }>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}/members`,
+    ),
+
+  /** Upsert — one verb, because adding a member and changing their role are one intent. */
+  putWorkspaceMember: (
+    session: Session,
+    organisationId: string,
+    workspaceKey: string,
+    userId: string,
+    role: 'owner' | 'admin' | 'member',
+  ) =>
+    apiFetch<{ member: WorkspaceMemberView }>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}/members/${encodeURIComponent(userId)}`,
+      { method: 'PUT', body: JSON.stringify({ role }) },
+    ),
+
+  removeWorkspaceMember: (
+    session: Session,
+    organisationId: string,
+    workspaceKey: string,
+    userId: string,
+  ) =>
+    apiFetch<void>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+    ),
+
   createWorkspace: (
     session: Session,
     organisationId: string,
@@ -529,6 +646,21 @@ export const api = {
       session,
       `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${encodeURIComponent(key)}/fields`,
       json(input),
+    ),
+
+  /** Only the display name changes; the field key and its physical column are for life. */
+  renameField: (
+    session: Session,
+    org: string,
+    ws: string,
+    key: string,
+    fieldKey: string,
+    name: string,
+  ) =>
+    apiFetch<{ field: FieldView }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/collections/${key}/fields/${fieldKey}`,
+      { method: 'PATCH', body: JSON.stringify({ name }) },
     ),
 
   deleteField: (session: Session, org: string, ws: string, key: string, fieldKey: string) =>
