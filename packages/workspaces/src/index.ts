@@ -36,10 +36,11 @@ export {
   getWorkspaceByKey,
   listAllWorkspaces,
   listWorkspacesForUser,
+  renameWorkspace,
   resolveSystemScope,
   writeWorkspaceAudit,
 } from './workspace-service.js';
-export type { CreateWorkspaceInput } from './workspace-service.js';
+export type { CreateWorkspaceInput, RenameWorkspaceInput } from './workspace-service.js';
 
 export { listMembers, putMember, removeMember } from './members.js';
 export type { WorkspaceMember } from './members.js';

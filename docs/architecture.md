@@ -15,7 +15,8 @@ recorded in the README's deviations table.
 
 **One organisation gets an isolated PostgreSQL database, its own login role and its own S3
 bucket. Everything else is shared, and tenancy is resolved per request rather than by
-routing.**
+routing. Inside a tenant, a _workspace_ divides that database into departments — an
+authorisation boundary, not a second isolation one.**
 
 ```text
                         CloudFront
@@ -57,10 +58,20 @@ Every authenticated request passes through `getTenantRuntime`. It resolves, in o
 4. **Which pool** — `TenantConnectionManager`, keyed by **tenant id, never by endpoint**.
    Two tenants that somehow resolved to the same host must still never share a pool.
 
-Everything downstream — `RecordEngine`, `AgentFactory`, `WorkflowCompiler` — takes that
-runtime as an argument. None of them can reach a database without one, which is what makes
-"could this code touch the wrong tenant?" a question with a structural answer rather than
-a review answer.
+5. **Which workspace** — `core.workspace_members` in the tenant's own database, resolved
+   only after step 2 has already succeeded. A browser-supplied workspace key is a
+   _request_, never proof, exactly as an organisation id is not.
+
+Everything downstream — `RecordEngine`, `AgentFactory`, `WorkflowCompiler` — takes the
+resulting `WorkspaceScope` as an argument, and the runtime travels _inside_ it rather than
+beside it, so the two can never be paired wrongly. None of them can reach a database
+without one, which is what makes "could this code touch the wrong tenant, or the wrong
+department?" a question with a structural answer rather than a review answer.
+
+The ordering of steps 2 and 5 is load-bearing. Because the organisation check runs first,
+a cross-_tenant_ request fails as `403 tenant_access_denied` — what `verify:isolation`
+asserts — while an unknown or unreachable _workspace_ fails as `404`, so workspaces
+cannot be enumerated one key at a time.
 
 Two consequences worth knowing because they show up in operations:
 
@@ -88,6 +99,38 @@ _cluster_, so a shared tenant cannot be restored without rewinding its neighbour
 `runbooks/aurora-tenant-restore.md`.
 
 ---
+
+### Workspaces
+
+A workspace is a row in `core.workspaces` and a `workspace_id` column on the things people
+name: collections, agents, workflows, threads, files, approvals. It gets **no database, no
+role, no bucket, no cluster and no schema** — the whole point is that it costs nothing
+structurally.
+
+That is also its limit, and the sentence to repeat to anyone who asks: **tenant isolation
+is enforced by PostgreSQL and holds whether or not this code is correct; workspace
+separation is enforced by a predicate every query has to carry.** A bug in a `WHERE`
+clause leaks across workspaces. No bug in application code leaks across tenants.
+
+Three rules follow, and they are the whole design:
+
+- **Keys are unique per workspace.** Sales and Operations may both have a collection
+  called Customers. Affordable only because physical identifiers were never derived from
+  names — the backing tables are still `collection_<id>` from a tenant-wide sequence.
+  When a key matches both something you own and something shared to you, your own wins.
+- **A share is a ceiling, not a grant.** `core.resource_shares` opens one collection to
+  one other workspace, and effective access is always the AND of that ceiling with
+  whatever the caller already had. An agent granted write on a collection its workspace
+  can only read gets read. `ReachableSet.intersect` is the single place that composes.
+- **Metadata reads follow shares; DDL follows ownership.** A shared collection is readable
+  and its fields visible, so its records can be rendered — but only the owning workspace
+  may add a field to it, rename it, or drop it. Relationships never cross a workspace at
+  all, because a junction table's foreign keys outlive a revocable grant.
+
+Membership is explicit (`core.workspace_members`), with one escape hatch: organisation
+`owner`/`admin` are implicitly admin in every workspace, so nobody can create a workspace
+they cannot then enter. Plans cap how many a tenant may create — the only plan limit the
+platform currently enforces.
 
 ## 3. The lifecycle of a write
 

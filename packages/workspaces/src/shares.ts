@@ -210,8 +210,15 @@ export async function revokeShare(
     [collectionId, granteeWorkspaceId],
   );
 
-  await writeWorkspaceAudit(db, context, 'workspace.share_revoked', String(collectionId), {
-    collection_id: collectionId,
-    grantee_workspace_id: granteeWorkspaceId,
-  });
+  await writeWorkspaceAudit(
+    db,
+    context,
+    'workspace.share_revoked',
+    String(collectionId),
+    { collection_id: collectionId, grantee_workspace_id: granteeWorkspaceId },
+    // Attributed to the *grantee*: the workspace that lost access is the one whose
+    // audit trail the change belongs in. `grantShare` records it against the owner,
+    // which is the workspace that made the decision.
+    granteeWorkspaceId,
+  );
 }

@@ -176,7 +176,7 @@ export class AgentService {
         [agentId, input.instructions, model, JSON.stringify(input.config ?? {}), context.actor.id],
       );
 
-      await writeAgentAudit(client, context, 'agent.created', agentKey, { name: input.name });
+      await writeAgentAudit(client, context, 'agent.created', agentKey, { name: input.name }, scope.workspaceId);
       return agentKey;
     });
 
@@ -269,7 +269,7 @@ export class AgentService {
 
       await writeAgentAudit(client, context, 'agent.updated', agentKey, {
         fields: Object.keys(input),
-      });
+      }, scope.workspaceId);
     });
 
     return this.getAgent(scope, agentKey);
@@ -333,7 +333,7 @@ export class AgentService {
 
       await writeAgentAudit(client, context, 'agent.published', agentKey, {
         version: version.version,
-      });
+      }, scope.workspaceId);
     });
 
     this.logger?.info('agent published', { tenant_id: scope.runtime.tenantId, agent_key: agentKey });
@@ -352,7 +352,7 @@ export class AgentService {
           WHERE key = $1 AND workspace_id = $2`,
         [agentKey, scope.workspaceId],
       );
-      await writeAgentAudit(client, context, 'agent.archived', agentKey, {});
+      await writeAgentAudit(client, context, 'agent.archived', agentKey, {}, scope.workspaceId);
     });
     return this.getAgent(scope, agentKey);
   }
@@ -411,7 +411,7 @@ export class AgentService {
 
       await writeAgentAudit(client, context, 'agent.permissions_changed', agentKey, {
         collections: keep.map((g) => g.collection),
-      });
+      }, scope.workspaceId);
     });
 
     const db = this.db(scope.runtime);
@@ -473,7 +473,7 @@ export class AgentService {
 
       await writeAgentAudit(client, context, 'agent.workflow_permissions_changed', agentKey, {
         workflows: keep.map((grant) => grant.workflow),
-      });
+      }, scope.workspaceId);
     });
 
     const db = this.db(scope.runtime);
@@ -617,11 +617,13 @@ async function writeAgentAudit(
   action: string,
   agentKey: string,
   metadata: Record<string, unknown>,
+  workspaceId: number,
 ): Promise<void> {
   await db.query(
     `INSERT INTO core.audit_events
-       (actor_type, actor_id, action, resource_type, resource_id, metadata, request_id)
-     VALUES ($1, $2, $3, 'agent', $4, $5::jsonb, $6)`,
+       (actor_type, actor_id, action, resource_type, resource_id, metadata, request_id,
+        workspace_id)
+     VALUES ($1, $2, $3, 'agent', $4, $5::jsonb, $6, $7)`,
     [
       context.actor.type,
       context.actor.id,
@@ -629,6 +631,7 @@ async function writeAgentAudit(
       agentKey,
       JSON.stringify(metadata),
       context.requestId ?? null,
+      workspaceId,
     ],
   );
 }

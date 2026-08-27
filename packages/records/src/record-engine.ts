@@ -201,6 +201,7 @@ export class RecordEngine {
         }
 
         await writeAuditEvent(client, {
+          workspaceId: scope.workspaceId,
           actor: context.actor,
           action: 'record.created',
           resourceType: 'record',
@@ -275,6 +276,7 @@ export class RecordEngine {
         }
 
         await writeAuditEvent(client, {
+          workspaceId: scope.workspaceId,
           actor: context.actor,
           action: 'record.updated',
           resourceType: 'record',
@@ -330,6 +332,7 @@ export class RecordEngine {
       if (deleted.rowCount === 0) throw new RecordNotFoundError(recordId, collectionKey);
 
       await writeAuditEvent(client, {
+        workspaceId: scope.workspaceId,
         actor: context.actor,
         action: 'record.deleted',
         resourceType: 'record',

@@ -16,7 +16,13 @@
  * either reads (and filters by what the caller can reach) or is likewise organisation
  * business.
  */
-import { BadRequestError, PlanLimitExceededError, slugify, uniqueKey } from '@bmscore/shared';
+import {
+  BadRequestError,
+  NotFoundError,
+  PlanLimitExceededError,
+  slugify,
+  uniqueKey,
+} from '@bmscore/shared';
 import { planFor, type PlanKey } from '@bmscore/control-plane';
 import type { TenantRuntime } from '@bmscore/tenant-runtime';
 import { loadReachableSet } from './reachable.js';
@@ -136,7 +142,64 @@ export async function createWorkspace(
   const row = inserted.rows[0];
   if (!row) throw new Error('INSERT ... RETURNING produced no row');
 
-  await writeWorkspaceAudit(client, context, 'workspace.created', row.id, { key, name });
+  const created = toSummary(row);
+  await writeWorkspaceAudit(
+    client,
+    context,
+    'workspace.created',
+    row.id,
+    { key, name },
+    created.id,
+  );
+
+  return created;
+}
+
+export interface RenameWorkspaceInput {
+  name?: string;
+  description?: string | null;
+}
+
+/**
+ * Renames a workspace, or changes its description.
+ *
+ * **The key does not change.** It is how every URL, every agent grant and every share
+ * addresses the workspace, so re-deriving it from the new name would break links people
+ * have bookmarked and, worse, silently change which workspace a stored path resolves to.
+ * Same reasoning as `renameCollection`: a name is a label, a key is an identity.
+ */
+export async function renameWorkspace(
+  db: Queryable,
+  workspaceId: number,
+  input: RenameWorkspaceInput,
+  context: WorkspaceMutationContext,
+): Promise<WorkspaceSummary> {
+  const name = input.name?.trim();
+  if (name !== undefined && name.length === 0) {
+    throw new BadRequestError('Workspace name cannot be empty');
+  }
+
+  const result = await db.query<WorkspaceRow>(
+    `UPDATE core.workspaces
+        SET name = COALESCE($2, name),
+            description = CASE WHEN $3::boolean THEN $4 ELSE description END,
+            updated_at = now()
+      WHERE id = $1
+      RETURNING id::text AS id, key, name, description, is_default, created_at`,
+    [workspaceId, name ?? null, input.description !== undefined, input.description ?? null],
+  );
+
+  const row = result.rows[0];
+  if (!row) throw new NotFoundError(`No such workspace: ${String(workspaceId)}`);
+
+  await writeWorkspaceAudit(
+    db,
+    context,
+    'workspace.renamed',
+    row.id,
+    { name: row.name },
+    workspaceId,
+  );
 
   return toSummary(row);
 }
@@ -197,8 +260,8 @@ export async function writeWorkspaceAudit(
   context: WorkspaceMutationContext,
   action: string,
   resourceId: string,
-  metadata: Record<string, unknown> = {},
-  workspaceId?: number,
+  metadata: Record<string, unknown>,
+  workspaceId: number,
 ): Promise<void> {
   await db.query(
     `INSERT INTO core.audit_events
@@ -210,7 +273,7 @@ export async function writeWorkspaceAudit(
       resourceId,
       JSON.stringify(metadata),
       context.requestId ?? null,
-      workspaceId ?? null,
+      workspaceId,
     ],
   );
 }

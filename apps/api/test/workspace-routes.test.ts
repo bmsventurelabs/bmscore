@@ -106,7 +106,7 @@ function runtimeFor(organisationId: string, databaseName: string, planKey: 'pro'
 }
 
 async function call(
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   url: string,
   userId?: string,
   payload?: unknown,
@@ -296,6 +296,55 @@ describe('the two gates, and their order', () => {
     const response = await call('GET', `/api/organisations/${ORG}/workspaces/general`, MEMBER);
     expect(response.statusCode).toBe(200);
     expect(response.json().role).toBe('member');
+  });
+});
+
+describe('renaming a workspace', () => {
+  it('changes the name and leaves the key alone', async () => {
+    const created = await call('POST', `/api/organisations/${ORG}/workspaces`, OWNER, {
+      name: 'Feild Service',
+    });
+    expect(created.json().workspace.key).toBe('feild_service');
+
+    const renamed = await call(
+      'PATCH',
+      `/api/organisations/${ORG}/workspaces/feild_service`,
+      OWNER,
+      { name: 'Field Service' },
+    );
+
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json().workspace).toMatchObject({
+      name: 'Field Service',
+      // The typo is preserved in the key, deliberately: it addresses the workspace in
+      // every URL, agent grant and share, so re-deriving it would change what a stored
+      // path resolves to.
+      key: 'feild_service',
+    });
+
+    // And the old URL still works, which is the point of not touching the key.
+    const stillThere = await call(
+      'GET',
+      `/api/organisations/${ORG}/workspaces/feild_service`,
+      OWNER,
+    );
+    expect(stillThere.json().workspace.name).toBe('Field Service');
+  });
+
+  it('requires workspace admin', async () => {
+    await call('PUT', `/api/organisations/${ORG}/workspaces/general/members/${MEMBER}`, OWNER, {
+      role: 'member',
+    });
+
+    const response = await call('PATCH', `/api/organisations/${ORG}/workspaces/general`, MEMBER, {
+      name: 'Nope',
+    });
+    expect(response.statusCode).toBe(403);
+  });
+
+  it('refuses an empty body', async () => {
+    const response = await call('PATCH', `/api/organisations/${ORG}/workspaces/general`, OWNER, {});
+    expect(response.statusCode).toBe(400);
   });
 });
 

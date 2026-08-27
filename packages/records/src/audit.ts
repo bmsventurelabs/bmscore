@@ -25,6 +25,15 @@ export type AuditAction =
   | 'record.deleted';
 
 export interface AuditEvent {
+  /**
+   * The workspace the action happened in.
+   *
+   * Required, not optional. Audit is the compliance surface, and the question workspaces
+   * create is "what happened in Sales?" — a column that callers may forget answers it
+   * for some rows and not others, which is worse than not having it, because the gaps
+   * are invisible. Every caller has a scope in hand; this makes them use it.
+   */
+  workspaceId: number;
   actor: Actor;
   action: AuditAction;
   resourceType: 'collection' | 'field' | 'record' | 'index' | 'view';
@@ -35,8 +44,9 @@ export interface AuditEvent {
 
 const INSERT_SQL = `
   INSERT INTO core.audit_events
-    (actor_type, actor_id, action, resource_type, resource_id, metadata, request_id)
-  VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+    (actor_type, actor_id, action, resource_type, resource_id, metadata, request_id,
+     workspace_id)
+  VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
 `;
 
 export async function writeAuditEvent(db: Queryable, event: AuditEvent): Promise<void> {
@@ -48,6 +58,7 @@ export async function writeAuditEvent(db: Queryable, event: AuditEvent): Promise
     event.resourceId,
     JSON.stringify(event.metadata ?? {}),
     event.requestId ?? null,
+    event.workspaceId,
   ]);
 }
 

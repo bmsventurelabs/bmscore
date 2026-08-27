@@ -26,6 +26,7 @@ import {
   listWorkspacesForUser,
   putMember,
   removeMember,
+  renameWorkspace,
   revokeShare,
   type WorkspaceSummary,
 } from '@bmscore/workspaces';
@@ -55,6 +56,16 @@ const CreateWorkspaceSchema = z
     description: z.string().max(500).optional(),
   })
   .strict();
+
+const RenameWorkspaceSchema = z
+  .object({
+    name: z.string().min(1).max(120).optional(),
+    description: z.string().max(500).nullish(),
+  })
+  .strict()
+  .refine((body) => body.name !== undefined || body.description !== undefined, {
+    message: 'Provide a name or a description to change',
+  });
 
 const PutMemberSchema = z.object({ role: z.enum(['owner', 'admin', 'member']) }).strict();
 
@@ -149,6 +160,36 @@ export const workspaceRoutes = (context: AppContext): FastifyPluginAsync =>
         shared_collection_ids: scope.reachable.sharedCollectionIds(),
       };
     });
+
+    /**
+     * Renames a workspace. Workspace admin, not organisation admin — the department
+     * knows what its own department is called.
+     *
+     * The key is untouched: it is how every URL, agent grant and share addresses this
+     * workspace, and re-deriving it from the new name would change what a stored path
+     * resolves to.
+     */
+    fastify.patch<{ Params: WorkspaceParams }>(
+      `${base}/:workspaceKey`,
+      auth,
+      async (request) => {
+        const { scope, workspaceMutation } = await resolveWorkspace(
+          context,
+          request,
+          request.params.organisationId,
+          request.params.workspaceKey,
+          WORKSPACE_ADMIN_ROLES,
+        );
+        const body = RenameWorkspaceSchema.parse(request.body);
+        const db = boundQueryable(context.connections, scope.runtime);
+
+        return {
+          workspace: toView(
+            await renameWorkspace(db, scope.workspaceId, body, workspaceMutation),
+          ),
+        };
+      },
+    );
 
     // --- Membership --------------------------------------------------------
 

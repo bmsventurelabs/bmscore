@@ -255,3 +255,30 @@ describe('the metadata cache serves one tenant to many workspaces', () => {
     );
   });
 });
+
+describe('the audit trail attributes actions to a workspace', () => {
+  it('records the workspace for schema and record changes in each', async () => {
+    // The question workspaces create is "what happened in Sales?", and audit is where
+    // it gets answered. A `workspace_id` that some writers set and others forget answers
+    // it for some rows and not others — and the gaps are invisible, which is worse than
+    // not having the column.
+    await tenant.client.query(`DELETE FROM core.audit_events`);
+
+    await schema.createCollection(
+      ops,
+      CreateCollectionSchema.parse({ name: 'Audited', fields: [{ name: 'Note', type: 'text' }] }),
+      context,
+    );
+    await records.createRecord(ops, 'audited', { note: 'hello' }, context);
+
+    const rows = await tenant.client.query<{ action: string; workspace_id: string | null }>(
+      `SELECT action, workspace_id::text AS workspace_id FROM core.audit_events ORDER BY id`,
+    );
+
+    expect(rows.rows.length).toBeGreaterThan(0);
+    expect(rows.rows.every((row) => row.workspace_id !== null)).toBe(true);
+    expect(new Set(rows.rows.map((row) => row.workspace_id))).toEqual(
+      new Set([String(ops.workspaceId)]),
+    );
+  });
+});

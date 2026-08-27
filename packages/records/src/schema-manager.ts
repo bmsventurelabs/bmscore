@@ -161,6 +161,7 @@ export class SchemaManager {
       }
 
       await writeAuditEvent(client, {
+        workspaceId: scope.workspaceId,
         actor: context.actor,
         action: 'collection.created',
         resourceType: 'collection',
@@ -213,6 +214,7 @@ export class SchemaManager {
       );
 
       await writeAuditEvent(client, {
+        workspaceId: scope.workspaceId,
         actor: context.actor,
         action: 'collection.renamed',
         resourceType: 'collection',
@@ -272,6 +274,7 @@ export class SchemaManager {
       await client.query(`DELETE FROM core.collections WHERE id = $1`, [collection.id]);
 
       await writeAuditEvent(client, {
+        workspaceId: scope.workspaceId,
         actor: context.actor,
         action: 'collection.deleted',
         resourceType: 'collection',
@@ -333,6 +336,7 @@ export class SchemaManager {
       }
 
       await writeAuditEvent(client, {
+        workspaceId: scope.workspaceId,
         actor: context.actor,
         action: 'view.created',
         resourceType: 'view',
@@ -374,6 +378,7 @@ export class SchemaManager {
         });
 
         await writeAuditEvent(client, {
+          workspaceId: scope.workspaceId,
           actor: context.actor,
           action: 'field.created',
           resourceType: 'field',
@@ -417,6 +422,7 @@ export class SchemaManager {
       );
 
       await writeAuditEvent(client, {
+        workspaceId: scope.workspaceId,
         actor: context.actor,
         action: 'field.renamed',
         resourceType: 'field',
@@ -468,6 +474,7 @@ export class SchemaManager {
       await client.query(`DELETE FROM core.fields WHERE id = $1`, [field.id]);
 
       await writeAuditEvent(client, {
+        workspaceId: scope.workspaceId,
         actor: context.actor,
         action: 'field.deleted',
         resourceType: 'field',

@@ -208,6 +208,7 @@ export class FileService {
       if (!row) throw new NotFoundError('File not found');
 
       await writeAuditEvent(client, {
+        workspaceId: scope.workspaceId,
         actor: context.actor,
         action: 'record.updated',
         resourceType: 'record',
