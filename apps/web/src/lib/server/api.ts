@@ -63,7 +63,12 @@ async function send(accessToken: string, path: string, init: RequestInit): Promi
   return fetch(`${baseUrl()}${path}`, {
     ...init,
     headers: {
-      'content-type': 'application/json',
+      // Only declare a JSON body when there is one. Fastify rejects
+      // `content-type: application/json` with an empty body — "Body cannot be empty
+      // when content-type is set to 'application/json'" — which made every bodyless
+      // DELETE fail before it left the building. Sending the header unconditionally
+      // also forced callers with nothing to send to invent a `'{}'` body.
+      ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
       authorization: `Bearer ${accessToken}`,
       ...init.headers,
     },
@@ -259,7 +264,18 @@ export interface AttachedFile {
   status: string;
 }
 
+/** A field value as the API *returns* it, with relationships and files hydrated. */
 export type RecordFieldValue = string | number | boolean | null | LinkedRecord[] | AttachedFile[];
+
+/**
+ * A field value as the API *accepts* it, matching `RecordValuesSchema`.
+ *
+ * Deliberately not the same type as `RecordFieldValue`. A relationship reads back as
+ * `LinkedRecord[]` — objects carrying a label, so a cell can be rendered without a
+ * second query — but is written as a plain array of record ids. Conflating the two
+ * would send label objects the API rejects, so the drawer converts on the way out.
+ */
+export type RecordWriteValue = string | number | boolean | null | string[];
 
 export interface RecordViewData {
   id: string;
@@ -590,10 +606,9 @@ export const api = {
     apiFetch<{ template_key: string; status: string; mode: string }>(
       session,
       `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/templates/${templateKey}/install`,
-      // `apiFetch` always sends `content-type: application/json`, and Fastify refuses
-      // that header with an empty body. The template key is in the path, so there is
-      // nothing to send — an empty object is the smallest valid body.
-      { method: 'POST', body: '{}' },
+      // No body: the template key is in the path. `send` omits the JSON content-type
+      // when there is nothing to send, so this no longer needs a `'{}'` placeholder.
+      { method: 'POST' },
     ),
 
   getDashboard: (session: Session, organisationId: string) =>
@@ -690,7 +705,7 @@ export const api = {
     org: string,
     ws: string,
     key: string,
-    values: Record<string, unknown>,
+    values: Record<string, RecordWriteValue>,
   ) =>
     apiFetch<{ record: RecordViewData }>(
       session,
@@ -704,7 +719,7 @@ export const api = {
     ws: string,
     key: string,
     recordId: string,
-    values: Record<string, unknown>,
+    values: Record<string, RecordWriteValue>,
   ) =>
     apiFetch<{ record: RecordViewData }>(
       session,

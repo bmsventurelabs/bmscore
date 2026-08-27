@@ -1,48 +1,66 @@
 import type { Metadata } from 'next';
-import { Container, Stack } from '@chakra-ui/react';
+import { redirect } from 'next/navigation';
+import { Box, Stack } from '@chakra-ui/react';
 import { LuTable } from 'react-icons/lu';
 import { EmptyState } from '@/components/empty-state';
-import { PageHeader } from '@/components/page-header';
 import { api } from '@/lib/server/api';
 import { resolveOrganisation } from '@/lib/server/organisation';
+import { TableTabs } from './table-tabs';
 
 export const metadata: Metadata = { title: 'Data · bmscore' };
 
 /**
- * Placeholder. Phase 2 replaces this with the table interface — tabs, filters, the
- * record grid and the record drawer. It lists the workspace's collections so the shell
- * can be verified end to end against the real API rather than against a hardcoded page.
+ * The Data section with no table chosen.
+ *
+ * Redirects into the first table, because a workspace with tables has no useful "no
+ * table selected" state — the tabs are the navigation and one of them is always the
+ * one you want. The page only renders when there are none at all.
  */
-export default async function DataPage({
+export default async function DataIndexPage({
   params,
 }: {
   params: Promise<{ workspaceKey: string }>;
 }) {
   const { workspaceKey } = await params;
-  const { session, selected } = await resolveOrganisation(`/w/${workspaceKey}/data`);
+  const { session, selected } = await resolveOrganisation(
+    `/w/${encodeURIComponent(workspaceKey)}/data`,
+  );
+
   const { collections } = await api.listCollections(
     session,
     selected.organisation_id,
     workspaceKey,
   );
 
+  if (collections.length > 0) {
+    redirect(
+      `/w/${encodeURIComponent(workspaceKey)}/data/${encodeURIComponent(collections[0]!.key)}`,
+    );
+  }
+
+  const canEditSchema = selected.role === 'owner' || selected.role === 'admin';
+
   return (
-    <Container maxW="full" py={{ base: 6, md: 8 }} px={{ base: 4, md: 8 }}>
-      <Stack gap={6}>
-        <PageHeader
-          title="Data"
-          description={`${collections.length} table${collections.length === 1 ? '' : 's'} in this workspace.`}
+    <Stack gap={0} height="100dvh">
+      <Box px={{ base: 4, md: 6 }} pt={4}>
+        <TableTabs
+          collections={collections}
+          activeKey={null}
+          workspaceKey={workspaceKey}
+          canEditSchema={canEditSchema}
         />
+      </Box>
+      <Box px={{ base: 4, md: 6 }} py={8}>
         <EmptyState
           icon={<LuTable />}
-          title="Table interface not built yet"
+          title="No tables yet"
           description={
-            collections.length > 0
-              ? `This workspace holds: ${collections.map((c) => c.name).join(', ')}.`
-              : 'No tables yet. Install a template from the organisation dashboard, or create one here once the table interface lands.'
+            canEditSchema
+              ? 'Create a table with the + above, or install a template from the organisation dashboard to get a working set.'
+              : 'This workspace has no tables. An owner or admin can create one, or install a template.'
           }
         />
-      </Stack>
-    </Container>
+      </Box>
+    </Stack>
   );
 }
