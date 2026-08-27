@@ -1,44 +1,56 @@
 import type { Metadata } from 'next';
-import { Container, Stack } from '@chakra-ui/react';
+import { redirect } from 'next/navigation';
+import { Flex, Stack } from '@chakra-ui/react';
 import { LuWorkflow } from 'react-icons/lu';
 import { EmptyState } from '@/components/empty-state';
-import { PageHeader } from '@/components/page-header';
 import { api } from '@/lib/server/api';
 import { resolveOrganisation } from '@/lib/server/organisation';
+import { AutomationList } from './automation-list';
 
 export const metadata: Metadata = { title: 'Automations · bmscore' };
 
-/** Placeholder. Phase 3 replaces this with the three-column builder. */
-export default async function AutomationsPage({
+/**
+ * Automations with none selected.
+ *
+ * Redirects into the first, because the list is the navigation and one of them is
+ * always the one you want. The page only renders when there are none at all.
+ */
+export default async function AutomationsIndexPage({
   params,
 }: {
   params: Promise<{ workspaceKey: string }>;
 }) {
   const { workspaceKey } = await params;
-  const { session, selected } = await resolveOrganisation(`/w/${workspaceKey}/automations`);
-  const { workflows } = await api.listWorkflows(
-    session,
-    selected.organisation_id,
-    workspaceKey,
-  );
+  const base = `/w/${encodeURIComponent(workspaceKey)}/automations`;
+  const { session, selected } = await resolveOrganisation(base);
+
+  const { workflows } = await api.listWorkflows(session, selected.organisation_id, workspaceKey);
+
+  if (workflows.length > 0) {
+    redirect(`${base}/${encodeURIComponent(workflows[0]!.key)}`);
+  }
+
+  const canEdit = selected.role === 'owner' || selected.role === 'admin';
 
   return (
-    <Container maxW="full" py={{ base: 6, md: 8 }} px={{ base: 4, md: 8 }}>
-      <Stack gap={6}>
-        <PageHeader
-          title="Automations"
-          description={`${workflows.length} automation${workflows.length === 1 ? '' : 's'} in this workspace.`}
-        />
+    <Flex height="100dvh" overflow="hidden">
+      <AutomationList
+        workflows={workflows}
+        activeKey={null}
+        workspaceKey={workspaceKey}
+        canEdit={canEdit}
+      />
+      <Stack flex="1" p={8} minW={0}>
         <EmptyState
           icon={<LuWorkflow />}
-          title="Automation builder not built yet"
+          title="No automations yet"
           description={
-            workflows.length > 0
-              ? `This workspace holds: ${workflows.map((w) => w.name).join(', ')}.`
-              : 'No automations yet. Install a template from the organisation dashboard to get one.'
+            canEdit
+              ? 'Create one to start with a trigger and build a chain of steps, or install a template from the organisation dashboard to get a working example.'
+              : 'This workspace has no automations. An owner or admin can create one.'
           }
         />
       </Stack>
-    </Container>
+    </Flex>
   );
 }
