@@ -1,0 +1,72 @@
+/**
+ * App-wide chrome that is not a component: scrollbars.
+ *
+ * A plain stylesheet rather than Chakra's `globalCss`, because the provider is a
+ * generated snippet (`components/ui/provider.tsx`) that hands Chakra its stock
+ * `defaultSystem` — editing it to inject a custom system would be reverted the next
+ * time the snippet is regenerated, the same reasoning that keeps the colour-mode
+ * choice in the root layout rather than in the snippet.
+ *
+ * Scrollbar styling is split by engine on purpose. Chromium honours the
+ * `::-webkit-scrollbar` pseudo-elements, but *only* while the standard
+ * `scrollbar-width` is left alone — setting both makes the standard property win and
+ * the pseudo-elements are dropped. So the standard properties are applied only where
+ * the pseudo-elements do not exist, which is Firefox.
+ */
+
+:root {
+  --scrollbar-size: 12px;
+  --scrollbar-inset: 3px;
+  --scrollbar-thumb: rgb(0 0 0 / 0.18);
+  --scrollbar-thumb-hover: rgb(0 0 0 / 0.32);
+}
+
+.dark {
+  --scrollbar-thumb: rgb(255 255 255 / 0.2);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 0.36);
+}
+
+/* Firefox: no pseudo-elements, so use the standard properties. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/*
+ * The pill: a transparent border plus `background-clip: content-box` insets the thumb
+ * inside the track, so it reads as a floating bar rather than a groove. There is no
+ * padding property for a scrollbar thumb; this is the way to get one.
+ */
+::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  background-clip: content-box;
+  border: var(--scrollbar-inset) solid transparent;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+/*
+ * Hides the horizontal bar only, leaving the vertical one visible. Chromium can target
+ * one axis; Firefox cannot (`scrollbar-width` covers both), so there it degrades to the
+ * thin bar above rather than to no bar at all. A fade at the right edge carries the
+ * "there is more this way" signal in either case — see `components/scroll-fade.tsx`.
+ */
+.no-h-scrollbar::-webkit-scrollbar:horizontal {
+  /* `height: 0` still leaves a 2px sliver; `display: none` takes the track with it. */
+  display: none;
+}

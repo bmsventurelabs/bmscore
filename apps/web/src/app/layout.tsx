@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import './globals.css';
 import { EmotionRegistry } from '@/components/ui/emotion-registry';
 import { Provider } from '@/components/ui/provider';
 

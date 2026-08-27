@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Box, Button, Flex, Icon, Table, Text } from '@chakra-ui/react';
 import { LuArrowDown, LuArrowUp, LuTrash2 } from 'react-icons/lu';
 import { FormAlert } from '@/components/form-alert';
+import { ScrollFade, useHorizontalOverflow } from '@/components/scroll-fade';
 import { Checkbox } from '@/components/ui/checkbox';
 import { isSortable } from '@/lib/fields';
 import type { FieldView, RecordPage, RecordViewData } from '@/lib/server/api';
@@ -57,6 +58,7 @@ export function RecordGrid({
   const [open, setOpen] = useState<string | null>(null);
   const [result, setResult] = useState<DeleteRecordsState>({});
   const [pending, startTransition] = useTransition();
+  const { ref: scrollRef, hasMore, scrollbarWidth } = useHorizontalOverflow<HTMLDivElement>();
 
   // Selection is by record id, and ids do not survive the page changing under it.
   useEffect(() => {
@@ -108,112 +110,127 @@ export function RecordGrid({
         `flex="1" minH={0}` is what makes the rows scroll instead of the page: without
         the zero minimum a flex child refuses to shrink below its content, so the table
         would push the pagination off the bottom of the screen.
+
+        The relative wrapper exists only to anchor the fade. The table hides its
+        horizontal scrollbar, so the fade is what says the columns carry on past the
+        edge — and it only appears while there is somewhere left to scroll.
       */}
-      <Table.ScrollArea flex="1" minH={0} borderWidth="1px" borderColor="border" borderRadius="l2">
-        <Table.Root size="sm" stickyHeader interactive>
-          <Table.Header>
-            <Table.Row bg="bg.subtle">
-              <Table.ColumnHeader width="2.5rem" px={3}>
-                <Checkbox
-                  aria-label="Select all rows on this page"
-                  checked={allSelected ? true : someSelected ? 'indeterminate' : false}
-                  onCheckedChange={(event) =>
-                    setSelected(
-                      event.checked === true ? new Set(rows.map((row) => row.id)) : new Set(),
-                    )
-                  }
-                />
-              </Table.ColumnHeader>
+      <Box position="relative" flex="1" minH={0} display="flex" flexDirection="column">
+        <Table.ScrollArea
+          ref={scrollRef}
+          className="no-h-scrollbar"
+          flex="1"
+          minH={0}
+          borderTopWidth="1px"
+          borderBottomWidth="1px"
+          borderColor="border"
+        >
+          <Table.Root size="sm" stickyHeader interactive>
+            <Table.Header>
+              <Table.Row bg="bg.subtle">
+                <Table.ColumnHeader width="2.5rem" px={3}>
+                  <Checkbox
+                    aria-label="Select all rows on this page"
+                    checked={allSelected ? true : someSelected ? 'indeterminate' : false}
+                    onCheckedChange={(event) =>
+                      setSelected(
+                        event.checked === true ? new Set(rows.map((row) => row.id)) : new Set(),
+                      )
+                    }
+                  />
+                </Table.ColumnHeader>
 
-              {fields.map((field) => {
-                const sorted = view.sort?.field === field.key;
-                const sortable = isSortable(field.type);
-                return (
-                  <Table.ColumnHeader key={field.key} whiteSpace="nowrap">
-                    <Flex
-                      align="center"
-                      gap={1}
-                      cursor={sortable ? 'pointer' : 'default'}
-                      onClick={() => {
-                        if (!sortable) return;
-                        router.push(`${basePath}${toSearchParams(withSort(view, field.key))}`);
-                      }}
-                      title={sortable ? undefined : `${field.name} cannot be sorted on its type`}
-                    >
-                      {field.name}
-                      {field.required ? (
-                        <Text as="span" color="fg.error" aria-label="required">
-                          *
-                        </Text>
-                      ) : null}
-                      {sorted ? (
-                        <Icon asChild boxSize={3}>
-                          {view.sort?.direction === 'asc' ? <LuArrowUp /> : <LuArrowDown />}
-                        </Icon>
-                      ) : null}
-                    </Flex>
-                  </Table.ColumnHeader>
-                );
-              })}
+                {fields.map((field) => {
+                  const sorted = view.sort?.field === field.key;
+                  const sortable = isSortable(field.type);
+                  return (
+                    <Table.ColumnHeader key={field.key} whiteSpace="nowrap">
+                      <Flex
+                        align="center"
+                        gap={1}
+                        cursor={sortable ? 'pointer' : 'default'}
+                        onClick={() => {
+                          if (!sortable) return;
+                          router.push(`${basePath}${toSearchParams(withSort(view, field.key))}`);
+                        }}
+                        title={sortable ? undefined : `${field.name} cannot be sorted on its type`}
+                      >
+                        {field.name}
+                        {field.required ? (
+                          <Text as="span" color="fg.error" aria-label="required">
+                            *
+                          </Text>
+                        ) : null}
+                        {sorted ? (
+                          <Icon asChild boxSize={3}>
+                            {view.sort?.direction === 'asc' ? <LuArrowUp /> : <LuArrowDown />}
+                          </Icon>
+                        ) : null}
+                      </Flex>
+                    </Table.ColumnHeader>
+                  );
+                })}
 
-              <Table.ColumnHeader width="3rem" textAlign="center">
-                {addField}
-              </Table.ColumnHeader>
-            </Table.Row>
-          </Table.Header>
-
-          <Table.Body>
-            {rows.length === 0 ? (
-              <Table.Row>
-                <Table.Cell colSpan={fields.length + 2}>
-                  <Text py={8} textAlign="center" fontSize="sm" color="fg.muted">
-                    {view.filters.length > 0
-                      ? 'No records match these filters.'
-                      : 'No records yet.'}
-                  </Text>
-                </Table.Cell>
+                <Table.ColumnHeader width="3rem" textAlign="center">
+                  {addField}
+                </Table.ColumnHeader>
               </Table.Row>
-            ) : (
-              rows.map((row) => (
-                <Table.Row
-                  key={row.id}
-                  bg={selected.has(row.id) ? 'bg.emphasized' : undefined}
-                  cursor="pointer"
-                  /*
+            </Table.Header>
+
+            <Table.Body>
+              {rows.length === 0 ? (
+                <Table.Row>
+                  <Table.Cell colSpan={fields.length + 2}>
+                    <Text py={8} textAlign="center" fontSize="sm" color="fg.muted">
+                      {view.filters.length > 0
+                        ? 'No records match these filters.'
+                        : 'No records yet.'}
+                    </Text>
+                  </Table.Cell>
+                </Table.Row>
+              ) : (
+                rows.map((row) => (
+                  <Table.Row
+                    key={row.id}
+                    bg={selected.has(row.id) ? 'bg.emphasized' : undefined}
+                    cursor="pointer"
+                    /*
                     Selecting a row and opening it are different intentions, so a click
                     inside the select cell must not also open the drawer. The row asks
                     where the click came from rather than the cell calling
                     stopPropagation: stopping the event there also stops the checkbox's
                     own toggle, so the box would refuse to tick.
                   */
-                  onClick={(event) => {
-                    if ((event.target as HTMLElement).closest('[data-row-select]')) return;
-                    setOpen(row.id);
-                  }}
-                >
-                  <Table.Cell px={3} data-row-select="">
-                    <Checkbox
-                      aria-label={`Select record ${row.id}`}
-                      checked={selected.has(row.id)}
-                      onCheckedChange={(event) => toggle(row.id, event.checked === true)}
-                    />
-                  </Table.Cell>
-
-                  {fields.map((field) => (
-                    <Table.Cell key={field.key} maxW="18rem">
-                      <CellValue field={field} value={row.fields[field.key] ?? null} />
+                    onClick={(event) => {
+                      if ((event.target as HTMLElement).closest('[data-row-select]')) return;
+                      setOpen(row.id);
+                    }}
+                  >
+                    <Table.Cell px={3} data-row-select="">
+                      <Checkbox
+                        aria-label={`Select record ${row.id}`}
+                        checked={selected.has(row.id)}
+                        onCheckedChange={(event) => toggle(row.id, event.checked === true)}
+                      />
                     </Table.Cell>
-                  ))}
 
-                  <Table.Cell />
-                </Table.Row>
-              ))
-            )}
-          </Table.Body>
-        </Table.Root>
-      </Table.ScrollArea>
+                    {fields.map((field) => (
+                      <Table.Cell key={field.key} maxW="18rem">
+                        <CellValue field={field} value={row.fields[field.key] ?? null} />
+                      </Table.Cell>
+                    ))}
 
-      <Flex align="center" justify="space-between" gap={4} wrap="wrap" flexShrink={0}>
+                    <Table.Cell />
+                  </Table.Row>
+                ))
+              )}
+            </Table.Body>
+          </Table.Root>
+        </Table.ScrollArea>
+        <ScrollFade visible={hasMore} inset={scrollbarWidth} />
+      </Box>
+
+      <Flex align="center" justify="space-between" gap={4} wrap="wrap" flexShrink={0} px={4} py={2}>
         <Flex align="center" gap={2} minH="2rem">
           {selected.size > 0 ? (
             <>

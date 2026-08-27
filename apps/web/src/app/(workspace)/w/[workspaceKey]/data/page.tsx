@@ -42,7 +42,7 @@ export default async function DataIndexPage({
 
   return (
     <Stack gap={0} height="100dvh">
-      <Box px={{ base: 4, md: 6 }} pt={4}>
+      <Box px={4} pt={3}>
         <TableTabs
           collections={collections}
           activeKey={null}
@@ -50,7 +50,7 @@ export default async function DataIndexPage({
           canEditSchema={canEditSchema}
         />
       </Box>
-      <Box px={{ base: 4, md: 6 }} py={8}>
+      <Box px={4} py={8}>
         <EmptyState
           icon={<LuTable />}
           title="No tables yet"

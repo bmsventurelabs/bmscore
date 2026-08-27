@@ -75,9 +75,7 @@ export default async function CollectionPage({
   const linkOptions: LinkOptions = {};
   for (const field of collection.fields) {
     if (field.type !== 'relationship' || !field.related_collection) continue;
-    const target = collections.find(
-      (candidate) => candidate.key === field.related_collection,
-    );
+    const target = collections.find((candidate) => candidate.key === field.related_collection);
     try {
       const candidates = await api.queryRecords(
         session,
@@ -87,12 +85,10 @@ export default async function CollectionPage({
         { limit: 200 },
       );
       const labelKey = target ? labelFieldKey(target.fields) : undefined;
-      linkOptions[field.key] = candidates.records.map(
-        (record): LinkedRecord => ({
-          id: record.id,
-          label: labelKey ? (record.fields[labelKey] as string | null) : null,
-        }),
-      );
+      linkOptions[field.key] = candidates.records.map((record): LinkedRecord => ({
+        id: record.id,
+        label: labelKey ? (record.fields[labelKey] as string | null) : null,
+      }));
     } catch {
       // A link into a table this user cannot read leaves the picker empty rather than
       // failing the page; the links already on the record still show.
@@ -109,7 +105,13 @@ export default async function CollectionPage({
   */
   return (
     <Flex direction="column" height="100dvh" overflow="hidden">
-      <Box px={{ base: 4, md: 6 }} pt={4} flexShrink={0}>
+      {/*
+        No page gutter. The table runs edge to edge against the shell, which is what
+        makes this read as a data surface rather than a document with a grid in it. The
+        controls above it carry their own inset so their text still lines up with the
+        first column instead of butting against the sidebar.
+      */}
+      <Box px={4} pt={3} flexShrink={0}>
         <TableTabs
           collections={collections}
           activeKey={collectionKey}
@@ -118,7 +120,7 @@ export default async function CollectionPage({
         />
       </Box>
 
-      <Box px={{ base: 4, md: 6 }} pt={3} flexShrink={0}>
+      <Box px={4} pt={3} flexShrink={0}>
         <Flex align="center" justify="space-between" gap={4} wrap="wrap">
           <Stack gap={0}>
             <Heading as="h1" size="md">
@@ -131,27 +133,20 @@ export default async function CollectionPage({
             ) : null}
           </Stack>
           <NewRecordButton
-          fields={collection.fields}
-          workspaceKey={workspaceKey}
-          collectionKey={collectionKey}
-          members={members}
-          linkOptions={linkOptions}
+            fields={collection.fields}
+            workspaceKey={workspaceKey}
+            collectionKey={collectionKey}
+            members={members}
+            linkOptions={linkOptions}
           />
         </Flex>
 
         <FilterBar fields={collection.fields} view={view} basePath={basePath} />
       </Box>
 
-      <Flex
-        direction="column"
-        flex="1"
-        minH={0}
-        px={{ base: 4, md: 6 }}
-        pb={4}
-        gap={3}
-      >
+      <Flex direction="column" flex="1" minH={0} gap={0}>
         {queryError ? (
-          <Text fontSize="sm" color="fg.error" flexShrink={0}>
+          <Text fontSize="sm" color="fg.error" flexShrink={0} px={4} pb={2}>
             These filters could not be applied ({queryError}). Showing every record.
           </Text>
         ) : null}
@@ -168,8 +163,8 @@ export default async function CollectionPage({
           addField={
             canEditSchema ? (
               <AddFieldDialog
-              workspaceKey={workspaceKey}
-              collectionKey={collectionKey}
+                workspaceKey={workspaceKey}
+                collectionKey={collectionKey}
                 collections={collections}
               />
             ) : null
