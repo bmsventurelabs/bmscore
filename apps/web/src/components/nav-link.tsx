@@ -2,7 +2,8 @@
 
 import NextLink from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Box, Icon, Link as ChakraLink, Text } from '@chakra-ui/react';
+import { Box, Icon, Text } from '@chakra-ui/react';
+import { NavigationItem } from '@/components/ui/navigation-item';
 import { Tooltip } from '@/components/ui/tooltip';
 import {
   LuActivity,
@@ -68,22 +69,15 @@ export function NavLink({ label, href, icon, prefix = false, collapsed = false }
   const active = prefix ? pathname === href || pathname.startsWith(`${href}/`) : pathname === href;
 
   const link = (
-    <ChakraLink
+    <NavigationItem
+      variant="rail"
+      collapsed={collapsed}
       asChild
-      display="flex"
-      alignItems="center"
-      justifyContent={collapsed ? 'center' : 'flex-start'}
-      gap={2.5}
-      px={collapsed ? 0 : 3}
-      py={2}
-      width={collapsed ? '2.25rem' : undefined}
-      height={collapsed ? '2.25rem' : undefined}
-      borderRadius="l2"
-      fontSize="sm"
-      fontWeight={active ? 'semibold' : 'medium'}
-      color={active ? 'fg' : 'fg.muted'}
-      bg={active ? 'bg.emphasized' : 'transparent'}
-      _hover={{ bg: active ? 'bg.emphasized' : 'bg.subtle', color: 'fg', textDecoration: 'none' }}
+      /*
+        An attribute rather than a `variant="active"`, because selection has to compose
+        with the collapsed state and with every other variant — see `theme/recipes.ts`.
+      */
+      data-selected={active ? '' : undefined}
       aria-current={active ? 'page' : undefined}
       aria-label={collapsed ? label : undefined}
     >
@@ -97,7 +91,7 @@ export function NavLink({ label, href, icon, prefix = false, collapsed = false }
           </Box>
         )}
       </NextLink>
-    </ChakraLink>
+    </NavigationItem>
   );
 
   // The label has to go somewhere when the rail is icons only, and a tooltip is the

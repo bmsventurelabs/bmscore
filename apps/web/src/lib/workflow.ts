@@ -171,6 +171,45 @@ export const STEP_HINTS: Record<StepType, string> = {
   'workflow.start': 'Starts another automation and carries on without waiting.',
 };
 
+/**
+ * What kind of thing each step is.
+ *
+ * One mapping, read by three places that must agree: the node's accent colour, the label
+ * above its name on the canvas, and the groups in the "add a step" menu. Three copies of
+ * this would drift, and the drift would be silent — a step drawn orange and filed under
+ * Data reads as a bug in the product rather than in the table.
+ *
+ * The categories are about *who or what does the work*, which is the question somebody
+ * scanning a graph is actually asking: does this touch our records, call a model, branch,
+ * or wait for a person? That is why `wait.record` is Logic and `approval.request` is
+ * People — both pause the run, but only one of them is waiting for a human.
+ */
+export const STEP_CATEGORIES = ['data', 'ai', 'logic', 'people'] as const;
+export type StepCategory = (typeof STEP_CATEGORIES)[number];
+
+export const STEP_CATEGORY_LABELS: Record<StepCategory, string> = {
+  data: 'Data',
+  ai: 'AI',
+  logic: 'Logic',
+  people: 'People',
+};
+
+export const STEP_CATEGORY_OF: Record<StepType, StepCategory> = {
+  'record.find': 'data',
+  'record.create': 'data',
+  'record.update': 'data',
+  'agent.run': 'ai',
+  condition: 'logic',
+  'wait.record': 'logic',
+  'workflow.start': 'logic',
+  'approval.request': 'people',
+};
+
+/** The step types in one category, in the order `STEP_TYPES` lists them. */
+export function stepTypesIn(category: StepCategory): StepType[] {
+  return STEP_TYPES.filter((type) => STEP_CATEGORY_OF[type] === category);
+}
+
 /** The maximum the definition schema accepts. */
 export const MAX_STEPS = 50;
 

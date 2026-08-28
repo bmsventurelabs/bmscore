@@ -10,7 +10,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc -b --force",
+    "typecheck": "tsc -b --force && pnpm --filter @bmscore/web typecheck",
     "clean": "tsc -b --clean && rm -rf **/dist **/.turbo **/*.tsbuildinfo",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

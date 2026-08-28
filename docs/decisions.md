@@ -533,6 +533,61 @@ they belonged to, which is an operator action with a person watching — see
 
 ---
 
+### 2.26 The shell has two levels, and one Chakra system underneath it
+
+`apps/web` had two shells. `app/(workspace)/` was a **sibling** route group to
+`app/(org)/`, so entering a workspace replaced the organisation rail with a workspace
+rail carrying Data / Automations / AI. The product's hierarchy is
+`organisation → workspace → tool`, and that arrangement made the middle term invisible:
+you had not gone deeper, you had gone somewhere else, and the way back was an arrow in a
+tooltip.
+
+The workspace subtree now lives at `app/(org)/w/[workspaceKey]`. **No URL changed** —
+route groups do not appear in paths — but the rail, the command palette, the theme sync
+and the display preferences are mounted once, above both levels, rather than duplicated
+by a second shell that had to be kept in step. `WorkspaceHeader` and `WorkspaceNav` are
+what a workspace adds; `app/(org)/(dashboard)/layout.tsx` holds the page gutter the
+dashboard needs and a full-bleed tool must not have.
+
+Three consequences worth knowing before undoing any of them:
+
+- **The shell is viewport-height, not `min-height`.** Each of the five tool pages used to
+  measure `100dvh` for itself, and none of them subtracted the mobile bar above them.
+  `ResponsiveShell` is pinned to the viewport, so height arrives as `flex: 1` and the
+  scrolling belongs to whatever should own it — the dashboard layout for documents, the
+  grid or canvas for a tool.
+- **The rail defaults to expanded everywhere.** It used to collapse itself inside a
+  workspace, which reads as the rail jumping when you navigate. The stored preference is
+  now the only thing that changes it.
+- **One command palette.** Two would both bind Cmd-K. The workspace layout is below it and
+  cannot pass anything up, so `lib/command-targets.ts` derives the workspace's
+  destinations from the path instead of a registration context.
+
+Underneath both levels is a real Chakra system (`src/theme/`) rather than
+`defaultSystem` — tokens, semantic tokens, recipes and slot recipes, with navy as the
+default `colorPalette`. Two things about it that cost time to learn:
+
+- `createSystem(defaultConfig, …)` **deep-merges** semantic tokens, and Chakra writes its
+  own as `{ _light, _dark }`. An override written `{ base, _dark }` merges *into* that and
+  leaves `_light` intact, which then wins in light mode — the override silently does
+  nothing. `theme/semantic-tokens.ts` emits all three keys through one `mode()` helper for
+  exactly this reason. The app ground stayed white for an hour because of it.
+- **A styled `<button>` needs an explicit `color`.** It inherits the user agent's
+  `buttontext`, not the page's foreground — which looks deliberate in light mode and makes
+  the text vanish in dark. The `workflowNode` recipe shipped without one and every
+  canvas node lost its own name in dark mode. Any recipe rendering a `button` or `input`
+  sets `color` explicitly.
+- **A `'use client'` module must not export an object literal of components.**
+  `export const EditorSurface = { Root, Header, … }` type-checks, lints, and fails at run
+  time with "Element type is invalid… but got: undefined" on every page that renders it:
+  a client module's exports become client *references*, and property access does not
+  survive one. Export the parts individually and assemble the namespace with
+  `export * as` in a barrel — which is how Chakra itself ships `Dialog.Root`.
+- `components/ui/provider.tsx` **is no longer a generated snippet.** Comments in
+  `app/layout.tsx` and `globals.css` used to cite that fact to explain why neither of them
+  touched it; those comments have been corrected. A future Chakra CLI snippet must not
+  overwrite it.
+
 ## 3. Traps
 
 Environment facts that cost a failure to learn. None are guessable, and most fail in a way
@@ -719,12 +774,31 @@ RESTRICT` so a non-empty one cannot be removed by hand either. Deliberate until 
   `default`; `status: 'full'` is an operator stop sign nothing sets automatically.
 - **`record.find` filters cannot reference earlier steps** — filter values are literals,
   so "find records related to what triggered this" is not expressible.
-- **`apps/web` has no component or end-to-end tests.** Still true, and still the way
-  defects are found here: Stage 5's hydration mismatch (§2.19) was caught by clicking,
-  not by a gate, and so was Stage 11's — a render function passed from a Server Component
-  to a Client one, which `tsc` accepts and React refuses at runtime. There is now a `web`
-  vitest project, but it covers `src/lib` only — pure functions, no rendering — so it is
-  a place to put logic worth pinning rather than a component harness.
+- ~~**`apps/web` has no component or end-to-end tests.**~~ Half closed by the UI
+  refactor's Stage A: the `web` vitest project runs on `jsdom` with Testing Library, and
+  covers the shell's structure — nav, breadcrumb, active state, the route tree itself.
+  **There is still no end-to-end test.** Playwright was declined twice before and is not
+  here now, so nothing proves a real browser, a real server render or a real navigation,
+  and the entry below it still stands. Every UI defect this repo has shipped was found by
+  a person clicking — Stage 5's hydration mismatch (§2.19), Stage 11's render function
+  crossing the RSC boundary, and Stage A's own wordmark wrapping to three lines in the
+  collapsed rail, which the harness now has a regression test for **because** clicking
+  found it first.
+- **A workspace cannot tell an owned collection from a shared one.**
+  `MetadataCache.list` returns both, and `ReachableSet` knows the ceiling on each, but
+  `toView` in `apps/api/src/routes/collections.ts` drops `workspaceId` and the ceiling, so
+  the browser receives an undifferentiated list. Two things follow: Data cannot show
+  "shared from X" or hide schema actions the workspace may not perform, and the add-field
+  dialog offers every collection as a relationship target when the schema manager only
+  accepts own-workspace ones — so the user gets a 400 rather than a filtered picker.
+  Nothing is *unsafe*: the refusal happens server-side either way. Closing it means adding
+  the owner key and the four ceiling booleans to the collection view, which is additive
+  and read-only, and was deliberately left out of a UI-only refactor.
+- **`apps/web` was never in the typecheck gate.** The root `tsconfig.json` references
+  every package and app except `apps/web`, so `pnpm typecheck` had never compiled it and
+  three type errors had accumulated unnoticed. Fixed by appending
+  `pnpm --filter @bmscore/web typecheck` to the root script — a Next app with `noEmit`
+  cannot join the `tsc -b` project graph without `composite`, which conflicts with it.
 - **`pg_dump` must not be older than the Aurora server.** The provisioning image pins
   `postgresql17-client`; the engine version is discovered at runtime and can move ahead of
   it.

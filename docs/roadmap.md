@@ -621,6 +621,139 @@ prefix; per-organisation feature flags and branding on the organisation row.
 
 ---
 
+# UI structural refactor — Stages A to D
+
+`apps/web` worked and read as several unrelated CRUD screens. Three structural faults:
+the product hierarchy was invisible, there was no design system, and the three tools were
+pages that happened to contain editors rather than editors.
+
+Four stages, one per session, in this order — each depends on the one before it.
+Loading, empty and error states belong to the stage that touches the surface, not to a
+pass at the end.
+
+**Two rulings that shaped all four.** *Architecture over mock-up*: where the intended
+design asks for something the platform does not support, the platform wins and the item
+is dropped or reduced to an honest placeholder. And *no API changes*: this is UI work, so
+anything needing a new field is filed in `decisions.md` §5 rather than smuggled in.
+
+## Stage A — Shell, design system and a component harness — **done**
+
+- `src/theme/` — tokens, semantic tokens, recipes, slot recipes, navy as the default
+  `colorPalette`; `provider.tsx` stops being a generated snippet.
+- Move `app/(workspace)/w/**` under `app/(org)/` so the organisation rail persists, and
+  give the dashboard pages their own gutter in `app/(org)/(dashboard)/`. No URL changes.
+- `WorkspaceHeader` (breadcrumb, Share, overflow) and `WorkspaceNav` (Data / Automations /
+  AI). Trash moves into the overflow — it is not a fourth tool.
+- Shared editor primitives: `EditorSurface`, `EditorHeader`, `InspectorPanel`,
+  `LoadingSurface`, `ErrorSurface`, `NavigationItem`, `ToolbarButton`.
+- Widen the `web` vitest project to `jsdom` + Testing Library.
+
+**Shipped**, and recorded in [`decisions.md`](./decisions.md) §2.26. Three things worth
+carrying forward:
+
+- **`apps/web` had never been typechecked.** It is absent from the root `tsconfig.json`
+  references, so `pnpm typecheck` skipped it and three type errors had accumulated. Fixed,
+  and the root script now runs it.
+- **The semantic-token merge is a trap** — see §2.26. An override written `{ base, _dark }`
+  loses to Chakra's `_light` and silently does nothing.
+- **Driving it found the one defect the gates could not.** The wordmark rendered unchanged
+  into the 3.25rem rail, which wraps it rather than shrinking it; only obvious once the
+  rail became persistent. It has a regression test now — written after the browser found
+  it, which is the standing entry in `decisions.md` §5 restating itself.
+
+## Stage B — Data — **done**
+
+An Airtable-shaped data workspace: the tables as a left list rather than a tab strip, a
+denser grid with real column types, and view controls that read as a toolbar.
+
+**Shipped.** `data/layout.tsx` holds the table list, so switching table replaces only the
+grid and `loading.tsx` beside it means "the records are loading" rather than "you are
+leaving Data". `resolveCollections` dedupes the list the layout and the page both need.
+The grid shows each column's type in its header, renders selects as coloured pills, people
+as initials, checkboxes as boxes and links as chips, and pins the row action to the right
+edge. `ViewToolbar` replaces the always-open filter form with a Filter button carrying its
+own count, and adds a Sort menu — whose "Clear sort" is the first caller `withoutSort` has
+ever had.
+
+Four things worth carrying forward:
+
+- **An object literal exported from a `'use client'` module breaks across the RSC
+  boundary.** `export const EditorSurface = { Root, … }` gave every page
+  "Element type is invalid… got: undefined". The parts are exported individually and
+  assembled with `export * as` in the barrel, which is how Chakra ships `Dialog.Root`.
+  Recorded in `decisions.md` §2.26.
+- **`truncate` does nothing to an inline box.** Long text ignored the cell's `maxWidth`
+  and painted over the columns beside it. The renderer needs `display: block` *and* the
+  cell needs `overflow: hidden`; either alone is not enough.
+- **An empty state inside a `colSpan` cell is centred on the table, not the viewport** —
+  with fifteen columns the sentence sat off the right of the screen. It lives outside the
+  table now.
+- **Select colours are derived, never semantic.** `lib/select-tone.ts` hashes the choice
+  text, because the backend stores no colour and mapping "critical" to red would work for
+  English operations vocabulary and quietly fail for anything else.
+
+**Not done, deliberately:** "shared from X" and owner-only schema actions. `decisions.md`
+§5 records why the browser cannot tell an owned collection from a shared one, and closing
+that is an API change.
+
+## Stage C — Automations — **done**
+
+**The plan said three panes with a docked inspector and a step library. That was
+overruled, and the instruction was right.** The floating properties panel stays floating,
+and steps are still added from a dropdown on the edge's `+`.
+
+The reason is worth recording, because the original plan copied a shape without checking
+what it was for: a step library exists so you can *drag* a step somewhere, and the `+` is
+already **on the edge you are inserting into**. The menu therefore knows where the step
+goes and there is nothing to aim at — a library would have moved that decision into a drag
+whose drop target is the thing the `+` was standing for. And a docked inspector takes a
+third of the width from a graph permanently, which is what the floating panel was
+introduced to stop.
+
+**Shipped.** `automations/layout.tsx` holds the list, matching Data. The canvas sits in an
+`EditorSurface`, `PublishBadge` replaces the three-chip pile-up, and the dropdown is
+grouped Data / AI / Logic / People from `STEP_CATEGORY_OF` — the same mapping that colours
+the node accents, so a step cannot be filed under one heading and drawn in another's
+colour.
+
+Three things worth carrying forward:
+
+- **A node now shows names, not keys.** It read `Ask an agent / maintenance_coordinator`
+  — the definition's storage format on screen. `lib/workflow-summary.ts` resolves keys
+  against lists the builder already holds, and renders what a step still *needs* as a
+  state rather than as grey text.
+- **The floating panel bug is fixed at its cause.** It read `window.innerWidth`, got `0`
+  before layout, and `Math.max(16, …)` pinned it over the sidebar permanently — because
+  `defaultPosition` is read once when the machine initialises. It measures the canvas
+  element now, with a `ResizeObserver` retrying until a non-zero width appears.
+- **A `<button>` inherits `buttontext`, not the page's colour.** The `workflowNode` recipe
+  had no explicit `color`, which looked deliberate in light mode and made every node's own
+  name vanish in dark. Found by toggling the theme in a browser; the harness cannot catch
+  it, because `vitest.config.ts` deliberately runs with `css: false`.
+
+**Failed runs** are no longer a red chip in a row of chips. `RunStrip` promotes the most
+recent failure out of the row and shows its error in full with a link to the run — a
+status hides the one thing the person needs, which is the reason.
+
+## Stage D — AI, then the responsive and regression sweep
+
+Chakra's `Splitter` for a resizable ~50/50 test-chat and configuration split — no second
+split-pane library. Configuration tabs around Instructions / Access / Knowledge /
+Channels / Settings, with the access matrix in user-facing language (View / Add / Edit /
+Delete over Read / Create / Update / Delete; the backend terms do not change).
+
+**Knowledge and Channels are placeholders**, and honest ones. There is no agent-file
+subsystem and no channel subsystem anywhere in the platform, so neither may list a
+provider that cannot be connected — `empty-state.tsx` already sets that tone. There is no
+version-history endpoint either: the agent detail returns exactly `draft` and `published`,
+so make those two states unambiguous rather than inventing a version browser.
+
+Then the responsive pass. This is a desktop operations app; collapse secondary panels
+into drawers on smaller screens rather than shrinking three panes until all three are
+unusable.
+
+---
+
 ## Documentation that moves with the code
 
 - ~~§2.1 claims zero egress. Still true of the VPC after Stage 2, but it needs the footnote

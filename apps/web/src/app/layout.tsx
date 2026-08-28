@@ -23,8 +23,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             same to everybody who is being shown it, and following the OS makes a
             first screenshot depend on the machine that took it.
 
-            Passed here rather than edited into the generated provider snippet, so
-            regenerating that snippet cannot quietly revert the app's choice.
+            Passed here rather than set inside the provider, so the two colour-mode
+            decisions — which themes exist, and which one a new account gets — stay in
+            one place. (This used to say "rather than edited into the generated provider
+            snippet". `provider.tsx` is hand-written now and applies `theme/system.ts`;
+            it is no longer regenerable.)
 
             The *stored* preference is applied by `ThemeSync` inside the app shell,
             not here: this layout renders for signed-out pages too, and reading a

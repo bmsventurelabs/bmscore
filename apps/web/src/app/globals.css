@@ -1,11 +1,13 @@
 /**
  * App-wide chrome that is not a component: scrollbars.
  *
- * A plain stylesheet rather than Chakra's `globalCss`, because the provider is a
- * generated snippet (`components/ui/provider.tsx`) that hands Chakra its stock
- * `defaultSystem` — editing it to inject a custom system would be reverted the next
- * time the snippet is regenerated, the same reasoning that keeps the colour-mode
- * choice in the root layout rather than in the snippet.
+ * A plain stylesheet rather than Chakra's `globalCss`. That used to be because the
+ * provider was a generated snippet handing Chakra its stock `defaultSystem`; there is a
+ * custom system now (`theme/system.ts`), and `globalCss` is where the app's default
+ * `colorPalette` is set. What keeps *this* here is different: it is engine-conditional
+ * CSS. `@supports not selector(::-webkit-scrollbar)` and the pseudo-element rules below
+ * express a branch on the browser, not a design token, and the one value that varies —
+ * `--table-header-height` — is measured and written by the grid at run time.
  *
  * Scrollbar styling is split by engine on purpose. Chromium honours the
  * `::-webkit-scrollbar` pseudo-elements, but *only* while the standard

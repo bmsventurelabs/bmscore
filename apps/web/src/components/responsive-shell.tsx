@@ -32,7 +32,7 @@ const COLLAPSE_KEY = 'bmscore.sidebar.collapsed';
 export function ResponsiveShell({
   children,
   sidebar,
-  routeDefaultCollapsed,
+  routeDefaultCollapsed = false,
   title,
 }: {
   children: React.ReactNode;
@@ -46,11 +46,16 @@ export function ResponsiveShell({
    */
   sidebar: React.ReactNode;
   /**
-   * What the route would have chosen — expanded at organisation level, collapsed in a
-   * workspace. Used until the person has expressed a preference, and as the server
-   * render, so the first paint matches what shipped before this component existed.
+   * The starting point, before the person has expressed a preference, and the server
+   * render.
+   *
+   * This used to differ by route — expanded at organisation level, collapsed inside a
+   * workspace — which made sense while entering a workspace swapped one shell for
+   * another. It is one persistent rail now, and a rail that collapses itself as you
+   * navigate is a rail that appears to jump. So it defaults to expanded everywhere and
+   * the stored preference below is the only thing that changes it.
    */
-  routeDefaultCollapsed: boolean;
+  routeDefaultCollapsed?: boolean;
   /** Shown beside the hamburger on mobile, where the sidebar's own header is hidden. */
   title: string;
 }) {
@@ -81,8 +86,20 @@ export function ResponsiveShell({
     });
   }
 
+  /*
+    A fixed-height shell, not a `minHeight` one.
+
+    The workspace tools are editors that must fill exactly what is left of the viewport
+    and scroll inside themselves. While the shell only had a *minimum* height, each of
+    them measured `100dvh` for itself — five copies of one number, none of which
+    subtracted the mobile bar above them. Pinning the shell to the viewport here means
+    the height arrives as `flex: 1` and nothing downstream has to do arithmetic.
+
+    The dashboard pages, which do scroll as documents, get their scrolling back from
+    `(dashboard)/layout.tsx`.
+  */
   return (
-    <Flex minH="100dvh" align="stretch">
+    <Flex height="100dvh" overflow="hidden" align="stretch">
       {/*
         Two renderings of one sidebar, switched by CSS rather than by JavaScript.
         A `useMediaQuery` would work and would flash the wrong one on first paint,
@@ -92,7 +109,7 @@ export function ResponsiveShell({
         <SidebarCollapseProvider collapsed={collapsed}>{sidebar}</SidebarCollapseProvider>
       </Box>
 
-      <Box flex="1" minW={0} display="flex" flexDirection="column">
+      <Box flex="1" minW={0} minH={0} display="flex" flexDirection="column">
         {/* The mobile bar. Hidden from desktop entirely, not merely shrunk. */}
         <Flex
           display={{ base: 'flex', md: 'none' }}

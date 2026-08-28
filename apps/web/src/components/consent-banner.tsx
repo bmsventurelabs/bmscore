@@ -58,9 +58,9 @@ export function ConsentBanner() {
             Cookies
           </Text>
           <Text fontSize="sm" color="fg.muted">
-            We use cookies to keep you signed in and to remember which organisation you were
-            looking at. Those are essential and cannot be turned off. We do not currently set
-            any analytics cookies — this asks whether we may if that changes.{' '}
+            We use cookies to keep you signed in and to remember which organisation you were looking
+            at. Those are essential and cannot be turned off. We do not currently set any analytics
+            cookies — this asks whether we may if that changes.{' '}
             <ChakraLink asChild fontWeight="medium">
               <NextLink href="/legal/privacy">Read more</NextLink>
             </ChakraLink>

@@ -71,7 +71,11 @@ export function HelpMenu({ collapsed = false }: { collapsed?: boolean }) {
             Keyboard shortcuts
           </MenuItem>
           <MenuItem value="changelog" asChild>
-            <a href="https://github.com/wathugroup/bmscore/releases" target="_blank" rel="noreferrer">
+            <a
+              href="https://github.com/wathugroup/bmscore/releases"
+              target="_blank"
+              rel="noreferrer"
+            >
               <Icon as={LuScrollText} boxSize={4} />
               What&apos;s new
             </a>

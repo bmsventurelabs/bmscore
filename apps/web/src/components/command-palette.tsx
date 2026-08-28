@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { Box, Flex, Input, Kbd, Stack, Text } from '@chakra-ui/react';
 import { DialogBackdrop, DialogContent, DialogRoot } from '@/components/ui/dialog';
+import { workspaceCommandTargets } from '@/lib/command-targets';
 
 export interface CommandTarget {
   id: string;
@@ -55,6 +56,7 @@ function matches(query: string, target: CommandTarget): number | null {
 
 export function CommandPalette({ targets }: { targets: CommandTarget[] }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -74,14 +76,25 @@ export function CommandPalette({ targets }: { targets: CommandTarget[] }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  /*
+    One palette exists, mounted by the organisation layout, because two would both bind
+    Cmd-K. The workspace layout is below it and cannot pass anything up, so the
+    workspace's own destinations are derived from the path instead — see
+    `lib/command-targets.ts` for why that beats a registration context.
+  */
+  const all = useMemo(
+    () => [...targets, ...workspaceCommandTargets(pathname)],
+    [targets, pathname],
+  );
+
   const results = useMemo(() => {
-    return targets
+    return all
       .map((target) => ({ target, score: matches(query, target) }))
       .filter((entry): entry is { target: CommandTarget; score: number } => entry.score !== null)
       .sort((a, b) => a.score - b.score)
       .slice(0, 12)
       .map((entry) => entry.target);
-  }, [targets, query]);
+  }, [all, query]);
 
   // Reset the highlight whenever the list changes underneath it, or Enter navigates to
   // whatever happens to be at an index that no longer means what it did.
@@ -133,15 +146,14 @@ export function CommandPalette({ targets }: { targets: CommandTarget[] }) {
         <Stack gap={0} maxH="20rem" overflowY="auto" p={2}>
           {results.length === 0 ? (
             <Text fontSize="sm" color="fg.muted" px={2} py={3}>
-              Nothing matches. The palette moves you around the app — searching your
-              records is a different thing and is not here yet.
+              Nothing matches. The palette moves you around the app — searching your records is a
+              different thing and is not here yet.
             </Text>
           ) : (
             results.map((target, index) => (
+              /* `asChild`, not `as="button"` — see the note in `appearance-form.tsx`. */
               <Flex
                 key={target.id}
-                as="button"
-                type="button"
                 align="center"
                 justify="space-between"
                 gap={3}
@@ -149,16 +161,22 @@ export function CommandPalette({ targets }: { targets: CommandTarget[] }) {
                 py={2}
                 borderRadius="l2"
                 textAlign="left"
-                bg={index === active ? 'bg.subtle' : 'transparent'}
-                onMouseEnter={() => setActive(index)}
-                onClick={() => go(target)}
+                bg={index === active ? 'bg.selected' : 'transparent'}
+                color={index === active ? 'fg.selected' : undefined}
+                asChild
               >
-                <Text fontSize="sm" truncate>
-                  {target.label}
-                </Text>
-                <Text fontSize="xs" color="fg.muted" flexShrink={0}>
-                  {target.group}
-                </Text>
+                <button
+                  type="button"
+                  onMouseEnter={() => setActive(index)}
+                  onClick={() => go(target)}
+                >
+                  <Text fontSize="sm" truncate>
+                    {target.label}
+                  </Text>
+                  <Text fontSize="xs" color="fg.muted" flexShrink={0}>
+                    {target.group}
+                  </Text>
+                </button>
               </Flex>
             ))
           )}

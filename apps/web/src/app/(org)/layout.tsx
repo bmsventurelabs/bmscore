@@ -1,4 +1,3 @@
-import { Box, Container, Heading } from '@chakra-ui/react';
 import { AppMain, AppSidebar } from '@/components/app-sidebar';
 import { CommandPalette, type CommandTarget } from '@/components/command-palette';
 import { ResponsiveShell } from '@/components/responsive-shell';
@@ -13,12 +12,24 @@ import { resolveNotifications } from '@/lib/server/notifications';
 import { personLabel } from '@/lib/people';
 
 /**
- * The organisation dashboard shell.
+ * The application shell — **the only one**, and the outer of the app's two levels.
  *
- * The outer of the app's two levels. Everything here is organisation-scoped: the
- * workspace a page might touch is chosen inside the page (Templates picks an install
- * target; Activity and Approvals fan out across all of them), never carried by this
- * layout. Entering a workspace leaves this shell entirely for `(workspace)`.
+ * ## What changed, and why it was the whole problem
+ *
+ * `w/[workspaceKey]` used to live in a sibling route group, so entering a workspace
+ * *replaced* this shell with a second one whose rail carried Data / Automations / AI.
+ * The product's actual hierarchy is `organisation → workspace → tool`, and that
+ * arrangement made the middle term invisible: you had not gone deeper, you had gone
+ * somewhere else, and the only way back was an arrow in a tooltip.
+ *
+ * The workspace subtree is a child of this layout now. **No URL changed** — `(org)` is a
+ * route group and route groups do not appear in paths — but the rail, the command
+ * palette, the theme sync and the display preferences are mounted once, above both
+ * levels, instead of being duplicated by a second shell that had to be kept in step.
+ *
+ * The nav below is organisation-scoped and stays that way. Data, Automations and AI
+ * belong to a workspace and are rendered by `WorkspaceNav` under the workspace header;
+ * putting them here would flatten the hierarchy again from the other direction.
  *
  * `resolveOrganisation` is called here *and* in the pages below. That is not a double
  * fetch: it is `cache()`-deduped per request, which is how this app compensates for
@@ -53,13 +64,20 @@ const NAV: { title?: string; items: NavItem[] }[] = [
 ];
 
 export default async function OrganisationLayout({ children }: { children: React.ReactNode }) {
+  /*
+    `/home` is the post-login destination for anything under this layout, including the
+    workspace subtree. A session that expires while somebody is looking at a table
+    therefore returns them to Home rather than to that table. Threading the real path
+    through would mean reading it from `headers()`, which layouts are not given cleanly;
+    a known, small loss, recorded rather than left to be discovered.
+  */
   const { session, organisations, selected } = await resolveOrganisation('/home');
   const profile = await resolveProfile(session);
   const notifications = await resolveNotifications(session, selected.organisation_id);
 
-  // Everywhere the palette can take you. Built here rather than inside the palette so
-  // it stays a dumb matcher over data the layout already had — and so the destinations
-  // are the same list the sidebar renders, not a second copy that can drift.
+  // Everywhere the palette can take you at *this* level. The workspace's own
+  // destinations are derived from the path inside the palette — see
+  // `lib/command-targets.ts` for why they are not passed down from here.
   const targets: CommandTarget[] = [
     ...NAV.flatMap((group) =>
       group.items.map((item): CommandTarget => ({
@@ -90,16 +108,8 @@ export default async function OrganisationLayout({ children }: { children: React
       <CommandPalette targets={targets} />
       <ResponsiveShell
         title={selected.name}
-        routeDefaultCollapsed={false}
         sidebar={
           <AppSidebar
-            header={
-              <Box px={1}>
-                <Heading size="md" letterSpacing="tight">
-                  bmscore
-                </Heading>
-              </Box>
-            }
             groups={NAV}
             organisations={organisations}
             selected={selected}
@@ -114,9 +124,7 @@ export default async function OrganisationLayout({ children }: { children: React
             timezone={profile.preferences.timezone}
             dateFormat={profile.preferences.date_format}
           >
-            <Container maxW="6xl" py={{ base: 6, md: 8 }} px={{ base: 4, md: 8 }}>
-              {children}
-            </Container>
+            {children}
           </DisplayPreferencesProvider>
         </AppMain>
       </ResponsiveShell>

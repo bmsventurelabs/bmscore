@@ -2,6 +2,7 @@
 
 import { Box, Flex, Stack } from '@chakra-ui/react';
 import { logoutAction } from '@/lib/server/logout';
+import { Brand } from './brand';
 import { switchOrganisationAction } from '@/lib/server/organisation-switch';
 import type { OrganisationSummary } from '@/lib/server/api';
 import { HelpMenu } from './help-menu';
@@ -13,8 +14,6 @@ import type { NotificationView } from '@/lib/server/api';
 import { markAllNotificationsReadAction } from '@/lib/server/notification-actions';
 
 interface AppSidebarProps {
-  /** Rendered above the nav — the brand at organisation level, "← Back" in a workspace. */
-  header: React.ReactNode;
   /** Nav groups, in order. A group with no title renders as a plain run of links. */
   groups: { title?: string; items: NavItem[] }[];
   organisations: OrganisationSummary[];
@@ -29,11 +28,12 @@ interface AppSidebarProps {
    */
   notifications: { notifications: NotificationView[]; unread: number };
   /**
-   * The route's default: icons only inside a workspace, labels at organisation level.
+   * The starting point: labels, unless something says otherwise.
    *
    * A *default*, not the answer — `ResponsiveShell` overrides it through context once
-   * the person has expressed a preference. It is still a prop because the sidebar has to
-   * render sensibly on the server, before any provider exists.
+   * the person has expressed a preference, and the mobile drawer forces it false. It is
+   * still a prop because the sidebar has to render sensibly on the server, before any
+   * provider exists.
    */
   collapsed?: boolean;
 }
@@ -44,17 +44,16 @@ const RAIL_WIDTH = '3.25rem';
 /**
  * The persistent left rail, shared by both levels of the app.
  *
- * One component rather than two because the difference between the organisation
- * dashboard and a workspace is entirely in `header` and `groups` — the rail, the
- * profile menu at the bottom and the scroll behaviour are the same shell, and two
- * copies would drift.
+ * One component, and now one instance: the organisation shell mounts it above both
+ * levels, so a workspace no longer swaps in a rail of its own. `header` and `groups`
+ * stayed props because the shape is still worth keeping general, but the second caller
+ * that justified them is gone.
  *
  * A Server Component: it reads nothing from the browser and closes over the Server
  * Actions the profile menu posts to, so the only client JavaScript in the shell is
  * the active-link check and the dropdown itself.
  */
 export function AppSidebar({
-  header,
   groups,
   organisations,
   selected,
@@ -76,9 +75,9 @@ export function AppSidebar({
       direction="column"
       width={collapsed ? RAIL_WIDTH : SIDEBAR_WIDTH}
       flexShrink={0}
-      height="100dvh"
-      position="sticky"
-      top={0}
+      /* A full-height child of a viewport-height shell, so `height: 100%` is the whole
+         answer — `position: sticky` was compensating for a shell that scrolled. */
+      height="full"
       borderRightWidth="1px"
       borderColor="border"
       bg="bg.panel"
@@ -89,7 +88,7 @@ export function AppSidebar({
         borderBottomWidth="1px"
         borderColor="border"
       >
-        {header}
+        <Brand collapsed={collapsed} />
       </Box>
 
       <Stack
@@ -155,10 +154,27 @@ export function AppSidebar({
   );
 }
 
-/** The scrolling area beside the sidebar. Both shells wrap their children in it. */
+/**
+ * The area beside the rail. The one shell wraps its children in it.
+ *
+ * A fixed-size flex column, not a scrolling one: what goes inside is either a workspace
+ * tool, which fills it exactly and scrolls internally, or the dashboard layout, which
+ * adds its own `overflowY: auto`. Making *this* the scroller would take that choice away
+ * from both.
+ */
 export function AppMain({ children }: { children: React.ReactNode }) {
   return (
-    <Box as="main" id="main" flex="1" minW={0} minH="100dvh" bg="bg">
+    <Box
+      as="main"
+      id="main"
+      flex="1"
+      minW={0}
+      minH={0}
+      display="flex"
+      flexDirection="column"
+      overflow="hidden"
+      bg="bg"
+    >
       {children}
     </Box>
   );
