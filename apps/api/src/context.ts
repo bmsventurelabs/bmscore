@@ -26,6 +26,7 @@ import {
 import { MetadataCache, RecordEngine, SchemaManager } from '@bmscore/records';
 import { AgentFactory, AgentService, ModelFactory, ThreadService } from '@bmscore/agents';
 import { ApprovalService, WorkflowRunner } from '@bmscore/workflows';
+import { InboxWorkflowNotifier, NotificationService } from '@bmscore/inbox';
 import {
   EventBridgeScheduleManager,
   InMemoryEventPublisher,
@@ -84,9 +85,25 @@ export interface AppContext {
   emailPublisher: EmailPublisher;
   workflows: WorkflowRunner;
   approvals: ApprovalService;
+  /**
+   * In-app notifications — the bell.
+   *
+   * Stateless, so one instance serves every tenant: the tenant is the `Queryable` each
+   * call is handed, exactly as `SchemaManager` and `RecordEngine` take a scope.
+   */
+  notifications: NotificationService;
   scheduleManager: ScheduleManager;
   stage: string;
   region: string;
+  /**
+   * Where a link in an email should point.
+   *
+   * The API is reached through the same CloudFront distribution as the web app but is
+   * not itself a page, so it cannot derive this from a request — and a request-derived
+   * value would be attacker-controlled through `Host`, which is exactly the header you
+   * must not build an invitation link from.
+   */
+  appUrl: string;
   /** ARN of the tenant provisioning state machine; absent in local mode. */
   provisioningStateMachineArn?: string;
   /**
@@ -117,6 +134,7 @@ export interface BuildContextOptions {
   agentFactory?: AgentFactory;
   eventPublisher?: EventPublisher;
   emailPublisher?: EmailPublisher;
+  notifications?: NotificationService;
   workflows?: WorkflowRunner;
   approvals?: ApprovalService;
   scheduleManager?: ScheduleManager;
@@ -192,6 +210,8 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
   //
   // The API starts runs and reads them; it never resumes one. Resuming happens in the
   // worker, so a parked run survives this process exiting (plan.md §37).
+  const notifications = options.notifications ?? new NotificationService();
+
   const agentRunnerRef: { current?: AgentFactory } = {};
   const workflows =
     options.workflows ??
@@ -206,6 +226,9 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
         },
       },
       logger,
+      // The API starts runs, so a run that fails or parks in an HTTP request raises its
+      // notification here. The worker wires the same notifier for the runs it resumes.
+      notifier: new InboxWorkflowNotifier({ connections, notifications, logger }),
     });
 
   const agentFactory =
@@ -241,9 +264,13 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
     emailPublisher,
     workflows,
     approvals,
+    notifications,
     scheduleManager,
     stage: optionalEnv('BMSCORE_STAGE', 'dev', env),
     region: optionalEnv('AWS_REGION', 'af-south-1', env),
+    // Trailing slashes trimmed once here, so every caller can concatenate a path
+    // without producing `https://host//invite/...`.
+    appUrl: optionalEnv('APP_URL', 'http://localhost:3001', env).replace(/\/+$/, ''),
     provisioningStateMachineArn: env.TENANT_PROVISIONING_STATE_MACHINE_ARN,
     templateInstallStateMachineArn: env.TEMPLATE_INSTALL_STATE_MACHINE_ARN,
     async shutdown() {

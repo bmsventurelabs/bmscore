@@ -48,7 +48,35 @@ interface MeView {
   email: string | null;
   display_name: string | null;
   preferences: Record<string, unknown>;
+  /** What has been accepted, so the shell knows whether to prompt. */
+  compliance: Record<string, unknown>;
 }
+
+const ChangePasswordBody = z
+  .object({
+    current_password: z.string().min(1).max(256),
+    // Cognito enforces the pool's real policy and rejects with its own message, which
+    // is surfaced verbatim. Twelve is the floor the register form already advertises;
+    // duplicating the whole policy here would mean two definitions of it.
+    new_password: z.string().min(12).max(256),
+  })
+  .strict();
+
+const ChangeEmailBody = z.object({ email: z.string().trim().toLowerCase().email() }).strict();
+
+const ComplianceBody = z
+  .object({
+    terms_version: z.string().min(1).max(32).optional(),
+    analytics_cookies: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    (body) => body.terms_version !== undefined || body.analytics_cookies !== undefined,
+    { message: 'Provide a terms version or a cookie decision' },
+  );
+
+/** Six digits, from an email or an authenticator. Both are the same shape. */
+const CodeBody = z.object({ code: z.string().trim().min(4).max(16) }).strict();
 
 /** Another person, as a colleague may see them. */
 interface DirectoryUserView {
@@ -130,6 +158,191 @@ export const userRoutes = (context: AppContext): FastifyPluginAsync =>
     });
 
     /**
+     * Security — the credential half of a person's settings.
+     *
+     * Every route below is authorised by **the caller's own access token**, handed to
+     * Cognito's token-authorised API. The task holds no admin powers over the user pool
+     * (see `user-profile-client.ts`), so there is no argument any of these could be
+     * given that would make them act on somebody else's account. That is the property
+     * worth keeping when adding to this group.
+     *
+     * None of them touch the `users` projection: a password, an authenticator and a
+     * verified address are identity, and identity lives in Cognito. The projection
+     * holds what a *screen* needs, and `GET /me` re-reads it from Cognito anyway.
+     */
+    fastify.get('/me/security', auth, async (request) => {
+      const cognito = await context.userProfiles.getProfile(accessTokenOf(request));
+      return {
+        security: {
+          email: cognito.email ?? null,
+          email_verified: cognito.emailVerified ?? false,
+          mfa_enabled: cognito.mfaEnabled ?? false,
+        },
+      };
+    });
+
+    /**
+     * Changes the password.
+     *
+     * The current password is required — an access token lifted from a browser must
+     * not be enough to lock somebody out of their own account. Note what this does
+     * *not* do: existing sessions survive, because Cognito does not revoke on a
+     * password change. Somebody changing it because they fear a stolen session needs
+     * `sign-out-everywhere` too, and the response says so.
+     */
+    fastify.post('/me/password', auth, async (request) => {
+      const body = ChangePasswordBody.parse(request.body);
+      await context.userProfiles.changePassword(accessTokenOf(request), {
+        current: body.current_password,
+        next: body.new_password,
+      });
+
+      request.log.info({ user_id: requireUser(request).userId }, 'password changed');
+      return { changed: true, other_sessions_still_valid: true };
+    });
+
+    /**
+     * Starts an email change. Cognito emails a code to the **new** address.
+     *
+     * Nothing is settled until the code comes back: the attribute is written but
+     * unverified, and sign-in keeps using the old address. The projection is
+     * deliberately left alone until `confirm` — writing the new address here would put
+     * an address in every member list that the person cannot yet sign in with.
+     */
+    fastify.post('/me/email', auth, async (request) => {
+      const body = ChangeEmailBody.parse(request.body);
+      await context.userProfiles.startEmailChange(accessTokenOf(request), body.email);
+
+      request.log.info({ user_id: requireUser(request).userId }, 'email change started');
+      return { pending_email: body.email, verification_required: true };
+    });
+
+    /**
+     * Confirms the email change, then catches the projection up.
+     *
+     * Cognito first, projection second — the same ordering `PATCH /me` uses and for the
+     * same reason. Here it matters more: the projection's `email` is what a member list
+     * renders and what `getByEmail` answers an invitation with, so writing it before
+     * Cognito had accepted the change would make an unverified address look like an
+     * account.
+     */
+    fastify.post('/me/email/verify', auth, async (request) => {
+      const user = requireUser(request);
+      const body = CodeBody.parse(request.body);
+
+      await context.userProfiles.confirmEmailChange(accessTokenOf(request), body.code);
+
+      const cognito = await context.userProfiles.getProfile(accessTokenOf(request));
+      if (!cognito.email)
+        throw new Error('Cognito confirmed an email change and returned no email');
+
+      const profile = await context.controlPlane.users.upsertProfile({
+        userId: user.userId,
+        email: cognito.email,
+        now: new Date().toISOString(),
+      });
+
+      request.log.info({ user_id: user.userId }, 'email change confirmed');
+      return { user: toMeView(profile) };
+    });
+
+    /**
+     * Associates an authenticator, returning the secret **once**.
+     *
+     * Not yet in force: MFA is switched on by `POST /me/mfa/verify`, once a code proves
+     * the secret actually reached an app that can produce one. Calling this twice
+     * simply produces a new secret and abandons the old, which is the recovery for
+     * "I closed the page before scanning".
+     */
+    fastify.post('/me/mfa', auth, async (request) => {
+      const user = requireUser(request);
+      const cognito = await context.userProfiles.getProfile(accessTokenOf(request));
+      const enrolment = await context.userProfiles.startMfaEnrolment(
+        accessTokenOf(request),
+        cognito.email ?? user.userId,
+      );
+
+      request.log.info({ user_id: user.userId }, 'mfa enrolment started');
+      // The secret is in the body and nowhere else — not logged, not stored, and gone
+      // from this platform the moment the response is written.
+      return { secret: enrolment.secret, uri: enrolment.uri };
+    });
+
+    fastify.post('/me/mfa/verify', auth, async (request) => {
+      const body = CodeBody.parse(request.body);
+      await context.userProfiles.confirmMfaEnrolment(accessTokenOf(request), body.code);
+
+      request.log.info({ user_id: requireUser(request).userId }, 'mfa enabled');
+      return { mfa_enabled: true };
+    });
+
+    fastify.delete('/me/mfa', auth, async (request) => {
+      await context.userProfiles.disableMfa(accessTokenOf(request));
+
+      // Warn, not info: turning off a second factor is the kind of thing somebody asks
+      // about afterwards, and Stage 9's audit reader has no view of Cognito at all.
+      request.log.warn({ user_id: requireUser(request).userId }, 'mfa disabled');
+      return { mfa_enabled: false };
+    });
+
+    /**
+     * Revokes every refresh token, on every device.
+     *
+     * Including this one — the caller is signed out too, which is the honest reading of
+     * "everywhere" and stops somebody believing the device they are holding was spared.
+     * Access tokens already issued live out their hour; Cognito cannot revoke one, and
+     * saying otherwise would be a security claim this cannot keep.
+     */
+    fastify.post('/me/sign-out-everywhere', auth, async (request) => {
+      await context.userProfiles.signOutEverywhere(accessTokenOf(request));
+
+      request.log.warn({ user_id: requireUser(request).userId }, 'signed out of every session');
+      return { signed_out: true, access_tokens_expire_within_the_hour: true };
+    });
+
+    /**
+     * Records a terms acceptance or a cookie decision.
+     *
+     * Separate from `PATCH /me` on purpose. That route replaces preferences wholesale —
+     * which is what makes "unset this" expressible — and an acceptance sharing that
+     * shape would be silently erased by somebody saving a timezone. These are a record
+     * that something happened, not a setting, and the repository merges rather than
+     * replaces them.
+     *
+     * The timestamps are the server's, never the caller's. A client-supplied
+     * `accepted_at` is a client-supplied fact about a legal event.
+     */
+    fastify.post('/me/compliance', auth, async (request) => {
+      const user = requireUser(request);
+      const body = ComplianceBody.parse(request.body);
+      const now = new Date().toISOString();
+
+      const profile = await context.controlPlane.users.recordCompliance({
+        userId: user.userId,
+        compliance: {
+          ...(body.terms_version === undefined
+            ? {}
+            : { terms_version: body.terms_version, terms_accepted_at: now }),
+          ...(body.analytics_cookies === undefined
+            ? {}
+            : { analytics_cookies: body.analytics_cookies, cookies_decided_at: now }),
+        },
+        now,
+      });
+
+      request.log.info(
+        {
+          user_id: user.userId,
+          terms: body.terms_version ?? null,
+          analytics_cookies: body.analytics_cookies ?? null,
+        },
+        'compliance recorded',
+      );
+
+      return { compliance: profile.compliance };
+    });
+
+    /**
      * The organisation's directory: everyone the caller shares this organisation with.
      *
      * Readable by any member, not only an admin. That is the point of the stage — a
@@ -196,6 +409,7 @@ async function projectFromCognito(
       email: '',
       ...(cognito.displayName ? { display_name: cognito.displayName } : {}),
       preferences: {},
+      compliance: {},
       created_at: now,
       updated_at: now,
     };
@@ -225,6 +439,7 @@ function toMeView(profile: UserProfile): MeView {
     email: profile.email === '' ? null : profile.email,
     display_name: profile.display_name ?? null,
     preferences: profile.preferences,
+    compliance: profile.compliance,
   };
 }
 

@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { createLogger } from '@bmscore/shared';
 import { runTenantMigrations } from '@bmscore/tenant-db';
 import { resolveSystemScope, type WorkspaceScope } from '@bmscore/workspaces';
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import { makeTestRuntime, type TenantRuntime } from '@bmscore/tenant-runtime';
 import { SecretsManagerCredentialsProvider, TenantConnectionManager } from '@bmscore/tenant-db';
 
 const HOST = process.env.TEST_PG_HOST ?? 'localhost';
@@ -108,7 +108,11 @@ export async function createTestTenant(label: string): Promise<TestTenant> {
     maxConnectionsPerPool: 4,
   });
 
-  const runtime: TenantRuntime = {
+  // Built through the shared fixture rather than by hand. Five of these harnesses
+  // hand-rolled this object and all five were missing `planKey`, `planStatus` and
+  // `infraMode` — the exact drift `test-fixtures.ts` was written to stop, and it went
+  // unnoticed until `TenantExecutionPolicy` read one of them.
+  const runtime: TenantRuntime = makeTestRuntime({
     tenantId: `tnt_${suffix}`,
     organisationId: `org${suffix.padEnd(23, '0').slice(0, 23)}`,
     clusterIdentifier: `cluster-${suffix}`,
@@ -117,10 +121,7 @@ export async function createTestTenant(label: string): Promise<TestTenant> {
     secretArn: `local://${USER}:${PASSWORD}`,
     bucketName: `bucket-${suffix}`,
     schemaVersion: 3,
-    capacityPolicy: 'standard',
-    awsRegion: 'af-south-1',
-    status: 'active',
-  };
+  });
 
   // The raw client rather than `boundQueryable`: `@bmscore/records` depends on
   // `@bmscore/events`, so this package cannot import it back without a cycle. A

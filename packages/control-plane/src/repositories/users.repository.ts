@@ -6,7 +6,12 @@ import {
   UpdateCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb';
-import { UserProfileSchema, type UserPreferences, type UserProfile } from '../types.js';
+import {
+  UserProfileSchema,
+  type Compliance,
+  type UserPreferences,
+  type UserProfile,
+} from '../types.js';
 
 /**
  * GSI answering "who is this email address?" — needed by invite-accept in Stage 3, and
@@ -163,6 +168,12 @@ export class UsersRepository {
       values[':empty_preferences'] = {};
     }
 
+    // Never overwritten by a profile update. `compliance` records that something
+    // happened — an acceptance, a consent decision — and `PATCH /api/me` replacing it
+    // wholesale the way it replaces preferences would erase that quietly.
+    sets.push('compliance = if_not_exists(compliance, :empty_compliance)');
+    values[':empty_compliance'] = {};
+
     const result = await this.client.send(
       new UpdateCommand({
         TableName: this.tableName,
@@ -170,6 +181,44 @@ export class UsersRepository {
         UpdateExpression: `SET ${sets.join(', ')}`,
         ExpressionAttributeNames: names,
         ExpressionAttributeValues: values,
+        ReturnValues: 'ALL_NEW',
+      }),
+    );
+
+    return UserProfileSchema.parse(result.Attributes);
+  }
+
+  /**
+   * Records an acceptance or a consent decision.
+   *
+   * Merged into the existing object rather than replacing it, because the two halves are
+   * decided at different moments: somebody accepts terms at sign-up and answers the
+   * cookie banner on their first visit, and neither should clear the other.
+   *
+   * A read-then-write rather than a DynamoDB nested-attribute update. The alternative is
+   * `SET compliance.terms_version = :v`, which fails outright when `compliance` does not
+   * exist yet — the exact case a profile written before this field existed is in.
+   */
+  async recordCompliance(input: {
+    userId: string;
+    compliance: Compliance;
+    now: string;
+  }): Promise<UserProfile> {
+    const existing = await this.get(input.userId);
+
+    const result = await this.client.send(
+      new UpdateCommand({
+        TableName: this.tableName,
+        Key: { user_id: input.userId },
+        UpdateExpression: 'SET compliance = :compliance, updated_at = :now',
+        // Refuses to create a row. Consent for an account that does not exist is not a
+        // thing, and an upsert here would write a profile with no email that fails to
+        // parse on the next read.
+        ConditionExpression: 'attribute_exists(user_id)',
+        ExpressionAttributeValues: {
+          ':compliance': { ...(existing?.compliance ?? {}), ...input.compliance },
+          ':now': input.now,
+        },
         ReturnValues: 'ALL_NEW',
       }),
     );

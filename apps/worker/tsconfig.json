@@ -34,6 +34,9 @@
     },
     {
       "path": "../../packages/workspaces"
+    },
+    {
+      "path": "../../packages/inbox"
     }
   ]
 }

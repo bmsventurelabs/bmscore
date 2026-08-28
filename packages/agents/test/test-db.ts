@@ -17,7 +17,7 @@ import {
   TenantConnectionManager,
   runTenantMigrations,
 } from '@bmscore/tenant-db';
-import type { TenantRuntime } from '@bmscore/tenant-runtime';
+import { makeTestRuntime, type TenantRuntime } from '@bmscore/tenant-runtime';
 
 const HOST = process.env.TEST_PG_HOST ?? 'localhost';
 const PORT = Number(process.env.TEST_PG_PORT ?? '5432');
@@ -85,7 +85,11 @@ export async function createTestTenant(label: string): Promise<TestTenant> {
     maxConnectionsPerPool: 4,
   });
 
-  const runtime: TenantRuntime = {
+  // Built through the shared fixture rather than by hand. Five of these harnesses
+  // hand-rolled this object and all five were missing `planKey`, `planStatus` and
+  // `infraMode` — the exact drift `test-fixtures.ts` was written to stop, and it went
+  // unnoticed until `TenantExecutionPolicy` read one of them.
+  const runtime: TenantRuntime = makeTestRuntime({
     tenantId: `tnt_${suffix}`,
     organisationId: `org${suffix.padEnd(23, '0').slice(0, 23)}`,
     clusterIdentifier: `cluster-${suffix}`,
@@ -94,10 +98,7 @@ export async function createTestTenant(label: string): Promise<TestTenant> {
     secretArn: `local://${USER}:${PASSWORD}`,
     bucketName: `bucket-${suffix}`,
     schemaVersion: 4,
-    capacityPolicy: 'standard',
-    awsRegion: 'af-south-1',
-    status: 'active',
-  };
+  });
 
   const scope = await resolveSystemScope(boundQueryable(connections, runtime), runtime);
 

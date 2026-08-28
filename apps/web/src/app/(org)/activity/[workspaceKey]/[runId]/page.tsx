@@ -5,16 +5,13 @@ import { Button, Card, Code, DataList, Flex, Heading, Stack, Table, Text } from 
 import { LuArrowLeft } from 'react-icons/lu';
 import { PageHeader } from '@/components/page-header';
 import { StatusBadge } from '@/components/status-badge';
+import { formatInstant } from '@/lib/format';
 import { ApiRequestError, api } from '@/lib/server/api';
 import { resolveOrganisation } from '@/lib/server/organisation';
-import { resolveDirectory } from '@/lib/server/profile';
+import { resolveDirectory, resolveProfile } from '@/lib/server/profile';
 import { labelFor } from '@/lib/people';
 
 export const metadata: Metadata = { title: 'Run · bmscore' };
-
-function when(iso: string | null): string {
-  return iso ? new Date(iso).toLocaleString() : '—';
-}
 
 function pretty(value: unknown): string | null {
   if (value === null || value === undefined) return null;
@@ -28,6 +25,8 @@ export default async function RunDetailPage({
 }) {
   const { workspaceKey, runId } = await params;
   const { session, selected } = await resolveOrganisation('/activity');
+  const profile = await resolveProfile(session);
+  const when = (iso: string | null) => formatInstant(iso, profile.preferences);
 
   // The workspace key in the URL is a request, not authorisation. An unreachable
   // workspace 404s at the API, and that becomes this page's 404 — never a redirect

@@ -24,6 +24,8 @@ export class ControlPlaneStack extends Stack {
   readonly organisations: dynamodb.Table;
   readonly memberships: dynamodb.Table;
   readonly users: dynamodb.Table;
+  readonly invitations: dynamodb.Table;
+  readonly apiKeys: dynamodb.Table;
   readonly tenantRegistry: dynamodb.Table;
   readonly provisioningJobs: dynamodb.Table;
   readonly tenantUsageDaily: dynamodb.Table;
@@ -84,6 +86,55 @@ export class ControlPlaneStack extends Stack {
     this.users.addGlobalSecondaryIndex({
       indexName: 'by-email',
       partitionKey: { name: 'email', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
+
+    // Who has been asked to join, and what became of the asking. Keyed by organisation
+    // because that is who owns the list and who lists it; the two indexes below are the
+    // two questions the base key cannot answer.
+    this.invitations = new dynamodb.Table(this, 'Invitations', {
+      tableName: controlPlaneTableName(stage, 'invitations'),
+      partitionKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'invitation_id', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
+    // The accept path starts from a link and knows no organisation. It is the only
+    // control-plane lookup keyed by something a stranger is holding — which is exactly
+    // why the key is a SHA-256 of the token and not the token: this index is queryable
+    // by anyone who can reach DynamoDB, and a table dump must not be a set of usable
+    // invitations. See `invitation-token.ts`.
+    this.invitations.addGlobalSecondaryIndex({
+      indexName: 'by-token-hash',
+      partitionKey: { name: 'token_hash', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
+
+    // "Is this address already waiting on an invitation here?" — asked before a second
+    // one is created. Stored lowered, like `users.email`, because a GSI partition key
+    // is case-sensitive and a mail address is not.
+    this.invitations.addGlobalSecondaryIndex({
+      indexName: 'by-email',
+      partitionKey: { name: 'email', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
+
+    // Programmatic credentials. Partitioned by the key's own id, not by organisation,
+    // because the access pattern that must be fast is *authentication*: a presented key
+    // carries its id, so verifying it is one GetItem. Partitioning by organisation would
+    // make every authenticated API request a Query.
+    this.apiKeys = new dynamodb.Table(this, 'ApiKeys', {
+      tableName: controlPlaneTableName(stage, 'api-keys'),
+      partitionKey: { name: 'api_key_id', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
+    // The settings page — the rare read, hence an index rather than the base key.
+    this.apiKeys.addGlobalSecondaryIndex({
+      indexName: 'by-organisation',
+      partitionKey: { name: 'organisation_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'created_at', type: dynamodb.AttributeType.STRING },
       projectionType: dynamodb.ProjectionType.ALL,
     });
 
@@ -175,6 +226,8 @@ export class ControlPlaneStack extends Stack {
       CONTROL_PLANE_TABLE_ORGANISATIONS: this.organisations.tableName,
       CONTROL_PLANE_TABLE_MEMBERSHIPS: this.memberships.tableName,
       CONTROL_PLANE_TABLE_USERS: this.users.tableName,
+      CONTROL_PLANE_TABLE_INVITATIONS: this.invitations.tableName,
+      CONTROL_PLANE_TABLE_API_KEYS: this.apiKeys.tableName,
       CONTROL_PLANE_TABLE_TENANT_REGISTRY: this.tenantRegistry.tableName,
       CONTROL_PLANE_TABLE_PROVISIONING_JOBS: this.provisioningJobs.tableName,
       CONTROL_PLANE_TABLE_TENANT_USAGE_DAILY: this.tenantUsageDaily.tableName,

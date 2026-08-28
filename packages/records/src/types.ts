@@ -51,6 +51,53 @@ export interface FieldMetadata {
   options: FieldOptions;
   relatedCollectionId: number | null;
   position: number;
+  /**
+   * When this field was moved to the trash, or `null` if it is live.
+   *
+   * A tombstoned field **keeps its column** — that is the whole distinction between
+   * deleting and dropping, and it is what makes restore a one-column update rather than
+   * a rebuild that could not recover the data anyway. Every ordinary read excludes
+   * these; only the trash asks for them.
+   */
+  deletedAt: Date | null;
+}
+
+/**
+ * One deleted record, as the trash lists it.
+ *
+ * A label and a timestamp, not the record. Rendering a deleted row's full contents
+ * would mean re-hydrating its links and files — work nobody needs to decide whether to
+ * put something back, on rows that are on their way to being destroyed.
+ */
+export interface DeletedRecordView {
+  id: string;
+  /** The collection's label field, if it has one, so the row is recognisable. */
+  label: string | null;
+  deleted_at: string;
+}
+
+/**
+ * What is in the trash, as `SchemaManager.listTrash` reports it.
+ *
+ * Collections and fields are separate lists rather than a nested tree, because they are
+ * restored by separate operations and a tree would imply a choice — restore this field
+ * but not that one out of a deleted collection — that does not exist.
+ */
+export interface TrashListing {
+  collections: {
+    key: string;
+    name: string;
+    deletedAt: Date;
+    /** How many fields come back with it. */
+    fieldCount: number;
+  }[];
+  fields: {
+    collectionKey: string;
+    key: string;
+    name: string;
+    fieldType: FieldType;
+    deletedAt: Date;
+  }[];
 }
 
 export interface CollectionMetadata {
@@ -68,6 +115,8 @@ export interface CollectionMetadata {
   description: string | null;
   physicalTable: string;
   isSystem: boolean;
+  /** When this collection was moved to the trash, or `null`. Its table survives. */
+  deletedAt: Date | null;
   fields: FieldMetadata[];
 }
 

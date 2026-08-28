@@ -2,25 +2,13 @@
 
 import { redirect } from 'next/navigation';
 import { describeCognitoError, login } from '@/lib/server/cognito';
+import { safeNext } from '@/lib/server/safe-next';
 import { setCurrentEmail, writeSession } from '@/lib/server/session';
 
 export interface LoginState {
   /** Echoed back so the user does not retype it. The password never is. */
   email?: string;
   error?: string;
-}
-
-/**
- * Only a same-site relative path is accepted, so `?next=` cannot become an open
- * redirect. `//evil.com` is a protocol-relative URL the browser would treat as
- * absolute, which is why a leading `//` is rejected as well as a missing `/`.
- *
- * This arrives as a hidden form field rather than a query parameter now, which
- * changes nothing about the threat: it was browser-supplied before and it is
- * browser-supplied now, so it is checked here on the server either way.
- */
-function safeNext(next: string): string {
-  return next.startsWith('/') && !next.startsWith('//') ? next : '/home';
 }
 
 export async function loginAction(_prev: LoginState, formData: FormData): Promise<LoginState> {

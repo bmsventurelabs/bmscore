@@ -88,6 +88,10 @@ export async function createOrganisationWithTenant(
     created_by: input.userId,
     created_at: timestamp,
     updated_at: timestamp,
+    // Every flag off. A tenant created before a feature existed must not be the
+    // one that finds its half-built screen.
+    features: {},
+    branding: {},
   };
 
   const membership: Membership = {

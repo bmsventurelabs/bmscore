@@ -1,9 +1,16 @@
+'use client';
+
 import { Box, Flex, Stack } from '@chakra-ui/react';
 import { logoutAction } from '@/lib/server/logout';
 import { switchOrganisationAction } from '@/lib/server/organisation-switch';
 import type { OrganisationSummary } from '@/lib/server/api';
+import { HelpMenu } from './help-menu';
 import { NavLink, type NavItem } from './nav-link';
+import { useSidebarCollapsed } from './sidebar-collapse';
+import { NotificationBell } from './notification-bell';
 import { ProfileMenu } from './profile-menu';
+import type { NotificationView } from '@/lib/server/api';
+import { markAllNotificationsReadAction } from '@/lib/server/notification-actions';
 
 interface AppSidebarProps {
   /** Rendered above the nav — the brand at organisation level, "← Back" in a workspace. */
@@ -15,12 +22,18 @@ interface AppSidebarProps {
   /** The signed-in person, as the profile menu should name them. */
   person: { name: string; email: string | null };
   /**
-   * Icons only, with labels in tooltips.
+   * The bell's contents for the organisation being looked at.
    *
-   * Used inside a workspace, where the sections are few and well known but the space is
-   * needed: Data wants the full width for its table, and Automations puts three columns
-   * side by side. The organisation dashboard keeps its labels — it is a place you read,
-   * not one you work in.
+   * Passed in rather than fetched here so the shell stays a Server Component and the
+   * fetch is deduped with whatever else the layout already needed.
+   */
+  notifications: { notifications: NotificationView[]; unread: number };
+  /**
+   * The route's default: icons only inside a workspace, labels at organisation level.
+   *
+   * A *default*, not the answer — `ResponsiveShell` overrides it through context once
+   * the person has expressed a preference. It is still a prop because the sidebar has to
+   * render sensibly on the server, before any provider exists.
    */
   collapsed?: boolean;
 }
@@ -46,8 +59,16 @@ export function AppSidebar({
   organisations,
   selected,
   person,
-  collapsed = false,
+  notifications,
+  collapsed: routeDefault = false,
 }: AppSidebarProps) {
+  // A Client Component now, and deliberately: the collapse state lives in the shell, and
+  // a Server Component cannot read a client context. Everything it renders — the nav
+  // links, the bell, the profile and help menus — was already client-side, so nothing
+  // crossed the boundary that was not already across it. The Server Actions it closes
+  // over are imported, which a Client Component may do.
+  const collapsed = useSidebarCollapsed(routeDefault);
+
   return (
     <Flex
       as="nav"
@@ -100,6 +121,19 @@ export function AppSidebar({
           </Stack>
         ))}
       </Stack>
+
+      <Box px={2} pt={2} pb={0}>
+        <HelpMenu collapsed={collapsed} />
+      </Box>
+
+      <Box px={2} pt={0} pb={0}>
+        <NotificationBell
+          notifications={notifications.notifications}
+          unread={notifications.unread}
+          onMarkAllRead={markAllNotificationsReadAction}
+          collapsed={collapsed}
+        />
+      </Box>
 
       <Box px={2} py={2} borderTopWidth="1px" borderColor="border">
         <ProfileMenu

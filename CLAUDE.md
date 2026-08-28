@@ -29,7 +29,8 @@ only enough to orient.
 apps/       web (Next.js + Chakra UI) · api (Fastify) · worker · provisioning-task
             email-sender (Lambda image, no VPC — the platform's only egress)
 packages/   control-plane · tenant-runtime · workspaces · tenant-db · records
-            agents · workflows · events · auth · files · templates · notifications
+            agents · workflows · events · auth · files · templates
+            notifications (email, out of the VPC) · inbox (in-app, in the tenant db)
             shared
 infra/cdk/  eight stacks: network, control-plane, auth, messaging, notifications,
             tenant-provisioning, shared-compute, observability
@@ -66,15 +67,16 @@ heard of. Leaving the stack up bills for every tenant Aurora cluster.
 
 ## Where to look
 
-| Question                                         | File                                                                        |
-| ------------------------------------------------ | --------------------------------------------------------------------------- |
-| Why is it built this way? What must I not break? | [`docs/decisions.md`](./docs/decisions.md)                                  |
-| How does it fit together?                        | [`docs/architecture.md`](./docs/architecture.md)                            |
-| What is being built next, and in what order?     | [`docs/roadmap.md`](./docs/roadmap.md) — staged; take one stage per session |
-| What do the numbers say?                         | [`docs/load-test-results.md`](./docs/load-test-results.md)                  |
-| What is proven, and what only looks proven?      | [`docs/acceptance-results.md`](./docs/acceptance-results.md)                |
-| It is broken at 2am                              | [`docs/runbooks/`](./docs/runbooks/)                                        |
-| The original 4,000-line spec                     | [`docs/archive/plan.md`](./docs/archive/plan.md) — history, not instruction |
+| Question                                         | File                                                                                       |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| Why is it built this way? What must I not break? | [`docs/decisions.md`](./docs/decisions.md)                                                 |
+| How does it fit together?                        | [`docs/architecture.md`](./docs/architecture.md)                                           |
+| What is being built next, and in what order?     | [`docs/roadmap.md`](./docs/roadmap.md) — staged; take one stage per session                |
+| What do the numbers say?                         | [`docs/load-test-results.md`](./docs/load-test-results.md)                                 |
+| What is proven, and what only looks proven?      | [`docs/acceptance-results.md`](./docs/acceptance-results.md)                               |
+| It is broken at 2am                              | [`docs/runbooks/`](./docs/runbooks/)                                                       |
+| Can I add a cross-tenant admin surface?          | [`docs/operator-console.md`](./docs/operator-console.md) — the answer is "not by accident" |
+| The original 4,000-line spec                     | [`docs/archive/plan.md`](./docs/archive/plan.md) — history, not instruction                |
 
 Code comments cite `plan.md §N` and `plan.md line N`. Those refer to the archived file,
 which is kept byte-identical so the line numbers still resolve.

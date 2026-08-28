@@ -5,6 +5,8 @@ import { Badge, Box, Button, FloatingPanel, Flex, Portal, Stack, Text } from '@c
 import { LuMaximize2, LuMinus, LuPlay, LuSave, LuSettings2, LuUpload, LuX } from 'react-icons/lu';
 import { FormAlert } from '@/components/form-alert';
 import { StatusBadge } from '@/components/status-badge';
+import { useDisplayPreferences } from '@/components/display-preferences';
+import { formatInstant } from '@/lib/format';
 import type {
   AgentSummaryView,
   CollectionView,
@@ -91,6 +93,7 @@ export function Builder({
     setPanelOrigin({ x: Math.max(16, window.innerWidth - PANEL_WIDTH - 24), y: 96 });
   }, []);
   const [pending, startTransition] = useTransition();
+  const preferences = useDisplayPreferences();
 
   const selected = definition.steps.find((step) => step.id === selectedId) ?? null;
   const problems = useMemo(() => definitionProblems(definition), [definition]);
@@ -293,7 +296,7 @@ export function Builder({
                 <Flex key={runRecord.id} align="center" gap={1.5} flexShrink={0}>
                   <StatusBadge status={runRecord.status} />
                   <Text fontSize="xs" color="fg.muted">
-                    {new Date(runRecord.startedAt).toLocaleString()}
+                    {formatInstant(runRecord.startedAt, preferences)}
                   </Text>
                 </Flex>
               ))}

@@ -15,6 +15,7 @@
     "@bmscore/agents": "workspace:*",
     "@bmscore/control-plane": "workspace:*",
     "@bmscore/events": "workspace:*",
+    "@bmscore/inbox": "workspace:*",
     "@bmscore/records": "workspace:*",
     "@bmscore/shared": "workspace:*",
     "@bmscore/tenant-db": "workspace:*",

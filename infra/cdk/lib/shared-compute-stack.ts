@@ -138,6 +138,8 @@ export const GRANTED_CONTROL_PLANE_TABLES = [
   'organisations',
   'memberships',
   'users',
+  'invitations',
+  'apiKeys',
   'tenantRegistry',
   'provisioningJobs',
   'tenantUsageDaily',
@@ -253,6 +255,15 @@ export class SharedComputeStack extends Stack {
         TEMPLATE_INSTALL_STATE_MACHINE_ARN: props.templateInstallStateMachine.stateMachineArn,
         WORKFLOW_QUEUE_URL: props.messaging.workflowQueue.queueUrl,
         WORKFLOW_QUEUE_ARN: props.messaging.workflowQueue.queueArn,
+        // Invitations are the first thing in the API that causes an email. The task
+        // publishes and forgets — it has no egress and cannot reach a mail provider,
+        // which is the whole point of the queue (§2.15).
+        NOTIFICATIONS_QUEUE_URL: props.messaging.notificationsQueue.queueUrl,
+        // Where an invitation link points. Set per stage once a domain exists; until
+        // then the CloudFront domain is not known at synth time and the API falls back
+        // to its own default, which is wrong in a way that is visible in the email
+        // rather than wrong in a way that silently sends people nowhere.
+        ...(process.env.APP_URL ? { APP_URL: process.env.APP_URL } : {}),
         SCHEDULER_GROUP_NAME: props.messaging.scheduleGroupName,
         SCHEDULER_EXECUTION_ROLE_ARN: props.messaging.schedulerExecutionRole.roleArn,
         // Empty values are omitted so the application falls back to its own defaults
@@ -283,6 +294,10 @@ export class SharedComputeStack extends Stack {
     // The API publishes record events (RecordEngine runs in this process) and creates
     // the EventBridge schedules behind scheduled triggers.
     props.messaging.workflowQueue.grantSendMessages(apiTaskDef.taskRole);
+    // Send only. The API must not consume from the notifications queue: rendering and
+    // delivery belong to the Lambda outside the VPC, and a task that could take
+    // messages off this queue could silently swallow somebody's invitation.
+    props.messaging.notificationsQueue.grantSendMessages(apiTaskDef.taskRole);
     this.grantSchedulerAccess(apiTaskDef.taskRole, props);
     props.provisioningStateMachine.grantStartExecution(apiTaskDef.taskRole);
     props.templateInstallStateMachine.grantStartExecution(apiTaskDef.taskRole);

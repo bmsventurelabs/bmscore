@@ -97,9 +97,19 @@ function importedPackages(files: readonly string[]): Set<string> {
   // The optional `type` keyword is what does the work here: `import type {` and
   // `export type {` are matched and skipped, while a plain `import {` is not.
   const pattern = /(?:^|[\s;])(?:import|export)\s+(type\s+)?[^'"]*?from\s*['"]([^'"]+)['"]/gm;
-  // Dynamic `import('x')` and bare `import 'x'` have no `from`, and neither can be
-  // type-only, so they are matched separately and always count.
-  const sideEffectPattern = /import\s*\(?\s*['"]([^'"]+)['"]/g;
+  /**
+   * Dynamic `import('x')` and bare `import 'x'`. Neither has a `from`, and neither can
+   * be type-only, so they are matched separately and always count.
+   *
+   * Both alternatives are anchored at a line start, whitespace or a semicolon, and both
+   * require either a `(` or whitespace before the quote. Without that anchor the JSX
+   * attribute `value="import"` matched — `import` immediately followed by a quote — and
+   * captured the rest of the element as a package name. The failure was loud, which is
+   * the right direction for this check to err, but it is still a false positive and the
+   * fix belongs here rather than in whatever file happens to contain the word.
+   */
+  const sideEffectPattern =
+    /(?:^|[\s;])import\s*\(\s*['"]([^'"]+)['"]|(?:^|[\s;])import\s+['"]([^'"]+)['"]/gm;
 
   const add = (specifier: string) => {
     if (!isPackageSpecifier(specifier)) return;
@@ -114,7 +124,8 @@ function importedPackages(files: readonly string[]): Set<string> {
       if (match[1]) continue; // `import type` / `export type` — erased at compile time.
       add(match[2]!);
     }
-    for (const match of source.matchAll(sideEffectPattern)) add(match[1]!);
+    // One alternative or the other matched, never both.
+    for (const match of source.matchAll(sideEffectPattern)) add((match[1] ?? match[2])!);
   }
   return packages;
 }

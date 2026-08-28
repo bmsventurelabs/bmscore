@@ -129,6 +129,39 @@ export async function apiFetch<T>(
  * handler that has to decide what to put on the wire, and by the time a stream fails the
  * status line may already be committed.
  */
+/**
+ * An unauthenticated call — the invitation preview, and nothing else.
+ *
+ * It exists because somebody following an invitation link may have no account at all,
+ * so the page that offers to create one has to be able to say which organisation is
+ * asking. Every other route in the API requires a token, and this deliberately does not
+ * share `apiFetch`'s session parameter so a future call site cannot forget one and
+ * silently fall through to here.
+ */
+export async function apiFetchPublic<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${baseUrl()}${path}`, {
+    ...init,
+    headers: {
+      ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...init.headers,
+    },
+  });
+
+  const text = await response.text();
+  const body = text ? (JSON.parse(text) as unknown) : undefined;
+
+  if (!response.ok) {
+    const error = (body as { error?: ApiError } | undefined)?.error;
+    throw new ApiRequestError(
+      response.status,
+      error?.code ?? 'unknown_error',
+      error?.message ?? `Request failed with status ${response.status}`,
+    );
+  }
+
+  return body as T;
+}
+
 export async function apiStream(
   session: Session,
   path: string,
@@ -184,6 +217,13 @@ export interface WorkspaceDetail {
 
 export interface OrganisationDetail {
   organisation: { organisation_id: string; name: string };
+  /** Absent means off. Never default a flag on — see `FeatureFlagsSchema`. */
+  features: {
+    csv_import?: boolean;
+    security_log?: boolean;
+    api_keys?: boolean;
+  };
+  branding: { product_name?: string; accent?: string };
   role: string;
   tenant: {
     status: string;
@@ -213,8 +253,33 @@ export interface MeView {
   preferences: {
     theme?: 'system' | 'light' | 'dark';
     locale?: string;
+    /** Applies to instants only. A calendar date has no zone — see `lib/format.ts`. */
     timezone?: string;
     date_format?: 'iso' | 'day_first' | 'month_first';
+    /**
+     * Which emails this person wants. Absent means "not chosen", which every reader
+     * treats as on — a preference nobody has visited must not silently mute an
+     * approval waiting on them.
+     */
+    notifications?: {
+      approvals?: boolean;
+      workflow_failures?: boolean;
+      membership_changes?: boolean;
+      product_updates?: boolean;
+    };
+  };
+  /**
+   * What has been accepted, so the shell knows whether to prompt.
+   *
+   * Separate from `preferences` because these are a record that something happened
+   * rather than a setting — and `updateMe` replaces preferences wholesale.
+   */
+  compliance: {
+    terms_version?: string;
+    terms_accepted_at?: string;
+    /** Absent means never asked; `false` means asked and declined. */
+    analytics_cookies?: boolean;
+    cookies_decided_at?: string;
   };
 }
 
@@ -225,6 +290,175 @@ export interface DirectoryUserView {
   display_name: string | null;
   role: 'owner' | 'admin' | 'member';
   joined_at: string;
+}
+
+/**
+ * A member, as the management view returns them.
+ *
+ * Distinct from `DirectoryUserView`, which any member may read: this one comes from
+ * `/members`, needs admin to fetch, and carries `is_self` so a UI can mark "you"
+ * without comparing ids it would otherwise have no reason to hold.
+ */
+export interface MemberView {
+  user_id: string;
+  email: string | null;
+  display_name: string | null;
+  role: 'owner' | 'admin' | 'member';
+  joined_at: string;
+  is_self: boolean;
+}
+
+/** An invitation, as an administrator sees it. Never carries the token or its hash. */
+export interface InvitationView {
+  invitation_id: string;
+  email: string;
+  role: 'admin' | 'member';
+  /** `expired` is computed by the API from the clock; the table stores three states. */
+  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  invited_by: string;
+  invited_by_name: string | null;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * What somebody holding an invitation link is told before signing in.
+ *
+ * Deliberately thin — anyone with the token can read this, including whoever it was
+ * forwarded to by accident, so it says which organisation and which address and nothing
+ * about who else is in it.
+ */
+export interface InvitationPreview {
+  organisation_name: string;
+  email: string;
+  role: 'admin' | 'member';
+  invited_by_name: string | null;
+  expires_at: string;
+  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+}
+
+/**
+ * One share grant, as `GET /organisations/:id/shares` returns it.
+ *
+ * Camel-cased because the API returns `CollectionShare` from `@bmscore/workspaces`
+ * unchanged, unlike the hand-written views elsewhere in this file. Worth knowing before
+ * writing `share.can_read` and wondering why it is undefined.
+ */
+export interface ShareView {
+  id: number;
+  collectionId: number;
+  collectionKey: string;
+  ownerWorkspaceId: number;
+  ownerWorkspaceKey: string;
+  granteeWorkspaceId: number;
+  granteeWorkspaceKey: string;
+  canRead: boolean;
+  canCreate: boolean;
+  canUpdate: boolean;
+  canDelete: boolean;
+}
+
+/**
+ * The credential half of a person's account, read straight from Cognito.
+ *
+ * Not part of `MeView`: that is the projection, which is allowed to lag, and none of
+ * these three may be answered from a stale copy. `email_verified` in particular is the
+ * difference between "your address is now X" and "your address will be X once you enter
+ * the code we sent there".
+ */
+export interface SecurityView {
+  email: string | null;
+  email_verified: boolean;
+  mfa_enabled: boolean;
+}
+
+/** A TOTP secret, returned once at enrolment and never retrievable again. */
+export interface MfaEnrolmentView {
+  secret: string;
+  uri: string;
+}
+
+/** One deleted record, as the trash lists it. A label and a time, not the record. */
+export interface DeletedRecordView {
+  id: string;
+  label: string | null;
+  deleted_at: string;
+}
+
+/** Deleted collections and fields for one workspace. */
+export interface SchemaTrashView {
+  collections: {
+    key: string;
+    name: string;
+    field_count: number;
+    deleted_at: string;
+  }[];
+  fields: {
+    collection_key: string;
+    key: string;
+    name: string;
+    type: FieldType;
+    deleted_at: string;
+  }[];
+}
+
+/** One bell entry. */
+export interface NotificationView {
+  id: string;
+  kind: 'approval.requested' | 'workflow.failed' | 'member.joined';
+  title: string;
+  body: string | null;
+  /** A path within the app, never an absolute URL. */
+  link: string | null;
+  read: boolean;
+  created_at: string;
+}
+
+/** One row of the security log. */
+export interface AuditEventView {
+  id: string;
+  workspace: string | null;
+  actor_type: string;
+  actor_id: string | null;
+  action: string;
+  resource_type: string | null;
+  resource_id: string | null;
+  metadata: Record<string, unknown>;
+  request_id: string | null;
+  created_at: string;
+}
+
+/** What the tenant is using of what its plan allows. */
+export interface QuotaView {
+  plan_key: string;
+  plan_name: string;
+  quotas: {
+    agent_runs: { running: number; limit: number };
+    workflow_runs: { running: number; limit: number };
+    workspaces: { running: number; limit: number };
+  };
+}
+
+export interface ApiKeyView {
+  api_key_id: string;
+  name: string;
+  role: 'admin' | 'member';
+  created_by: string;
+  created_by_name: string | null;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  revoked: boolean;
+}
+
+/** What an import would do, before it does it. */
+export interface ImportPreviewView {
+  columns: { header: string; field_key: string | null }[];
+  row_count: number;
+  max_rows: number;
+  problems: { row: number; column?: string; message: string }[];
+  sample: Record<string, unknown>[];
 }
 
 export interface PlanView {
@@ -300,6 +534,8 @@ export interface FieldView {
 }
 
 export interface CollectionView {
+  /** Internal identifier. Needed only to address a share grant — never sent as authorisation. */
+  id: number;
   key: string;
   name: string;
   description: string | null;
@@ -563,11 +799,336 @@ export const api = {
   listOrganisationUsers: (session: Session, organisationId: string) =>
     apiFetch<{ users: DirectoryUserView[] }>(session, `/api/organisations/${organisationId}/users`),
 
+  /**
+   * The administration view of the member list. Requires admin; ordinary members read
+   * `listOrganisationUsers` instead, which is the same people and none of the levers.
+   */
+  listMembers: (session: Session, organisationId: string) =>
+    apiFetch<{ members: MemberView[]; owner_count: number }>(
+      session,
+      `/api/organisations/${organisationId}/members`,
+    ),
+
+  /** Changes an existing member's role. Cannot make an owner — that is a transfer. */
+  setMemberRole: (
+    session: Session,
+    organisationId: string,
+    userId: string,
+    role: 'admin' | 'member',
+  ) =>
+    apiFetch<{ member: MemberView }>(
+      session,
+      `/api/organisations/${organisationId}/members/${encodeURIComponent(userId)}`,
+      { method: 'PUT', body: JSON.stringify({ role }) },
+    ),
+
+  /** Removes somebody, or — when the id is the caller's own — leaves. */
+  removeMember: (session: Session, organisationId: string, userId: string) =>
+    apiFetch<void>(
+      session,
+      `/api/organisations/${organisationId}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+    ),
+
+  transferOwnership: (session: Session, organisationId: string, userId: string) =>
+    apiFetch<{ owner: MemberView; previous_owner: MemberView }>(
+      session,
+      `/api/organisations/${organisationId}/members/${encodeURIComponent(userId)}/transfer-ownership`,
+      { method: 'POST' },
+    ),
+
+  listInvitations: (session: Session, organisationId: string) =>
+    apiFetch<{ invitations: InvitationView[] }>(
+      session,
+      `/api/organisations/${organisationId}/invitations`,
+    ),
+
+  createInvitation: (
+    session: Session,
+    organisationId: string,
+    input: { email: string; role: 'admin' | 'member' },
+  ) =>
+    apiFetch<{ invitation: InvitationView }>(
+      session,
+      `/api/organisations/${organisationId}/invitations`,
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+
+  /** Mints a new token and sends it again — the old one stops working. */
+  resendInvitation: (session: Session, organisationId: string, invitationId: string) =>
+    apiFetch<{ invitation: InvitationView }>(
+      session,
+      `/api/organisations/${organisationId}/invitations/${invitationId}/resend`,
+      { method: 'POST' },
+    ),
+
+  revokeInvitation: (session: Session, organisationId: string, invitationId: string) =>
+    apiFetch<void>(session, `/api/organisations/${organisationId}/invitations/${invitationId}`, {
+      method: 'DELETE',
+    }),
+
+  /** Unauthenticated: the person reading this may not have an account yet. */
+  previewInvitation: (token: string) =>
+    apiFetchPublic<{ invitation: InvitationPreview }>(
+      `/api/invitations/${encodeURIComponent(token)}`,
+    ),
+
+  /** Requires a session, and the session's email must match the invited address. */
+  acceptInvitation: (session: Session, token: string) =>
+    apiFetch<{ organisation_id: string; role: 'owner' | 'admin' | 'member' }>(
+      session,
+      `/api/invitations/${encodeURIComponent(token)}/accept`,
+      { method: 'POST' },
+    ),
+
   listOrganisations: (session: Session) =>
     apiFetch<{ organisations: OrganisationSummary[] }>(session, '/api/organisations'),
 
   getOrganisation: (session: Session, organisationId: string) =>
     apiFetch<OrganisationDetail>(session, `/api/organisations/${organisationId}`),
+
+  /**
+   * Renames an organisation. Admin or better.
+   *
+   * Only its name changes: the database, the login role and the bucket are all named
+   * from the organisation id, so nothing resolves differently afterwards.
+   */
+  renameOrganisation: (session: Session, organisationId: string, name: string) =>
+    apiFetch<{ organisation: { organisation_id: string; name: string } }>(
+      session,
+      `/api/organisations/${organisationId}`,
+      { method: 'PATCH', body: JSON.stringify({ name }) },
+    ),
+
+  /** Every share grant in the organisation, both directions. */
+  listShares: (session: Session, organisationId: string) =>
+    apiFetch<{ shares: ShareView[] }>(session, `/api/organisations/${organisationId}/shares`),
+
+  /** Grants — or re-grants — one workspace access to one collection. */
+  grantShare: (
+    session: Session,
+    organisationId: string,
+    input: {
+      collection_id: number;
+      grantee_workspace_key: string;
+      can_read?: boolean;
+      can_create?: boolean;
+      can_update?: boolean;
+      can_delete?: boolean;
+    },
+  ) =>
+    apiFetch<{ share: ShareView }>(session, `/api/organisations/${organisationId}/shares`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  revokeShare: (
+    session: Session,
+    organisationId: string,
+    collectionId: number,
+    granteeWorkspaceKey: string,
+  ) =>
+    apiFetch<void>(
+      session,
+      `/api/organisations/${organisationId}/shares/${collectionId}/${encodeURIComponent(granteeWorkspaceKey)}`,
+      { method: 'DELETE' },
+    ),
+
+  /** Cognito's answer, not the projection's — see `SecurityView`. */
+  getSecurity: (session: Session) =>
+    apiFetch<{ security: SecurityView }>(session, '/api/me/security'),
+
+  changePassword: (session: Session, input: { current_password: string; new_password: string }) =>
+    apiFetch<{ changed: boolean }>(session, '/api/me/password', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  /** Writes the new address unverified and emails a code to it. */
+  startEmailChange: (session: Session, email: string) =>
+    apiFetch<{ pending_email: string }>(session, '/api/me/email', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  confirmEmailChange: (session: Session, code: string) =>
+    apiFetch<{ user: MeView }>(session, '/api/me/email/verify', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+
+  /** Returns the secret once. Nothing can retrieve it afterwards. */
+  startMfaEnrolment: (session: Session) =>
+    apiFetch<MfaEnrolmentView>(session, '/api/me/mfa', { method: 'POST' }),
+
+  confirmMfaEnrolment: (session: Session, code: string) =>
+    apiFetch<{ mfa_enabled: boolean }>(session, '/api/me/mfa/verify', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+
+  disableMfa: (session: Session) =>
+    apiFetch<{ mfa_enabled: boolean }>(session, '/api/me/mfa', { method: 'DELETE' }),
+
+  /** Revokes every refresh token, this one included. */
+  signOutEverywhere: (session: Session) =>
+    apiFetch<{ signed_out: boolean }>(session, '/api/me/sign-out-everywhere', { method: 'POST' }),
+
+  /** Deleted collections and fields. Needs workspace admin, as deleting one does. */
+  getSchemaTrash: (session: Session, organisationId: string, workspaceKey: string) =>
+    apiFetch<SchemaTrashView>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}/trash`,
+    ),
+
+  /** Deleted records of one collection. Ordinary workspace access — see the route. */
+  listDeletedRecords: (
+    session: Session,
+    organisationId: string,
+    workspaceKey: string,
+    collectionKey: string,
+  ) =>
+    apiFetch<{ records: DeletedRecordView[] }>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}/collections/${encodeURIComponent(collectionKey)}/trash`,
+    ),
+
+  restoreRecord: (
+    session: Session,
+    organisationId: string,
+    workspaceKey: string,
+    collectionKey: string,
+    recordId: string,
+  ) =>
+    apiFetch<{ record: RecordViewData }>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}/collections/${encodeURIComponent(collectionKey)}/records/${encodeURIComponent(recordId)}/restore`,
+      { method: 'POST' },
+    ),
+
+  restoreCollection: (
+    session: Session,
+    organisationId: string,
+    workspaceKey: string,
+    collectionKey: string,
+  ) =>
+    apiFetch<void>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}/collections/${encodeURIComponent(collectionKey)}/restore`,
+      { method: 'POST' },
+    ),
+
+  restoreField: (
+    session: Session,
+    organisationId: string,
+    workspaceKey: string,
+    collectionKey: string,
+    fieldKey: string,
+  ) =>
+    apiFetch<void>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}/collections/${encodeURIComponent(collectionKey)}/fields/${encodeURIComponent(fieldKey)}/restore`,
+      { method: 'POST' },
+    ),
+
+  /**
+   * The bell, for the organisation currently being looked at.
+   *
+   * Organisation-scoped because the rows live in that organisation's own database —
+   * switching organisations switches the bell. See the notifications route.
+   */
+  listNotifications: (session: Session, organisationId: string, options: { limit?: number } = {}) =>
+    apiFetch<{ notifications: NotificationView[]; unread: number }>(
+      session,
+      `/api/organisations/${organisationId}/notifications${options.limit ? `?limit=${String(options.limit)}` : ''}`,
+    ),
+
+  /** Marks one read, or — with no id — all of them. */
+  markNotificationsRead: (session: Session, organisationId: string, notificationId?: string) =>
+    apiFetch<{ marked: number }>(
+      session,
+      `/api/organisations/${organisationId}/notifications/read`,
+      {
+        method: 'POST',
+        body: JSON.stringify(notificationId ? { notification_id: notificationId } : {}),
+      },
+    ),
+
+  /** Records a terms acceptance or a cookie decision. The server stamps the time. */
+  recordCompliance: (
+    session: Session,
+    input: { terms_version?: string; analytics_cookies?: boolean },
+  ) =>
+    apiFetch<{ compliance: MeView['compliance'] }>(session, '/api/me/compliance', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  /** The security log. Admin only, and workspace-scoped inside that. */
+  getSecurityLog: (
+    session: Session,
+    organisationId: string,
+    query: { action?: string; cursor_at?: string; cursor_id?: string } = {},
+  ) => {
+    const search = new URLSearchParams(
+      Object.entries(query).filter((entry): entry is [string, string] => Boolean(entry[1])),
+    ).toString();
+    return apiFetch<{
+      events: AuditEventView[];
+      next_cursor: { createdAt: string; id: string } | null;
+      actions: string[];
+    }>(session, `/api/organisations/${organisationId}/security-log${search ? `?${search}` : ''}`);
+  },
+
+  /** Running against allowed — what makes a quota bar able to show something true. */
+  getQuota: (session: Session, organisationId: string) =>
+    apiFetch<QuotaView>(session, `/api/organisations/${organisationId}/quota`),
+
+  listApiKeys: (session: Session, organisationId: string) =>
+    apiFetch<{ api_keys: ApiKeyView[] }>(session, `/api/organisations/${organisationId}/api-keys`),
+
+  /** The token comes back once and is never retrievable again. */
+  createApiKey: (
+    session: Session,
+    organisationId: string,
+    input: { name: string; role: 'admin' | 'member'; expires_in_days?: number },
+  ) =>
+    apiFetch<{ api_key: ApiKeyView; token: string }>(
+      session,
+      `/api/organisations/${organisationId}/api-keys`,
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+
+  revokeApiKey: (session: Session, organisationId: string, apiKeyId: string) =>
+    apiFetch<void>(session, `/api/organisations/${organisationId}/api-keys/${apiKeyId}`, {
+      method: 'DELETE',
+    }),
+
+  previewImport: (
+    session: Session,
+    organisationId: string,
+    workspaceKey: string,
+    collectionKey: string,
+    csv: string,
+  ) =>
+    apiFetch<ImportPreviewView>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}/collections/${encodeURIComponent(collectionKey)}/import/preview`,
+      { method: 'POST', body: JSON.stringify({ csv }) },
+    ),
+
+  runImport: (
+    session: Session,
+    organisationId: string,
+    workspaceKey: string,
+    collectionKey: string,
+    csv: string,
+  ) =>
+    apiFetch<{ created: number; failed: number; failures: { row: number; message: string }[] }>(
+      session,
+      `/api/organisations/${organisationId}/workspaces/${encodeURIComponent(workspaceKey)}/collections/${encodeURIComponent(collectionKey)}/import`,
+      { method: 'POST', body: JSON.stringify({ csv }) },
+    ),
 
   listPlans: (session: Session) => apiFetch<{ plans: PlanView[] }>(session, '/api/plans'),
 

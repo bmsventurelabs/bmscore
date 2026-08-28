@@ -4,6 +4,8 @@ import {
   resolveTableNames,
   type ControlPlaneTables,
 } from './client.js';
+import { ApiKeysRepository } from './repositories/api-keys.repository.js';
+import { InvitationsRepository } from './repositories/invitations.repository.js';
 import { MembershipsRepository } from './repositories/memberships.repository.js';
 import { OrganisationsRepository } from './repositories/organisations.repository.js';
 import { ProvisioningJobsRepository } from './repositories/provisioning-jobs.repository.js';
@@ -22,6 +24,10 @@ export class ControlPlane {
   readonly memberships: MembershipsRepository;
   /** The identity projection — who a `user_id` is, never what they may reach. */
   readonly users: UsersRepository;
+  /** Pending and spent invitations. Holds token *hashes*, never tokens. */
+  readonly invitations: InvitationsRepository;
+  /** Programmatic credentials. Also hashes, never tokens. */
+  readonly apiKeys: ApiKeysRepository;
   readonly tenantRegistry: TenantRegistryRepository;
   readonly provisioningJobs: ProvisioningJobsRepository;
   readonly tenantUsageDaily: TenantUsageDailyRepository;
@@ -35,6 +41,8 @@ export class ControlPlane {
     this.organisations = new OrganisationsRepository(client, tables.organisations);
     this.memberships = new MembershipsRepository(client, tables.memberships);
     this.users = new UsersRepository(client, tables.users);
+    this.invitations = new InvitationsRepository(client, tables.invitations);
+    this.apiKeys = new ApiKeysRepository(client, tables.apiKeys);
     this.tenantRegistry = new TenantRegistryRepository(client, tables.tenantRegistry);
     this.provisioningJobs = new ProvisioningJobsRepository(client, tables.provisioningJobs);
     this.tenantUsageDaily = new TenantUsageDailyRepository(client, tables.tenantUsageDaily);

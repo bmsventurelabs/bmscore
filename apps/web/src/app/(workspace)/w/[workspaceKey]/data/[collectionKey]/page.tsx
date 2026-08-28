@@ -10,6 +10,7 @@ import { AddFieldDialog } from '../add-field-dialog';
 import { FilterBar } from '../filter-bar';
 import type { LinkOptions } from '../field-input';
 import { NewRecordButton } from '../new-record-button';
+import { TransferMenu } from '../transfer-menu';
 import { RecordGrid } from '../record-grid';
 import { TableTabs } from '../table-tabs';
 
@@ -132,13 +133,16 @@ export default async function CollectionPage({
               </Text>
             ) : null}
           </Stack>
-          <NewRecordButton
-            fields={collection.fields}
-            workspaceKey={workspaceKey}
-            collectionKey={collectionKey}
-            people={people}
-            linkOptions={linkOptions}
-          />
+          <Flex gap={2} align="center">
+            <TransferMenu workspaceKey={workspaceKey} collectionKey={collectionKey} />
+            <NewRecordButton
+              fields={collection.fields}
+              workspaceKey={workspaceKey}
+              collectionKey={collectionKey}
+              people={people}
+              linkOptions={linkOptions}
+            />
+          </Flex>
         </Flex>
 
         <FilterBar fields={collection.fields} view={view} basePath={basePath} />

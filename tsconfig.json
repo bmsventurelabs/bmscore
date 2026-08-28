@@ -12,6 +12,7 @@
     { "path": "packages/workflows" },
     { "path": "packages/events" },
     { "path": "packages/notifications" },
+    { "path": "packages/inbox" },
     { "path": "packages/files" },
     { "path": "packages/templates" },
     { "path": "apps/api" },

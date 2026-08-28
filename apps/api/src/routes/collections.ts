@@ -120,11 +120,7 @@ export const collectionRoutes = (context: AppContext): FastifyPluginAsync =>
           request.params.workspaceKey,
           SCHEMA_ROLES,
         );
-        await context.schemaManager.deleteCollection(
-          scope,
-          request.params.collectionKey,
-          mutation,
-        );
+        await context.schemaManager.deleteCollection(scope, request.params.collectionKey, mutation);
         return reply.status(204).send();
       },
     );
@@ -207,9 +203,18 @@ export const collectionRoutes = (context: AppContext): FastifyPluginAsync =>
  * everything by key; the generated names are an implementation detail of how the
  * platform stores the data, and publishing them would invite callers to depend on a
  * mapping we want to stay free to change.
+ *
+ * `id` is the one exception, and it is here for the same reason `WorkspaceSummary`
+ * carries one: **a share grant is addressed by collection id**, and the sharing UI has
+ * to be able to name a table it did not arrive holding. It is an identifier, not a
+ * physical name — it survives a rename, which is the property sharing needs — and it is
+ * never authorisation: `POST /shares` re-resolves the caller's tenant and role before it
+ * reads this number, so a guessed id from another workspace is refused rather than
+ * granted.
  */
 export function toView(collection: CollectionMetadata, all: readonly CollectionMetadata[]) {
   return {
+    id: collection.id,
     key: collection.key,
     name: collection.name,
     description: collection.description,

@@ -28,6 +28,9 @@
     },
     {
       "path": "../workspaces"
+    },
+    {
+      "path": "../control-plane"
     }
   ]
 }

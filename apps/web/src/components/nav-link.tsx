@@ -12,8 +12,10 @@ import {
   LuHouse,
   LuLayoutGrid,
   LuPlug,
+  LuSettings,
   LuShapes,
   LuTable,
+  LuTrash2,
   LuWorkflow,
 } from 'react-icons/lu';
 
@@ -34,7 +36,9 @@ const ICONS = {
   home: LuHouse,
   integrations: LuPlug,
   organisation: LuBuilding2,
+  settings: LuSettings,
   templates: LuShapes,
+  trash: LuTrash2,
   workspaces: LuLayoutGrid,
 } as const;
 

@@ -19,19 +19,19 @@ bmscore has a deep vertical product — collections, records, agents, workflows,
 tenant isolation — sitting on an application shell that assumes a single human. That is not
 an oversight inside the vertical product; it is a layer that was never started.
 
-The evidence. **Stage 1 is done** — the two rows it closed are struck through and kept,
-because what was true and why it stopped being true is more use than a shorter table.
+The evidence. **Stages 1 to 13 are done** — the rows they closed are struck through and
+kept, because what was true and why it stopped being true is more use than a shorter table.
 
-| Observation                                                                                                                                                                                                   | Where                                                |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| **Nobody can join an organisation.** `memberships.put` is called from exactly two places: organisation creation, and the dev seed.                                                                            | `create-organisation.ts:143`                         |
-| ~~**There is no user profile anywhere.**~~ Closed by Stage 1: a `users` projection, `GET`/`PATCH /api/me`, and an organisation directory. The cookie remains as a fast-path label only.                       | `routes/users.ts`, `server/profile.ts`               |
-| ~~Consequently the `user` field type renders a raw Cognito `sub`.~~ Closed by Stage 1 for the `user` cell, the `user` picker, approvals and the run detail. Audit rows still have no reader at all — Stage 9. | `lib/people.ts`, `cell-value.tsx`                    |
-| **An organisation cannot be renamed.** `organisations.ts` has no `PATCH`.                                                                                                                                     | `apps/api/src/routes/organisations.ts`               |
-| **The audit trail is write-only.** Written transactionally, read by nothing.                                                                                                                                  | `core.audit_events`, `packages/records/src/audit.ts` |
-| **Every delete is a hard delete.** Recovery means an operator restoring the whole tenant — and on a shared cluster, its neighbours too.                                                                       | `record-engine.ts:326`                               |
-| **The theme toggle is built and imported by nothing.**                                                                                                                                                        | `components/ui/color-mode.tsx`                       |
-| **The shell is desktop-only by construction** — a fixed-width sticky column, no breakpoint, no drawer.                                                                                                        | `app-sidebar.tsx`                                    |
+| Observation                                                                                                                                                                                          | Where                                                       |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| ~~**Nobody can join an organisation.**~~ Closed by Stage 3: an `invitations` table, four admin routes, a public preview and an authenticated accept — plus member management and ownership transfer. | `routes/invitations.ts`, `routes/members.ts`                |
+| ~~**There is no user profile anywhere.**~~ Closed by Stage 1: a `users` projection, `GET`/`PATCH /api/me`, and an organisation directory. The cookie remains as a fast-path label only.              | `routes/users.ts`, `server/profile.ts`                      |
+| ~~Consequently the `user` field type renders a raw Cognito `sub`.~~ Closed by Stage 1 for the `user` cell, the `user` picker, approvals and the run detail. Audit rows got theirs in Stage 9.        | `lib/people.ts`, `cell-value.tsx`                           |
+| ~~**An organisation cannot be renamed.**~~ Closed by Stage 4: `PATCH /api/organisations/:id`, admin or better, behind the General tab.                                                               | `apps/api/src/routes/organisations.ts`                      |
+| ~~**The audit trail is write-only.**~~ Closed by Stage 9: `/settings/security-log` reads it with keyset pagination, resolves actors to names, and carries the workspace predicate §1.11 requires.    | `core.audit_events`, `packages/records/src/audit-reader.ts` |
+| ~~**Every delete is a hard delete.**~~ Closed by Stage 8: `deleted_at` on records, collections and fields, a trash with restore, and a purge sweep at fourteen days.                                 | `record-engine.ts:326`                                      |
+| ~~**The theme toggle is built and imported by nothing.**~~ Closed by Stage 5: `enableSystem` is on, `/account/appearance` sets it and `ThemeSync` applies the stored choice per browser.             | `components/ui/color-mode.tsx`                              |
+| ~~**The shell is desktop-only by construction**~~ Closed by Stage 11: a drawer and hamburger below `md`, and a collapse the person controls rather than the route.                                   | `responsive-shell.tsx`, `sidebar-collapse.tsx`              |
 
 ---
 
@@ -206,7 +206,7 @@ there is something to edit.
 
 ---
 
-## Stage 3 — Invitations and organisation members
+## Stage 3 — Invitations and organisation members — **done**
 
 - An `invitations` control-plane table: PK `organisation_id`, SK `invitation_id`, GSI on
   token hash and on invited email. Store a **hash** of the token, never the token.
@@ -221,16 +221,53 @@ there is something to edit.
 **Roles do not change.** Still `owner`/`admin`/`member`, one total order. §4 rules out a
 fourth role or a permission matrix, and nothing here needs one.
 
+**Shipped.** Verified locally end to end: an invitation created through the API rendered
+off ElasticMQ with a real link, the stored row held the digest of the emailed token and
+not the token, and following the link in a browser produced a membership row and landed
+on the new organisation's dashboard. The guards were exercised against the running API —
+last owner cannot leave, cannot demote themselves, an admin cannot act on an owner, and a
+transfer promotes before it demotes. `decisions.md` §2.17 and §2.18 record what now binds.
+
+Three departures from the plan above:
+
+- **The invite is consumed by the accept endpoint, not at PostConfirmation.** The plan
+  put it in the trigger Stage 1 added. But that trigger _must_ swallow its own errors —
+  Cognito treats a throwing PostConfirmation as a failed confirmation — so an invite that
+  failed there would leave somebody registered, in no organisation, with a pending invite
+  and no signal. The endpoint has to exist anyway to recover that, at which point the
+  trigger would be a **second implementation of the same security-sensitive decision** in
+  inline Lambda source with no bundler and no tests. So there is one implementation, and
+  the web flow carries the token through registration instead: `?next=` rides from
+  `/invite/:token` through register, verify-email and sign-in, and is honoured on the way
+  back. `safeNext` moved out of `login/actions.ts` to be shared rather than copied four
+  times, which is the only way an open-redirect guard stays one guard.
+
+- **Ownership transfer is its own route, and `owner` is not assignable anywhere else.**
+  `PUT .../members/:id` takes `admin` or `member`; an invitation cannot name `owner`
+  either. One entrance means "how did this person become an owner?" has one answer. See
+  §2.18 for the double-checked orphan guard and why the rollback goes the way it does.
+
+- **The API gained the notifications queue.** Stage 2 wired `emailPublisher` into the
+  context and noted that nothing published yet; invitations are the first caller, so
+  `SharedComputeStack` now passes `NOTIFICATIONS_QUEUE_URL` and grants **send only** — the
+  API must not be able to consume somebody's invitation off the queue. `APP_URL` came with
+  it, because an invitation link cannot be derived from a request `Host` header.
+
+**Not in this stage, deliberately.** There is no UI for sending or managing invitations:
+Stage 4 owns `/settings` and lists Members as one of its tabs. The client methods it needs
+(`listMembers`, `createInvitation`, `resendInvitation`, `revokeInvitation`,
+`transferOwnership`) are written and typed, so that tab is a UI change and not an API one.
+
 ---
 
-## Stage 4 — Organisation settings
+## Stage 4 — Organisation settings — **done**
 
 A `/settings` route group under `(org)`, tabbed, folding in the headless backends.
 
 | Tab            | Source                                                                                |
 | -------------- | ------------------------------------------------------------------------------------- |
 | General        | needs a new `PATCH /api/organisations/:organisationId` — renaming is impossible today |
-| Members        | Stage 3                                                                               |
+| Members        | Stage 3 — routes and client methods existed; this tab is their UI                     |
 | Workspaces     | existing rename and membership routes, no UI today                                    |
 | Sharing        | existing `/organisations/:id/shares` routes, no UI today                              |
 | Plan and usage | moved off `/account`; quota display arrives with Stage 9                              |
@@ -243,9 +280,38 @@ rather than being answered as a side effect of a settings page.
 Rename `/account` to user settings while here. Today that word means _organisation billing_,
 and Stage 5 needs it for the person.
 
+**Shipped.** `/settings` under `(org)`, six tabs, each a route rather than a panel — so
+every one is a URL somebody can bookmark and reload, and opening Appearance does not
+fetch the member list. Driven end to end in a browser: renaming propagated to the
+header and the sidebar, an invitation sent from the Members tab appeared as pending with
+resend and withdraw, workspace membership was edited, a share was granted with a
+read+update ceiling, and typing the organisation's name into the danger zone produced
+the last-owner refusal from the API rather than a disabled button with no explanation.
+
+Three things worth knowing:
+
+- **The collections list now returns `id`.** A share grant is addressed by collection id
+  and the sharing UI has to name a table it did not arrive holding. `toView` in
+  `routes/collections.ts` deliberately hides physical names; an id is not one of those,
+  it survives a rename, and `POST /shares` re-resolves tenant and role before reading it
+  — the same reasoning `WorkspaceSummary.id` already carries.
+
+- **Every tab decides what to _offer_, never what is permitted.** A member opening
+  Members or Sharing gets an explanation instead of a 403 page; the API re-verifies role
+  on every call regardless of what was rendered.
+
+- **`/account` stopped meaning organisation billing.** Plan and usage moved to
+  `/settings/plan` unchanged; the organisation list moved to `/account/organisations`,
+  because which organisations you belong to is a fact about _you_. The sidebar's
+  "Account" item became "Settings"; the person is reached from the profile menu, where
+  they already were.
+
+**Deleting an organisation is still deferred**, and the danger zone now says so in the
+product rather than only here.
+
 ---
 
-## Stage 5 — User settings
+## Stage 5 — User settings — **done**
 
 - Profile: display name, avatar.
 - Change email. Change password while signed in — Cognito `ChangePassword` with the caller's
@@ -260,9 +326,53 @@ and Stage 5 needs it for the person.
 > §3 already documents `DATE` being cast to text because node-postgres parses it at local
 > midnight. A per-user timezone interacts with that directly. Read the trap before starting.
 
+**Shipped.** `/account`, five tabs. The credential half — password, email change, TOTP
+enrolment, sign out everywhere — extends `UserProfileClient`, so every one of those calls
+is authorised by **the caller's own access token** and the task still holds no admin
+power over the user pool. `GET /me/security` reads Cognito rather than the projection,
+because `email_verified` and `mfa_enabled` are the two facts on that page that must not
+be answered from a copy allowed to lag.
+
+Four departures and one deferral:
+
+- **The dev shim refuses rather than fakes.** Locally there is no Cognito, and a
+  simulated "password changed" or a TOTP that accepts any code would teach somebody the
+  page works when it has done nothing — the exact shape of the dev switch that failed
+  open once already. `DevUserProfileClient` throws `ServiceUnavailableError` naming the
+  operation, the security page renders and each control explains itself. `getProfile`
+  still fakes cheerfully, because a wrong display name costs a rendered string.
+
+- **`formatInstant` has named fallbacks, not environmental ones.** This was found by
+  clicking: the preferences preview crashed the page with a hydration mismatch —
+  "2 Mar 2026, 00:30" from the server against "Mar 2, 2026, 12:30 AM" from the browser —
+  because `Intl` with no locale asks whatever runtime it is in. An absent preference now
+  means `en-GB`/`UTC` explicitly. See §2.19.
+
+- **Preferences are applied, not merely stored.** A `DisplayPreferencesProvider` in both
+  shells feeds the leaf client components; Server Components format directly from the
+  profile they already hold. Without this the projection would have gained a settings
+  page and stayed write-only, which is what Stage 1 complained about.
+
+- **`components/ui/color-mode.tsx` is finally imported by something.** `enableSystem`
+  went on — with it off, choosing "match this device" would silently have meant light —
+  and `ThemeSync` applies the stored choice to each browser, so the theme follows the
+  account rather than one machine's `localStorage`.
+
+- **Uploaded avatars are deferred, and the reason is infrastructure.** Every bucket this
+  platform has belongs to one tenant, and a person belongs to several: a face in one
+  organisation's bucket is reachable by that organisation's role and invisible from the
+  others. A shared bucket is new infrastructure plus a decision about whether an avatar
+  is public. Initials stand until that is decided deliberately.
+
+`apps/web` also has its **first test project** — `src/lib/**` only, holding
+`format.test.ts`. That does not close the standing risk below: it renders nothing and is
+not a component harness. It exists because the calendar-date/instant split is a
+correctness trap rather than a preference, and belongs in a test rather than in a
+reviewer's head.
+
 ---
 
-## Stage 6 — Onboarding
+## Stage 6 — Onboarding — **done**
 
 Today: register → verify → name an organisation → watch `provisioning-poller.tsx` spin for
 several minutes → an empty dashboard.
@@ -274,18 +384,60 @@ several minutes → an empty dashboard.
 - A "what's next" after a template installs.
 - The invited user from Stage 3 needs their own first run, not the founder's.
 
+**Shipped.** The checklist is **derived from real state, never stored** — "have you
+invited anyone?" is answered by counting members and pending invitations, so nothing can
+drift, there is no migration, and a step un-ticks itself if the thing it describes is
+undone. It disappears when finished, because onboarding that stays on the dashboard
+becomes furniture people stop seeing.
+
+- **The provisioning wait now carries the invite step**, and only that step. Invitations
+  are control-plane rows and Stage 3's routes resolve against observable rather than
+  active statuses, so inviting genuinely works while Aurora comes up. The rest of the
+  checklist is shown greyed, so the wait reads as progress rather than as nothing.
+- **The invited user gets their own first run.** Somebody who joined and is in no
+  workspace sees "waiting to be added to a workspace", not a founder's checklist telling
+  them to install a template they cannot install.
+- **A "what's next" card after a template installs**, with links into the tables and the
+  automation — the previous ending was a card that said Installed and did not say where
+  anything went.
+
+**Optional sample data is deferred, and the reason is a side effect rather than effort.**
+Seeding rows through `RecordEngine` stages an outbox event per record, which fires the
+template's own automation triggers on install — so a template that ships sample data
+would run its workflow against every sample row the moment somebody installs it. That
+may be a nice demonstration or a surprising bill, and it is a decision rather than a
+detail. Inserting rows _around_ the engine would mean re-implementing field mapping and
+type coercion, which is worse.
+
 ---
 
-## Stage 7 — Notification centre
+## Stage 7 — Notification centre — **done**
 
 In-app notifications and a bell in the shell, with preferences from Stage 5. Wire the events
 that already exist and currently tell nobody: an approval parks in `core.approvals` with no
 notification, a workflow run fails silently, a membership changes unannounced. Digest email
 rides on Stage 2.
 
+**Shipped.** All three events now tell somebody. `decisions.md` §2.21 records where the
+rows live and why; the short version is the tenant database, which makes the bell
+organisation-scoped — the same scope Activity and Approvals already have.
+
+- **Migration `0009`, not `0008`.** Stage 8 was built first and took the number this
+  document assigned it. Migrations are ordered by when they are written, not by stage.
+- **A new package, `packages/inbox`.** Not `packages/notifications`: that one is email
+  and is imported by `apps/email-sender`, a Lambda with no VPC attachment that cannot
+  reach a tenant database at all.
+- **Recipients are chosen per event, and narrowed deliberately.** An approval goes to the
+  workspace's members; a failed run goes to its owners and admins only, because a
+  notification nobody can act on is the fastest way to teach people to stop reading the
+  bell. Organisation owners are _not_ copied on every approval in every department.
+- **The bell does not poll**, and §2.21 says why.
+- **Digest email is not built.** Stage 2 carries it, the preference exists from Stage 5,
+  and nothing sends one — the preferences page says so rather than implying otherwise.
+
 ---
 
-## Stage 8 — Trash and restore
+## Stage 8 — Trash and restore — **done**
 
 The largest backend risk here. Schedule it where it can have attention.
 
@@ -298,9 +450,35 @@ The largest backend risk here. Schedule it where it can have attention.
 - Field soft-delete is the subtle one: the column must survive the tombstone, so "delete" and
   "drop" stop being the same operation.
 
+**Shipped.** Migration `0008`, applied and **reversed and re-applied** against a real
+tenant database before a line of code was written against it. `decisions.md` §2.20
+records what now binds.
+
+The warning above was right, and the trap fired twice:
+
+- **`loadCollections` was the shared column list.** It had two forms, the second produced
+  from the first by a _string replacement on the JOIN line_, which soft delete broke
+  outright. Worse, the obvious fix is wrong: putting `f.deleted_at IS NULL` in the
+  `WHERE` of a `LEFT JOIN` makes a collection whose only field is deleted **vanish from
+  metadata entirely**, silently, with its table still sitting there. It belongs in the
+  JOIN condition. Recorded as a trap in §3.
+- **A second one the roadmap did not predict:** restoring a collection matched its fields
+  by `deleted_at`, and the timestamp round-tripped through a JavaScript `Date` lost its
+  microseconds, so the match found nothing. Caught by a test asserting the fields came
+  back. Also in §3.
+
+Two scope decisions:
+
+- **The purge sweep does records only.** `purgeCollection` and `purgeField` exist and are
+  tested, and are deliberately not called by the timer or reachable over HTTP — dropping
+  a customer's table is DDL under an ACCESS EXCLUSIVE lock, and belongs to an operator
+  with a person behind it. Tombstoned tables cost storage until then.
+- **There is no "delete forever" button anywhere**, and the trash says so rather than
+  leaving somebody to discover it.
+
 ---
 
-## Stage 9 — Audit viewer, usage and limits
+## Stage 9 — Audit viewer, usage and limits — **done**
 
 - A read side for `core.audit_events`, which has existed since migration `0001` and was
   workspace-scoped by `0006`. Purely additive — the writes are already transactional.
@@ -309,16 +487,46 @@ The largest backend risk here. Schedule it where it can have attention.
 - `TenantExecutionPolicy`, carried unimplemented from Phase 3 through every phase since.
   Until it exists, quota bars have nothing true to display.
 
+**Shipped.** `core.audit_events` finally has a reader — purely additive, no migration —
+behind `/settings/security-log`, named so it does not collide with `/activity`. Keyset
+pagination rather than `OFFSET`, and every read carries the workspace predicate §1.11
+requires.
+
+**`TenantExecutionPolicy` is implemented**, and the interesting part is that it needed no
+new infrastructure: every run is recorded in the tenant's _own_ database, so an advisory
+lock in the same transaction as the insert is a strict per-tenant limit however many
+tasks are running. No Redis, no semaphore. `decisions.md` §2.22 records it and the three
+consequences that follow.
+
+Quota bars now display something true, which is what §5 said they could not.
+
 ---
 
-## Stage 10 — Import and export
+## Stage 10 — Import and export — **done**
 
 CSV import into a collection; CSV and JSON export; an organisation-wide data export that also
 serves Stage 12. Nothing in the codebase touches CSV today, in either direction.
 
+**Shipped.** A hand-written RFC 4180 parser and serialiser in `packages/records`, with a
+test file beside it covering every rule — quoted commas, doubled quotes, embedded
+newlines, CRLF, Excel's BOM, ragged rows, no type inference. That trade only holds while
+the tests do, which is why they are not optional: seventy lines plus tests is a smaller
+liability than a dependency tree in three Docker images.
+
+- **Import goes through `RecordEngine`, never around it.** A bulk INSERT would bypass type
+  coercion, required-field checks, the audit event and the outbox event — a way to write
+  a row a normal write could not. So an import is N ordinary creates, bounded at 1,000.
+  **Every one fires `record.created` triggers**, which is correct and is said out loud.
+- **Two calls: preview, then commit.** The preview reports every bad cell with row and
+  column numbers matching a spreadsheet. One call would mean discovering on row 812 that
+  a column is unparseable, after 811 records exist.
+- **Export pages rather than asking for 5,000 at once** — caught in the walkthrough, where
+  `ListQuerySchema`'s 200-row cap rejected it. The guard was right; the fix was to walk
+  the cursor.
+
 ---
 
-## Stage 11 — Shell and support
+## Stage 11 — Shell and support — **done**
 
 - **Make the shell responsive.** `app-sidebar.tsx` is a fixed-width sticky flex column with
   no breakpoint and no drawer. Add a mobile drawer and hamburger, and let a person collapse
@@ -328,16 +536,53 @@ serves Stage 12. Nothing in the codebase touches CSV today, in either direction.
 - Help menu, keyboard-shortcuts dialog, changelog, and a skip link — `AppMain` already sets
   `id="main"` and nothing targets it.
 
+**Shipped.** All of it: a mobile drawer and hamburger, a person-controlled collapse, a
+command palette on ⌘K, a help menu with a shortcuts dialog, and the skip link that
+`id="main"` has been waiting for.
+
+- **Collapse is `localStorage`, unlike the theme.** Stage 5 put the theme on the account
+  so it follows a person between browsers; a collapsed rail is a response to the screen in
+  front of you, and syncing it would collapse a 32-inch monitor to match a laptop.
+- **`AppSidebar` became a Client Component**, and the collapse state reaches it through a
+  context. The first attempt passed `sidebar={(collapsed) => …}` — a **function** from a
+  Server Component to a Client one, which React refuses. Caught by clicking; recorded on
+  `sidebar-collapse.tsx`.
+- **The palette is navigation only.** Search over records is a data feature and stays
+  outside this roadmap; a weak version of it inside a navigation widget would make the
+  good version harder to add.
+
 ---
 
-## Stage 12 — Legal and compliance
+## Stage 12 — Legal and compliance — **done**
 
 Terms acceptance record, cookie consent, GDPR export (Stage 10) and erasure, DPA, retention
 settings. These usually surface as blockers on a first enterprise deal rather than before one.
 
+**Shipped.** Terms acceptance is recorded **against a version**, so changing one string
+re-prompts everybody with no migration and no flag to reset. Cookie consent is a
+tri-state: absent means never asked, `false` means asked and declined — a banner that
+cannot tell those apart re-asks the person who already said no. Both live in `compliance`
+on the profile rather than in `preferences`, because `PATCH /me` replaces preferences
+wholesale and would erase an acceptance.
+
+The GDPR export is Stage 10's organisation-wide export. **Erasure is a plan, not an
+executor**, and §2.25 records the conflict it resolves: the audit trail is pseudonymised
+rather than deleted, because deleting it destroys the record that proves what happened to
+_other people's_ data. `/legal/privacy` describes all of this from the architecture rather
+than from a template.
+
+**Two things are deliberately not built, and neither is effort:**
+
+- **A DPA.** It is a contract with liability, sub-processors and jurisdiction in it, and
+  has to be drafted by somebody qualified to sign it. A plausible-looking placeholder
+  would be more dangerous than an obvious one, because somebody would rely on it. The
+  terms page says so rather than inventing text.
+- **The erasure executor.** It touches every tenant database a person ever belonged to,
+  which is cross-organisation authority — see [`operator-console.md`](./operator-console.md).
+
 ---
 
-## Stage 13 — Platform hardening
+## Stage 13 — Platform hardening — **done**
 
 - `apps/api/src/app.ts` registers CORS, auth, error handling and routes, and nothing else.
   Add rate limiting (per tenant and per user), security headers, and per-route body caps
@@ -350,6 +595,30 @@ settings. These usually surface as blockers on a first enterprise deal rather th
   platform-operator identity as a side effect of a placement feature, and supporting real
   customers will force the question. Read §2.11 before designing anything here.
 
+**Shipped.** Rate limiting, security headers and body caps (256 KB by default, 8 MB on the
+one route that carries a file); API keys with the invitation-token design and a scannable
+prefix; per-organisation feature flags and branding on the organisation row.
+
+- **The rate limiter is per task**, so a tenant's real limit is task-count × the
+  configured number. Stated rather than hidden — §2.23 says why a shared store is not
+  worth a round trip on every request in the platform.
+- **A key acts as its creator and may not manage credentials or membership** (§2.24).
+  `rejectApiKey` is a `preHandler`, so the restriction is visible in the route definition.
+  Verified by driving it: a key reads records and is refused on members, invitations and
+  key creation.
+
+**Two are deliberately not built:**
+
+- **The operator console.** The roadmap said it is a decision, and it is:
+  [`operator-console.md`](./operator-console.md) states the question, the three options
+  with what each costs, the recommendation, and — most usefully — what must not happen
+  by accident. Nothing was built, which is the point.
+- **An OpenAPI spec, and i18n scaffolding.** Both are real work rather than decisions, and
+  both were left rather than half-done. The spec wants either a generator wired into the
+  route definitions or a hand-written document that will drift from them within a month;
+  choosing between those is worth a session, not a footnote. i18n scaffolding without a
+  second locale is a wrapper that proves nothing.
+
 ---
 
 ## Documentation that moves with the code
@@ -357,8 +626,11 @@ settings. These usually surface as blockers on a first enterprise deal rather th
 - ~~§2.1 claims zero egress. Still true of the VPC after Stage 2, but it needs the footnote
   that one out-of-VPC function talks to Resend.~~ Footnote added, and §2.15/§2.16 record
   the queue boundary and the `CustomEmailSender` trap.
-- §4's non-goals list contains "visual workflow canvas", which now exists as
-  `automations/flow-canvas.tsx`. Correct it, or the list stops being trustworthy.
+- ~~§4's non-goals list contains "visual workflow canvas", which now exists as
+  `automations/flow-canvas.tsx`. Correct it, or the list stops being trustworthy.~~
+  Corrected, with the reason it moved rather than a silent deletion.
+- §4 also excludes Redis. Stage 9 is the case that would have justified it and did not
+  need it — §2.22 says why — so the exclusion is now load-bearing rather than a default.
 - §5 "Still open" overlaps this roadmap. Each stage deletes the entries it closes.
 
 ---
@@ -372,7 +644,7 @@ pnpm typecheck && pnpm lint && pnpm test
 pnpm infra:synth          # any stage touching infra/cdk
 ```
 
-- **Stages 1–7 and 11 are UI-bearing.** Bring the app up with
+- **Stages 1–7 and 9–13 are UI-bearing.** Bring the app up with
   `pnpm dev:up && pnpm dev:seed-tenant` and drive it. §5 notes that both defects which
   shipped in `apps/web` were caught by clicking rather than by any gate; that is still true,
   because the web app has no component or end-to-end tests.
@@ -383,9 +655,44 @@ pnpm infra:synth          # any stage touching infra/cdk
   confirming `natGateways: 0` still holds in the synthesised template.~~ Done, both:
   `pnpm email:drain` is the local consumer, and the egress audit covers every stack
   rather than only the network one.
-- **Stage 8** must run its migration against real PostgreSQL. Tests run real DDL on purpose;
-  a mocked pool would prove nothing here.
+- **Stage 3's local walkthrough needs `NOTIFICATIONS_QUEUE_URL` and `APP_URL` in
+  `apps/api/.env`**, or the invitation is delivered in process and its link points at the
+  wrong port. With both set, `pnpm email:drain --once` prints the real link and following
+  it in a browser is the whole flow. There is still no UI for _sending_ one — that is
+  Stage 4 — so creating the invitation is a `curl` against the running API.
+- **Stages 4 and 5 need a second organisation member and a second workspace** to mean
+  anything — the seed provides both. The security tab is the exception: passwords, email
+  changes and TOTP need a real user pool, and the dev shim refuses them by design, so
+  that half is proven on AWS or not at all.
+- ~~**Stage 8** must run its migration against real PostgreSQL. Tests run real DDL on
+  purpose; a mocked pool would prove nothing here.~~ Done, and it earned its place: `0008`
+  was applied, reversed and re-applied against a real tenant database before any code was
+  written against it, and both traps §3 now records were found by tests running real DDL.
+- **Stages 6 and 7 need the seeded fixtures to mean anything.** The checklist is derived
+  from real state, so a fully seeded tenant correctly shows nothing — clear a display name
+  to see it. The bell needs rows: an approval that parks or a run that fails will produce
+  them, or insert one directly against `core.notifications`.
 
-**Standing risk.** `apps/web` has no component or end-to-end tests, and this roadmap is
-mostly `apps/web`. Stage 4 is the moment to add a Playwright harness — the first multi-tab
-settings surface is where the setup starts paying for itself.
+- **Stages 9 to 13 were driven, not only tested.** The security log was read after
+  deleting a record; a CSV was imported through the preview and the two rows deleted
+  afterwards; the palette, drawer, collapse, consent banner and terms gate were each
+  clicked; an API key was minted, used to read records, refused on members and then
+  revoked. Two of the session's defects — a function passed across the RSC boundary, and
+  an export asking for more rows than `ListQuerySchema` allows — were found this way and
+  by nothing else, which is the entry below still standing.
+- **Stage 13's rate limiter cannot be verified locally in a way that means anything.**
+  One dev API task is one bucket; the multiplication §2.23 describes only appears with
+  the fleet. What was verified locally is that the limiter refuses, and that the headers
+  and body caps apply.
+
+**Standing risk, and what Stage 4 did about it.** `apps/web` still has no component or
+end-to-end tests, and this roadmap is mostly `apps/web`. Stages 4 and 5 added a `web`
+vitest project covering `src/lib` only — pure functions, no rendering — which is where
+the calendar-date trap now lives. **A Playwright harness was not added**, so this entry
+stands rather than being struck through.
+
+That was a scope call, not an oversight, and it is worth naming: the two stages were
+taken together and already touch every settings surface plus the two app shells. The
+argument for Playwright is unchanged and now stronger — the settings tabs are exactly the
+kind of thing that breaks silently, and Stage 5's hydration mismatch was caught by a
+person clicking. Stage 6 or 7 is the next honest moment.

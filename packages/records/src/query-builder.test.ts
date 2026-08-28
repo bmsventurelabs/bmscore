@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Params, buildListStatement, buildWhere } from './query-builder.js';
+import { LIVE_ROWS, Params, buildListStatement, buildWhere } from './query-builder.js';
 import { InvalidQueryError } from './errors.js';
 import type { CollectionMetadata, FieldMetadata, ListQuery } from './types.js';
 
@@ -259,6 +259,25 @@ describe('ordering and pagination', () => {
       [],
     );
 
-    expect(text).toMatch(/WHERE \(.*OR.*\) AND t\."id" > \$\d+/s);
+    // The live predicate now leads the WHERE, so this no longer anchors on `WHERE (`.
+    // The property under test is unchanged: the OR is parenthesised, so the keyset
+    // predicate is ANDed with the whole disjunction rather than becoming one more
+    // alternative of it.
+    expect(text).toMatch(/\(.*OR.*\) AND t\."id" > \$\d+/s);
+  });
+
+  it('excludes tombstoned rows from every list, before any caller filter', () => {
+    const { text } = buildListStatement(collection, baseQuery, new Params(), []);
+
+    // One line in one builder is what makes a deleted record invisible everywhere,
+    // rather than in each of the places somebody remembered to filter.
+    expect(text).toContain('WHERE t."deleted_at" IS NULL');
+  });
+
+  it('qualifies the tombstone predicate with the row alias', () => {
+    // A bare `deleted_at IS NULL` works here and becomes `column reference is
+    // ambiguous` the moment a statement joins another table carrying the column —
+    // at run time, inside the worker. See decisions.md §3.
+    expect(LIVE_ROWS).toBe('t."deleted_at" IS NULL');
   });
 });

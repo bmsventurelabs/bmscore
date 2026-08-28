@@ -5,7 +5,7 @@ import { Button, Field, Input, Stack } from '@chakra-ui/react';
 import { FormAlert } from '@/components/form-alert';
 import { registerAction, type RegisterState } from './actions';
 
-export function RegisterForm() {
+export function RegisterForm({ next = '', email = '' }: { next?: string; email?: string }) {
   const [state, formAction, pending] = useActionState<RegisterState, FormData>(registerAction, {});
 
   return (
@@ -13,6 +13,7 @@ export function RegisterForm() {
       {state.error ? <FormAlert>{state.error}</FormAlert> : null}
 
       <form action={formAction}>
+        <input type="hidden" name="next" value={next} />
         <Stack gap={4}>
           <Field.Root>
             <Field.Label>Full name</Field.Label>
@@ -25,7 +26,7 @@ export function RegisterForm() {
               name="email"
               type="email"
               autoComplete="email"
-              defaultValue={state.email ?? ''}
+              defaultValue={state.email ?? email}
               required
             />
           </Field.Root>

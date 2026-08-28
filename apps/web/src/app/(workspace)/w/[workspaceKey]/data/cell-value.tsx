@@ -2,6 +2,8 @@
 
 import { Badge, Flex, Icon, Text } from '@chakra-ui/react';
 import { LuCheck, LuLink, LuPaperclip, LuUser, LuX } from 'react-icons/lu';
+import { useDisplayPreferences } from '@/components/display-preferences';
+import { formatCalendarDate, formatInstant } from '@/lib/format';
 import { isResolved, labelFor, type PeopleIndex } from '@/lib/people';
 import type { AttachedFile, FieldView, LinkedRecord, RecordFieldValue } from '@/lib/server/api';
 
@@ -26,6 +28,10 @@ export function CellValue({
    */
   people?: PeopleIndex;
 }) {
+  // From context rather than a prop: the callers between here and the layout are a
+  // table, a row and a drawer, none of which has any business knowing about locales.
+  const preferences = useDisplayPreferences();
+
   if (value === null || value === undefined || value === '') {
     return (
       <Text as="span" color="fg.subtle" fontSize="sm">
@@ -57,17 +63,20 @@ export function CellValue({
     case 'date':
       // The API casts DATE columns to text so they arrive as `YYYY-MM-DD`. Parsing that
       // with `new Date()` would read it as UTC midnight and shift the day for anyone
-      // west of Greenwich, so the string is shown as sent.
+      // west of Greenwich — which is exactly why `formatCalendarDate` rearranges the
+      // string's parts and never constructs a Date. The person's timezone is
+      // deliberately not consulted here: a calendar date is the same day everywhere.
       return (
         <Text as="span" fontSize="sm">
-          {String(value)}
+          {formatCalendarDate(String(value), preferences)}
         </Text>
       );
 
     case 'datetime':
+      // An instant, so the zone applies — the one half of the pair that has one.
       return (
         <Text as="span" fontSize="sm">
-          {new Date(String(value)).toLocaleString()}
+          {formatInstant(String(value), preferences)}
         </Text>
       );
 

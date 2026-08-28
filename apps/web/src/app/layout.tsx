@@ -16,13 +16,21 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body>
         <EmotionRegistry>
           {/*
-            Light by default, and `enableSystem={false}` so it stays light on a
-            machine set to dark rather than following the OS. Passed here rather
-            than edited into the generated provider snippet, so regenerating that
-            snippet cannot quietly revert the app's choice. Dark is still
-            reachable — nothing forces light, there is just no toggle yet.
+            `enableSystem` is now on, because "system" is one of the three answers the
+            appearance settings offer — with it off, choosing it would silently mean
+            light. `defaultTheme="light"` is what a person who has never chosen gets,
+            which is deliberately not "system": a brand-new account should look the
+            same to everybody who is being shown it, and following the OS makes a
+            first screenshot depend on the machine that took it.
+
+            Passed here rather than edited into the generated provider snippet, so
+            regenerating that snippet cannot quietly revert the app's choice.
+
+            The *stored* preference is applied by `ThemeSync` inside the app shell,
+            not here: this layout renders for signed-out pages too, and reading a
+            profile to render the sign-in form would be a request nobody asked for.
           */}
-          <Provider defaultTheme="light" enableSystem={false}>
+          <Provider defaultTheme="light" enableSystem>
             {children}
           </Provider>
         </EmotionRegistry>

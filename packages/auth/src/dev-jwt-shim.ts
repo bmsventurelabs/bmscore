@@ -13,9 +13,13 @@
  * self-signed tokens.
  */
 import { SignJWT, jwtVerify, generateKeyPair, exportJWK, importJWK, type JWK } from 'jose';
-import { UnauthorizedError, isLocalMode } from '@bmscore/shared';
+import { ServiceUnavailableError, UnauthorizedError, isLocalMode } from '@bmscore/shared';
 import type { AuthenticatedUser, TokenVerifier } from './types.js';
-import type { CognitoUserProfile, UserProfileClient } from './user-profile-client.js';
+import type {
+  CognitoUserProfile,
+  TotpEnrolment,
+  UserProfileClient,
+} from './user-profile-client.js';
 
 const ALGORITHM = 'RS256';
 export const DEV_ISSUER = 'https://local.bmscore.invalid/dev-user-pool';
@@ -157,4 +161,61 @@ export class DevUserProfileClient implements UserProfileClient {
   async setDisplayName(): Promise<void> {
     return Promise.resolve();
   }
+
+  /**
+   * Everything below stands in for a credential operation, and each one **refuses**
+   * rather than pretending to succeed.
+   *
+   * This is the deliberate opposite of `getProfile` above, which fakes cheerfully. The
+   * difference is what a lie would cost. A faked display name renders a wrong string;
+   * a faked "password changed" or a TOTP that accepts any code teaches somebody the
+   * security page works when it has done nothing — and the shape of that mistake is
+   * precisely the dev switch that failed open once already in this repository.
+   *
+   * So local development can *see* the security page and get an honest refusal from it.
+   * Proving these actually work needs a real user pool, which is what `pnpm infra:up`
+   * is for. `ServiceUnavailableError` rather than a generic throw so the UI renders a
+   * message rather than a stack trace.
+   */
+  async changePassword(): Promise<void> {
+    return unavailableLocally('Changing a password');
+  }
+
+  async startEmailChange(): Promise<void> {
+    return unavailableLocally('Changing an email address');
+  }
+
+  async confirmEmailChange(): Promise<void> {
+    return unavailableLocally('Confirming an email address');
+  }
+
+  async startMfaEnrolment(): Promise<TotpEnrolment> {
+    return unavailableLocally('Enrolling an authenticator');
+  }
+
+  async confirmMfaEnrolment(): Promise<void> {
+    return unavailableLocally('Enrolling an authenticator');
+  }
+
+  async disableMfa(): Promise<void> {
+    return unavailableLocally('Turning off two-factor authentication');
+  }
+
+  /**
+   * The one exception, and it is not a fake either.
+   *
+   * There are no refresh tokens to revoke locally — the dev issuer mints access tokens
+   * and nothing else — so there is genuinely nothing to do, and reporting failure would
+   * be as misleading as reporting a password change that never happened. The route
+   * clears the session cookie regardless, which is the part a person can see.
+   */
+  async signOutEverywhere(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+function unavailableLocally(operation: string): never {
+  throw new ServiceUnavailableError(
+    `${operation} needs a real Cognito user pool and is not available in local development.`,
+  );
 }

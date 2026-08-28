@@ -27,11 +27,14 @@ import type { TenantRuntime } from '@bmscore/tenant-runtime';
 import type { WorkspaceScope } from '@bmscore/workspaces';
 import { createLangGraphCheckpointer, type TenantConnectionManager } from '@bmscore/tenant-db';
 import {
+  assertExecutionCapacity,
   boundQueryable,
+  withTransaction,
   type Actor,
   type MetadataCache,
   type RecordEngine,
 } from '@bmscore/records';
+import { SUBSCRIPTION_PLANS } from '@bmscore/control-plane';
 import type { ApprovalService, WorkflowRunner } from '@bmscore/workflows';
 import { normaliseModelError, type ModelFactory } from './model-factory.js';
 import { loadPermissions, type PermissionSet } from './permissions.js';
@@ -296,29 +299,50 @@ export class AgentFactory {
     actor: Actor,
     workflowRunId?: number,
   ): Promise<number> {
-    // The thread subselect is scoped too. `external_thread_id` is unique per workspace
-    // rather than per tenant, so without the predicate this would either match another
-    // workspace's thread or — once it is genuinely ambiguous — pick one arbitrarily.
-    const result = await this.connections.query<{ id: string }>(
-      scope.runtime,
-      `INSERT INTO core.agent_runs
-         (workspace_id, thread_id, agent_id, agent_version_id, model, status,
-          actor_id, workflow_run_id)
-       VALUES ($7,
-               (SELECT id FROM core.agent_threads
-                 WHERE external_thread_id = $1 AND workspace_id = $7),
-               $2, $3, $4, 'running', $5, $6)
-       RETURNING id::text AS id`,
-      [
-        threadId,
-        resolved.agentId,
-        resolved.versionId,
-        resolved.modelKey,
-        actor.id,
-        workflowRunId ?? null,
-        scope.workspaceId,
-      ],
-    );
+    /**
+     * The capacity check and the insert share one transaction, and they must.
+     *
+     * `TenantExecutionPolicy`, plan.md §38 — the gap carried from Phase 3. Shared worker
+     * and API capacity is what needs fairness; each tenant's database already removes
+     * database noisy neighbours. The advisory lock inside `assertExecutionCapacity` is
+     * transaction-scoped, so checking here and inserting elsewhere would make the check
+     * meaningless: two callers would both count nine and both insert.
+     *
+     * The model call happens *after* this commits. Holding a lock across a Bedrock
+     * request would serialise the tenant behind whichever run is slowest, which is the
+     * opposite of what a concurrency limit is for.
+     */
+    const result = await withTransaction(this.connections, scope.runtime, async (client) => {
+      await assertExecutionCapacity(
+        client,
+        'agent runs',
+        SUBSCRIPTION_PLANS[scope.runtime.planKey]?.limits,
+        scope.runtime.planKey,
+      );
+
+      // The thread subselect is scoped too. `external_thread_id` is unique per workspace
+      // rather than per tenant, so without the predicate this would either match another
+      // workspace's thread or — once it is genuinely ambiguous — pick one arbitrarily.
+      return client.query<{ id: string }>(
+        `INSERT INTO core.agent_runs
+           (workspace_id, thread_id, agent_id, agent_version_id, model, status,
+            actor_id, workflow_run_id)
+         VALUES ($7,
+                 (SELECT id FROM core.agent_threads
+                   WHERE external_thread_id = $1 AND workspace_id = $7),
+                 $2, $3, $4, 'running', $5, $6)
+         RETURNING id::text AS id`,
+        [
+          threadId,
+          resolved.agentId,
+          resolved.versionId,
+          resolved.modelKey,
+          actor.id,
+          workflowRunId ?? null,
+          scope.workspaceId,
+        ],
+      );
+    });
 
     const id = result.rows[0]?.id;
     if (!id) throw new Error('INSERT returned no agent run');

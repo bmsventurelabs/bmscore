@@ -1,18 +1,10 @@
 'use client';
 
 import { useActionState } from 'react';
+import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
-import {
-  Badge,
-  Button,
-  Card,
-  Flex,
-  NativeSelect,
-  SimpleGrid,
-  Stack,
-  Text,
-} from '@chakra-ui/react';
-import { LuCheck, LuDownload } from 'react-icons/lu';
+import { Badge, Button, Card, Flex, NativeSelect, SimpleGrid, Stack, Text } from '@chakra-ui/react';
+import { LuArrowRight, LuCheck, LuDownload, LuTable, LuWorkflow } from 'react-icons/lu';
 import { FormAlert } from '@/components/form-alert';
 import type { TemplateView, WorkspaceSummary } from '@/lib/server/api';
 import { installTemplateAction, type InstallTemplateState } from './actions';
@@ -69,11 +61,41 @@ export function InstallPanel({
       </Flex>
 
       {state.error ? <FormAlert>{state.error}</FormAlert> : null}
+      {/*
+        "What's next" rather than only "it worked". A template install ends with the
+        person on the page they started from, looking at a card that says Installed —
+        which tells them the machine is happy and not where their new tables are. The
+        two links are the answer to the question they actually have.
+      */}
       {state.installed ? (
-        <FormAlert status="info">
-          Install started. It runs in the background — the tables, agent and workflow will
-          appear in that workspace shortly.
-        </FormAlert>
+        <Card.Root variant="subtle">
+          <Card.Body>
+            <Stack gap={3}>
+              <Stack gap={1}>
+                <Text fontSize="sm" fontWeight="semibold">
+                  Install started
+                </Text>
+                <Text fontSize="sm" color="fg.muted">
+                  It runs in the background. The tables, agent and workflow appear in{' '}
+                  <strong>{state.installed}</strong> shortly — everything it creates is ordinary and
+                  yours to edit.
+                </Text>
+              </Stack>
+              <Flex gap={2} wrap="wrap">
+                <Button asChild size="sm">
+                  <NextLink href={`/w/${encodeURIComponent(state.installed)}/data`}>
+                    <LuTable /> Open the tables <LuArrowRight />
+                  </NextLink>
+                </Button>
+                <Button asChild size="sm" variant="outline">
+                  <NextLink href={`/w/${encodeURIComponent(state.installed)}/automations`}>
+                    <LuWorkflow /> See the automation
+                  </NextLink>
+                </Button>
+              </Flex>
+            </Stack>
+          </Card.Body>
+        </Card.Root>
       ) : null}
 
       <SimpleGrid columns={{ base: 1, lg: 2 }} gap={4}>

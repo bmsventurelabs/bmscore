@@ -28,6 +28,18 @@ import type { CollectionMetadata, FieldMetadata, Filter, ListQuery, Sort } from 
 /** Alias for the collection's own table in every generated statement. */
 export const ROW_ALIAS = 't';
 
+/**
+ * "Not in the trash", table-qualified.
+ *
+ * Qualified with the alias on purpose. A bare `deleted_at IS NULL` reads the same and
+ * works in a single-table query, then becomes ambiguous the moment the statement joins
+ * another table that also has the column — which every relationship hydration does.
+ * `decisions.md` §3 records that failure: it surfaces as `column reference is
+ * ambiguous`, at run time, inside the worker. Qualifying it here means the mistake
+ * cannot be made by copying this constant.
+ */
+export const LIVE_ROWS = `${ROW_ALIAS}.${quoteIdent(SYSTEM_COLUMNS.deletedAt)} IS NULL`;
+
 /** Accumulates bind parameters so callers never hand-count `$n`. */
 export class Params {
   private readonly values: unknown[] = [];
@@ -362,7 +374,13 @@ export function buildListStatement(
   const table = qualified(DATA_SCHEMA, collection.physicalTable);
   const plan = buildOrder(collection, query.sort);
 
-  const conditions: string[] = [];
+  // The tombstone predicate goes on first and unconditionally.
+  //
+  // Not appended after the caller's filters, and not optional: every list in the
+  // product runs through here, so this one line is what makes a deleted record
+  // invisible everywhere at once rather than in each of the places somebody remembered.
+  // The trash does not use this builder — it asks for tombstones by name.
+  const conditions: string[] = [LIVE_ROWS];
 
   const where = buildWhere(collection, query.filters, query.match, params);
   // Parenthesised so an `any` match cannot swallow the keyset predicate.

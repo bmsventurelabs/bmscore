@@ -364,19 +364,9 @@ describe('relationships', () => {
       context,
     );
 
-    const ann = await records.createRecord(
-      tenant.scope,
-      technicians.key,
-      { name: 'Ann' },
-      context,
-    );
+    const ann = await records.createRecord(tenant.scope, technicians.key, { name: 'Ann' }, context);
     const bo = await records.createRecord(tenant.scope, technicians.key, { name: 'Bo' }, context);
-    const cid = await records.createRecord(
-      tenant.scope,
-      technicians.key,
-      { name: 'Cid' },
-      context,
-    );
+    const cid = await records.createRecord(tenant.scope, technicians.key, { name: 'Cid' }, context);
 
     const job = await records.createRecord(
       tenant.scope,
@@ -502,12 +492,7 @@ describe('files', () => {
     ).rejects.toThrow(/file fields are set by uploading/);
 
     // It still reads back as an empty list.
-    const created = await records.createRecord(
-      tenant.scope,
-      evidence.key,
-      { note: 'x' },
-      context,
-    );
+    const created = await records.createRecord(tenant.scope, evidence.key, { note: 'x' }, context);
     expect(created.fields['photos']).toEqual([]);
   });
 });
@@ -535,5 +520,168 @@ describe('audit', () => {
       'record.updated',
       'record.deleted',
     ]);
+  });
+});
+
+describe('trash, restore and purge', () => {
+  /**
+   * The properties soft delete has to hold, against real DDL.
+   *
+   * The one that matters most is the first: "deleted" has to mean *invisible to every
+   * read*, not "flagged and filtered wherever somebody remembered". Reads that go
+   * through different code paths — a list, a get, a link hydration — are checked
+   * separately here for exactly that reason.
+   */
+  let trashables: CollectionMetadata;
+
+  beforeAll(async () => {
+    trashables = await schema.createCollection(
+      tenant.scope,
+      CreateCollectionSchema.parse({
+        name: 'Trashables',
+        fields: [
+          { name: 'Label', type: 'text', required: true },
+          { name: 'Serial', type: 'text', unique: true },
+        ],
+      }),
+      context,
+    );
+  });
+
+  async function create(label: string, serial?: string) {
+    return records.createRecord(
+      tenant.scope,
+      trashables.key,
+      { label, ...(serial === undefined ? {} : { serial }) },
+      context,
+    );
+  }
+
+  it('disappears from list and get, and comes back from both', async () => {
+    const record = await create('Vanishing');
+
+    await records.deleteRecord(tenant.scope, trashables.key, record.id, context);
+
+    const page = await records.listRecords(tenant.scope, trashables.key, query());
+    expect(page.records.map((row) => row.id)).not.toContain(record.id);
+    await expect(records.getRecord(tenant.scope, trashables.key, record.id)).rejects.toBeInstanceOf(
+      RecordNotFoundError,
+    );
+
+    await records.restoreRecord(tenant.scope, trashables.key, record.id, context);
+
+    const after = await records.listRecords(tenant.scope, trashables.key, query());
+    expect(after.records.map((row) => row.id)).toContain(record.id);
+    const fetched = await records.getRecord(tenant.scope, trashables.key, record.id);
+    expect(fetched.fields['label']).toBe('Vanishing');
+  });
+
+  it('refuses a second delete, so deleting twice is a 404 rather than a silent no-op', async () => {
+    const record = await create('Twice');
+    await records.deleteRecord(tenant.scope, trashables.key, record.id, context);
+
+    await expect(
+      records.deleteRecord(tenant.scope, trashables.key, record.id, context),
+    ).rejects.toBeInstanceOf(RecordNotFoundError);
+  });
+
+  it('refuses to update a record in the trash', async () => {
+    const record = await create('Frozen');
+    await records.deleteRecord(tenant.scope, trashables.key, record.id, context);
+
+    await expect(
+      records.updateRecord(tenant.scope, trashables.key, record.id, { label: 'Changed' }, context),
+    ).rejects.toBeInstanceOf(RecordNotFoundError);
+  });
+
+  it('frees a unique value while deleted, and refuses the restore that would collide', async () => {
+    const first = await create('Original', 'SN-100');
+    await records.deleteRecord(tenant.scope, trashables.key, first.id, context);
+
+    // The partial unique index excludes tombstones, so the serial is available again.
+    const second = await create('Replacement', 'SN-100');
+    expect(second.fields['serial']).toBe('SN-100');
+
+    // ...which means restoring the first one must fail rather than produce two rows
+    // holding a value the schema says is unique.
+    await expect(
+      records.restoreRecord(tenant.scope, trashables.key, first.id, context),
+    ).rejects.toBeInstanceOf(DuplicateValueError);
+
+    await records.deleteRecord(tenant.scope, trashables.key, second.id, context);
+  });
+
+  it('lists the trash newest first, with a recognisable label', async () => {
+    const record = await create('Listable');
+    await records.deleteRecord(tenant.scope, trashables.key, record.id, context);
+
+    const trash = await records.listDeletedRecords(tenant.scope, trashables.key);
+    const entry = trash.find((row) => row.id === record.id);
+
+    expect(entry).toBeDefined();
+    expect(entry?.label).toBe('Listable');
+    expect(entry?.deleted_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it('purges only what is past the cutoff, and never a live row', async () => {
+    const live = await create('Survivor');
+    const doomed = await create('Doomed');
+    await records.deleteRecord(tenant.scope, trashables.key, doomed.id, context);
+
+    // Nothing is old enough yet.
+    const none = await records.purgeDeletedRecords(
+      tenant.scope,
+      trashables.key,
+      new Date(Date.now() - 60_000),
+    );
+    expect(none).toBe(0);
+
+    const purged = await records.purgeDeletedRecords(
+      tenant.scope,
+      trashables.key,
+      new Date(Date.now() + 60_000),
+    );
+    expect(purged).toBeGreaterThanOrEqual(1);
+
+    // The live record is untouched — the sweep's predicate is `deleted_at IS NOT NULL`
+    // first and the cutoff second, and getting that wrong destroys a customer's data.
+    const fetched = await records.getRecord(tenant.scope, trashables.key, live.id);
+    expect(fetched.fields['label']).toBe('Survivor');
+    await expect(records.getRecord(tenant.scope, trashables.key, doomed.id)).rejects.toBeInstanceOf(
+      RecordNotFoundError,
+    );
+  });
+
+  it('stops rendering a link whose target has been deleted', async () => {
+    const target = await create('Link target');
+    const owner = await schema.createCollection(
+      tenant.scope,
+      CreateCollectionSchema.parse({
+        name: 'Linkers',
+        fields: [
+          { name: 'Label', type: 'text' },
+          { name: 'Thing', type: 'relationship', relatedCollection: trashables.key },
+        ],
+      }),
+      context,
+    );
+
+    const linker = await records.createRecord(
+      tenant.scope,
+      owner.key,
+      { label: 'Holder', thing: [target.id] },
+      context,
+    );
+
+    const before = await records.getRecord(tenant.scope, owner.key, linker.id);
+    expect((before.fields['thing'] as LinkedRecord[]).map((link) => link.id)).toContain(target.id);
+
+    await records.deleteRecord(tenant.scope, trashables.key, target.id, context);
+
+    // The junction row is still there — nothing cascaded, because nothing was deleted.
+    // The hydration join is what has to exclude it, and this is the check that the
+    // predicate went into the JOIN rather than being forgotten.
+    const after = await records.getRecord(tenant.scope, owner.key, linker.id);
+    expect(after.fields['thing'] as LinkedRecord[]).toEqual([]);
   });
 });

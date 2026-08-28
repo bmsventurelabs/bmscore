@@ -10,3 +10,7 @@ export * from './audit.js';
 export * from './transaction.js';
 export * from './schema-manager.js';
 export * from './record-engine.js';
+export * from './audit-reader.js';
+export * from './execution-policy.js';
+export * from './csv.js';
+export * from './transfer.js';

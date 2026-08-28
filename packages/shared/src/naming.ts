@@ -171,6 +171,8 @@ export function controlPlaneTableName(
     | 'organisations'
     | 'memberships'
     | 'users'
+    | 'invitations'
+    | 'api-keys'
     | 'tenant-registry'
     | 'provisioning-jobs'
     | 'tenant-usage-daily'

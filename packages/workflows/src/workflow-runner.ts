@@ -26,7 +26,14 @@ import { randomUUID } from 'node:crypto';
 import { ConflictError, NotFoundError, type Logger } from '@bmscore/shared';
 import type { WorkspaceScope } from '@bmscore/workspaces';
 import { createLangGraphCheckpointer, type TenantConnectionManager } from '@bmscore/tenant-db';
-import { boundQueryable, type Actor, type RecordEngine } from '@bmscore/records';
+import {
+  assertExecutionCapacity,
+  boundQueryable,
+  withTransaction,
+  type Actor,
+  type RecordEngine,
+} from '@bmscore/records';
+import { SUBSCRIPTION_PLANS } from '@bmscore/control-plane';
 import { compileWorkflow } from './compiler.js';
 import { getPublishedDefinition } from './repository.js';
 import { waitKey } from './node-registry.js';
@@ -37,11 +44,39 @@ import type {
   WorkflowTriggerPayload,
 } from './types.js';
 
+/**
+ * Told when a run parks on an approval, and when one fails.
+ *
+ * An interface rather than a direct dependency on `@bmscore/inbox`, for the same reason
+ * `TrashPurger` is one: the runner should not know how a notification is stored, and a
+ * test should be able to assert "this parked run announced itself" without a database.
+ *
+ * Every method must swallow its own failures. A notification is a courtesy attached to
+ * something that already happened — an approval already written, a run already marked
+ * failed — and the run must not be reported differently because the bell could not be
+ * updated.
+ */
+export interface WorkflowNotifier {
+  approvalRequested(input: {
+    scope: WorkspaceScope;
+    runId: number;
+    stepId: string | null;
+  }): Promise<void>;
+  runFailed(input: {
+    scope: WorkspaceScope;
+    runId: number;
+    workflowKey: string;
+    error: string;
+  }): Promise<void>;
+}
+
 export interface WorkflowRunnerOptions {
   connections: TenantConnectionManager;
   recordEngine: RecordEngine;
   agents?: AgentRunner;
   logger?: Logger;
+  /** Absent means nothing is told, which is what every test that does not care gets. */
+  notifier?: WorkflowNotifier;
 }
 
 export interface StartRunOptions {
@@ -80,22 +115,51 @@ export class WorkflowRunner {
     const published = await getPublishedDefinition(db, workflowKey, scope.workspaceId);
 
     const threadId = `wf_${randomUUID()}`;
-    const inserted = await this.options.connections.query<{ id: string }>(
+
+    /**
+     * The capacity check and the insert share one transaction, and they must.
+     *
+     * `assertExecutionCapacity` takes a transaction-scoped advisory lock, counts what is
+     * running, and refuses if the tenant is at its plan's limit. Checking in one
+     * transaction and inserting in another would make the check meaningless — two
+     * callers would both count nine, both pass, and both insert. This is
+     * `TenantExecutionPolicy` from plan.md §38; see `execution-policy.ts` for why the
+     * tenant's own database is a strict enough coordination point that no distributed
+     * semaphore is needed.
+     *
+     * `execute()` runs *after* this commits. Holding a transaction — and an advisory
+     * lock — open across a workflow that may call an agent and park on an approval would
+     * serialise the whole tenant behind one run, which is the opposite of the fairness
+     * this is for.
+     */
+    const inserted = await withTransaction(
+      this.options.connections,
       scope.runtime,
-      `INSERT INTO core.workflow_runs
-         (workflow_id, workflow_version, thread_id, status, trigger_type, input, idempotency_key)
-       VALUES ($1, $2, $3, 'running', $4, $5::jsonb, $6)
-       ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL
-       DO NOTHING
-       RETURNING id::text AS id`,
-      [
-        published.workflow.id,
-        published.version,
-        threadId,
-        trigger.type,
-        JSON.stringify(trigger),
-        options.idempotencyKey ?? null,
-      ],
+      async (client) => {
+        await assertExecutionCapacity(
+          client,
+          'workflow runs',
+          SUBSCRIPTION_PLANS[scope.runtime.planKey]?.limits,
+          scope.runtime.planKey,
+        );
+
+        return client.query<{ id: string }>(
+          `INSERT INTO core.workflow_runs
+             (workflow_id, workflow_version, thread_id, status, trigger_type, input, idempotency_key)
+           VALUES ($1, $2, $3, 'running', $4, $5::jsonb, $6)
+           ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL
+           DO NOTHING
+           RETURNING id::text AS id`,
+          [
+            published.workflow.id,
+            published.version,
+            threadId,
+            trigger.type,
+            JSON.stringify(trigger),
+            options.idempotencyKey ?? null,
+          ],
+        );
+      },
     );
 
     const newRunId = inserted.rows[0]?.id;
@@ -197,7 +261,10 @@ export class WorkflowRunner {
 
     try {
       const published = await getPublishedDefinition(db, workflowKey, scope.workspaceId);
-      const checkpointer = await createLangGraphCheckpointer(this.options.connections, scope.runtime);
+      const checkpointer = await createLangGraphCheckpointer(
+        this.options.connections,
+        scope.runtime,
+      );
 
       const graph = compileWorkflow({
         definition: published.definition,
@@ -244,6 +311,17 @@ export class WorkflowRunner {
           step_id: pending?.stepId,
           waiting_on: pending?.kind,
         });
+
+        // Only for approvals. A run parked on `wait.record` is waiting for the world to
+        // change, not for a person to act — telling somebody about it would be asking
+        // them to do something there is nothing to do about.
+        if (pending?.kind === 'approval') {
+          await this.options.notifier?.approvalRequested({
+            scope,
+            runId,
+            stepId: pending.stepId ?? null,
+          });
+        }
         return 'waiting';
       }
 
@@ -262,6 +340,8 @@ export class WorkflowRunner {
         workflow_key: workflowKey,
         error: message,
       });
+
+      await this.options.notifier?.runFailed({ scope, runId, workflowKey, error: message });
       return 'failed';
     }
   }

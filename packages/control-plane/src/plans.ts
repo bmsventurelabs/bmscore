@@ -61,6 +61,20 @@ export type PlanStatus = z.infer<typeof PlanStatusSchema>;
 export interface PlanLimits {
   /** Workspaces the tenant may create. Checked at creation only; never enforced retroactively. */
   workspaces: number;
+  /**
+   * Concurrent agent runs, and concurrent workflow runs, per tenant.
+   *
+   * This is `TenantExecutionPolicy` from plan.md §38, carried unimplemented from Phase 3
+   * through every phase since. §5 was right about why the workspace cap did not
+   * discharge it: **counting rows before an INSERT says nothing about one tenant
+   * monopolising the worker fleet.** Database noisy neighbours are already removed by
+   * siloed Aurora; shared *worker* capacity is what still needs fairness.
+   *
+   * §38 also says exact limits are configuration rather than architecture, which is why
+   * they live here beside the plan rather than as constants in the runner.
+   */
+  concurrentAgentRuns: number;
+  concurrentWorkflowRuns: number;
 }
 
 export interface PlanDefinition {
@@ -87,7 +101,7 @@ export const SUBSCRIPTION_PLANS: Record<PlanKey, PlanDefinition> = {
     name: 'Trial',
     infraMode: 'shared',
     capacityPolicy: 'economy',
-    limits: { workspaces: 1 },
+    limits: { workspaces: 1, concurrentAgentRuns: 2, concurrentWorkflowRuns: 3 },
     isTrial: true,
     trialDays: 14,
   },
@@ -96,7 +110,7 @@ export const SUBSCRIPTION_PLANS: Record<PlanKey, PlanDefinition> = {
     name: 'Free',
     infraMode: 'shared',
     capacityPolicy: 'economy',
-    limits: { workspaces: 1 },
+    limits: { workspaces: 1, concurrentAgentRuns: 2, concurrentWorkflowRuns: 3 },
     isTrial: false,
   },
   starter: {
@@ -104,7 +118,7 @@ export const SUBSCRIPTION_PLANS: Record<PlanKey, PlanDefinition> = {
     name: 'Starter',
     infraMode: 'shared',
     capacityPolicy: 'economy',
-    limits: { workspaces: 3 },
+    limits: { workspaces: 3, concurrentAgentRuns: 5, concurrentWorkflowRuns: 10 },
     isTrial: false,
   },
   pro: {
@@ -112,7 +126,7 @@ export const SUBSCRIPTION_PLANS: Record<PlanKey, PlanDefinition> = {
     name: 'Pro',
     infraMode: 'dedicated',
     capacityPolicy: 'standard',
-    limits: { workspaces: 10 },
+    limits: { workspaces: 10, concurrentAgentRuns: 20, concurrentWorkflowRuns: 40 },
     isTrial: false,
   },
   enterprise: {
@@ -120,7 +134,7 @@ export const SUBSCRIPTION_PLANS: Record<PlanKey, PlanDefinition> = {
     name: 'Enterprise',
     infraMode: 'dedicated',
     capacityPolicy: 'enterprise',
-    limits: { workspaces: 50 },
+    limits: { workspaces: 50, concurrentAgentRuns: 100, concurrentWorkflowRuns: 200 },
     isTrial: false,
   },
 };

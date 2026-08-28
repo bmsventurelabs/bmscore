@@ -365,6 +365,57 @@ async function ensureControlPlaneTables(): Promise<void> {
   });
 
   await ensureTable(client, {
+    TableName: tables.invitations,
+    BillingMode: PAY,
+    AttributeDefinitions: [
+      { AttributeName: 'organisation_id', AttributeType: S },
+      { AttributeName: 'invitation_id', AttributeType: S },
+      { AttributeName: 'token_hash', AttributeType: S },
+      { AttributeName: 'email', AttributeType: S },
+    ],
+    KeySchema: [
+      { AttributeName: 'organisation_id', KeyType: 'HASH' },
+      { AttributeName: 'invitation_id', KeyType: 'RANGE' },
+    ],
+    GlobalSecondaryIndexes: [
+      {
+        IndexName: 'by-token-hash',
+        KeySchema: [{ AttributeName: 'token_hash', KeyType: 'HASH' }],
+        Projection: { ProjectionType: 'ALL' },
+      },
+      {
+        IndexName: 'by-email',
+        KeySchema: [
+          { AttributeName: 'email', KeyType: 'HASH' },
+          { AttributeName: 'organisation_id', KeyType: 'RANGE' },
+        ],
+        Projection: { ProjectionType: 'ALL' },
+      },
+    ],
+  });
+
+  await ensureTable(client, {
+    TableName: tables.apiKeys,
+    BillingMode: PAY,
+    AttributeDefinitions: [
+      { AttributeName: 'api_key_id', AttributeType: S },
+      { AttributeName: 'organisation_id', AttributeType: S },
+      { AttributeName: 'created_at', AttributeType: S },
+    ],
+    KeySchema: [{ AttributeName: 'api_key_id', KeyType: 'HASH' }],
+    GlobalSecondaryIndexes: [
+      {
+        IndexName: 'by-organisation',
+        KeySchema: [
+          { AttributeName: 'organisation_id', KeyType: 'HASH' },
+          { AttributeName: 'created_at', KeyType: 'RANGE' },
+        ],
+        Projection: { ProjectionType: 'ALL' },
+      },
+    ],
+  });
+
+  await ensureTable(client, {
     TableName: tables.tenantRegistry,
     BillingMode: PAY,
     AttributeDefinitions: [{ AttributeName: 'organisation_id', AttributeType: S }],

@@ -37,6 +37,7 @@ export const resolveProfile = cache(async (session: Session): Promise<MeView> =>
       email: session.email ?? null,
       display_name: null,
       preferences: {},
+      compliance: {},
     };
   }
 });

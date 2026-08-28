@@ -219,7 +219,13 @@ describe('fields', () => {
     ).rejects.toThrow(/duplicate key/);
   });
 
-  it('drops the column when the field is deleted', async () => {
+  /**
+   * The behaviour this asserted before soft delete was "drops the column", and the
+   * change is the point of the stage rather than a regression: a dropped column takes
+   * every value in it, so restoring the field afterwards could only ever hand back an
+   * empty column. Delete and drop are now two operations, and this is the pair of them.
+   */
+  it('keeps the column when a field is deleted, and drops it only on purge', async () => {
     const collection = await schema.createCollection(
       tenant.scope,
       CreateCollectionSchema.parse({
@@ -235,9 +241,83 @@ describe('fields', () => {
     const temporary = collection.fields[1]!;
     await schema.deleteField(tenant.scope, collection.key, temporary.key, context);
 
+    // Gone from metadata...
+    const afterDelete = await schema.getCollection(tenant.scope, collection.key);
+    expect(afterDelete.fields.map((field) => field.key)).not.toContain(temporary.key);
+
+    // ...and still physically there, which is what makes restore possible.
     const columns = await describeTable(tenant.client, 'data', collection.physicalTable);
-    expect(columns[temporary.physicalColumn]).toBeUndefined();
-    expect(Object.keys(columns)).toContain(collection.fields[0]!.physicalColumn);
+    expect(columns[temporary.physicalColumn]).toBe('boolean');
+
+    await schema.purgeField(tenant.scope, collection.key, temporary.key);
+
+    const purged = await describeTable(tenant.client, 'data', collection.physicalTable);
+    expect(purged[temporary.physicalColumn]).toBeUndefined();
+    expect(Object.keys(purged)).toContain(collection.fields[0]!.physicalColumn);
+  });
+
+  it('restores a deleted field, with its data intact', async () => {
+    const collection = await schema.createCollection(
+      tenant.scope,
+      CreateCollectionSchema.parse({
+        name: 'Depots',
+        fields: [
+          { name: 'Label', type: 'text' },
+          { name: 'Code', type: 'text' },
+        ],
+      }),
+      context,
+    );
+
+    const code = collection.fields[1]!;
+    await tenant.client.query(
+      `INSERT INTO data.${collection.physicalTable} (${collection.fields[0]!.physicalColumn}, ${code.physicalColumn})
+       VALUES ('Depot A', 'DP-1')`,
+    );
+
+    await schema.deleteField(tenant.scope, collection.key, code.key, context);
+    await schema.restoreField(tenant.scope, collection.key, code.key, context);
+
+    const restored = await schema.getCollection(tenant.scope, collection.key);
+    expect(restored.fields.map((field) => field.key)).toContain(code.key);
+
+    // The value survived, because the column never went anywhere.
+    const rows = await tenant.client.query<{ value: string }>(
+      `SELECT ${code.physicalColumn} AS value FROM data.${collection.physicalTable}`,
+    );
+    expect(rows.rows[0]?.value).toBe('DP-1');
+  });
+
+  it('frees a deleted field key for reuse, and refuses to restore over the new one', async () => {
+    const collection = await schema.createCollection(
+      tenant.scope,
+      CreateCollectionSchema.parse({ name: 'Routes', fields: [{ name: 'Label', type: 'text' }] }),
+      context,
+    );
+
+    const added = await schema.addField(
+      tenant.scope,
+      collection.key,
+      { name: 'Stage', type: 'text', required: false, unique: false, options: {} },
+      context,
+    );
+
+    await schema.deleteField(tenant.scope, collection.key, added.key, context);
+
+    // The partial unique index is what makes this possible: the tombstone no longer
+    // occupies the key.
+    const replacement = await schema.addField(
+      tenant.scope,
+      collection.key,
+      { name: 'Stage', type: 'number', required: false, unique: false, options: {} },
+      context,
+    );
+    expect(replacement.key).toBe(added.key);
+    expect(replacement.physicalColumn).not.toBe(added.physicalColumn);
+
+    await expect(
+      schema.restoreField(tenant.scope, collection.key, added.key, context),
+    ).rejects.toThrow();
   });
 
   it('renames only the display name, never the physical column', async () => {
@@ -335,7 +415,7 @@ describe('relationships', () => {
     await expect(tableExists(tenant.client, 'data', parts.physicalTable)).resolves.toBe(true);
   });
 
-  it('drops its own junction tables when the owning collection goes', async () => {
+  it('keeps its tables on delete and drops them on purge, leaving the target alone', async () => {
     const targets = await schema.createCollection(
       tenant.scope,
       CreateCollectionSchema.parse({ name: 'Depots' }),
@@ -353,10 +433,79 @@ describe('relationships', () => {
 
     await schema.deleteCollection(tenant.scope, owner.key, context);
 
+    // Invisible, and entirely intact — this is the difference the stage introduces.
+    const visible = await schema.listCollections(tenant.scope);
+    expect(visible.map((collection) => collection.key)).not.toContain(owner.key);
+    await expect(tableExists(tenant.client, 'data', junction)).resolves.toBe(true);
+    await expect(tableExists(tenant.client, 'data', owner.physicalTable)).resolves.toBe(true);
+
+    await schema.purgeCollection(tenant.scope, owner.key);
+
     await expect(tableExists(tenant.client, 'data', junction)).resolves.toBe(false);
     await expect(tableExists(tenant.client, 'data', owner.physicalTable)).resolves.toBe(false);
-    // The target survives.
+    // The target survives both.
     await expect(tableExists(tenant.client, 'data', targets.physicalTable)).resolves.toBe(true);
+  });
+
+  it('restores a deleted collection and everything that went down with it', async () => {
+    const collection = await schema.createCollection(
+      tenant.scope,
+      CreateCollectionSchema.parse({
+        name: 'Shifts',
+        fields: [
+          { name: 'Label', type: 'text' },
+          { name: 'Hours', type: 'number' },
+        ],
+      }),
+      context,
+    );
+
+    await schema.deleteCollection(tenant.scope, collection.key, context);
+    expect((await schema.listTrash(tenant.scope)).collections.map((c) => c.key)).toContain(
+      collection.key,
+    );
+
+    await schema.restoreCollection(tenant.scope, collection.key, context);
+
+    const restored = await schema.getCollection(tenant.scope, collection.key);
+    // Both fields come back — they were tombstoned with the collection, so restoring
+    // it restores them rather than leaving a collection with nothing in it.
+    expect(restored.fields.map((field) => field.key).sort()).toEqual(
+      collection.fields.map((field) => field.key).sort(),
+    );
+  });
+
+  it('refuses to purge a collection that is not in the trash', async () => {
+    const collection = await schema.createCollection(
+      tenant.scope,
+      CreateCollectionSchema.parse({ name: 'Live' }),
+      context,
+    );
+
+    // The guard that matters most in this file: a purge that could reach a live
+    // collection would be one argument away from the worst bug in the platform.
+    await expect(schema.purgeCollection(tenant.scope, collection.key)).rejects.toThrow();
+    await expect(tableExists(tenant.client, 'data', collection.physicalTable)).resolves.toBe(true);
+  });
+
+  it('frees a deleted collection key, and refuses to restore over the replacement', async () => {
+    const original = await schema.createCollection(
+      tenant.scope,
+      CreateCollectionSchema.parse({ name: 'Vehicles' }),
+      context,
+    );
+
+    await schema.deleteCollection(tenant.scope, original.key, context);
+
+    const replacement = await schema.createCollection(
+      tenant.scope,
+      CreateCollectionSchema.parse({ name: 'Vehicles' }),
+      context,
+    );
+    expect(replacement.key).toBe(original.key);
+    expect(replacement.physicalTable).not.toBe(original.physicalTable);
+
+    await expect(schema.restoreCollection(tenant.scope, original.key, context)).rejects.toThrow();
   });
 });
 

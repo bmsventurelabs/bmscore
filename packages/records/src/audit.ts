@@ -14,15 +14,21 @@ export type AuditAction =
   | 'collection.created'
   | 'collection.renamed'
   | 'collection.deleted'
+  | 'collection.restored'
+  | 'collection.purged'
   | 'field.created'
   | 'field.renamed'
   | 'field.deleted'
+  | 'field.restored'
+  | 'field.purged'
   | 'view.created'
   | 'index.created'
   | 'index.dropped'
   | 'record.created'
   | 'record.updated'
-  | 'record.deleted';
+  | 'record.deleted'
+  | 'record.restored'
+  | 'record.purged';
 
 export interface AuditEvent {
   /**

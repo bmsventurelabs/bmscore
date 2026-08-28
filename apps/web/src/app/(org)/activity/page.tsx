@@ -6,18 +6,20 @@ import { EmptyState } from '@/components/empty-state';
 import { FormAlert } from '@/components/form-alert';
 import { PageHeader } from '@/components/page-header';
 import { StatusBadge } from '@/components/status-badge';
+import { formatInstant } from '@/lib/format';
 import { api } from '@/lib/server/api';
 import { flatten, fanOutWorkspaces } from '@/lib/server/fan-out';
 import { resolveOrganisation } from '@/lib/server/organisation';
+import { resolveProfile } from '@/lib/server/profile';
 
 export const metadata: Metadata = { title: 'Activity · bmscore' };
 
-function when(iso: string): string {
-  return new Date(iso).toLocaleString();
-}
-
 export default async function ActivityPage() {
   const { session, selected } = await resolveOrganisation('/activity');
+  // A Server Component already holds the profile, so it formats directly rather than
+  // reaching for the client context — see `display-preferences.tsx`.
+  const profile = await resolveProfile(session);
+  const when = (iso: string) => formatInstant(iso, profile.preferences);
   const { workspaces } = await api.listWorkspaces(session, selected.organisation_id);
 
   const result = await fanOutWorkspaces(workspaces, async (workspaceKey) => {

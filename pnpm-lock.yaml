@@ -125,6 +125,9 @@ importers:
       '@bmscore/files':
         specifier: workspace:*
         version: link:../../packages/files
+      '@bmscore/inbox':
+        specifier: workspace:*
+        version: link:../../packages/inbox
       '@bmscore/notifications':
         specifier: workspace:*
         version: link:../../packages/notifications
@@ -312,6 +315,9 @@ importers:
       '@bmscore/events':
         specifier: workspace:*
         version: link:../../packages/events
+      '@bmscore/inbox':
+        specifier: workspace:*
+        version: link:../../packages/inbox
       '@bmscore/records':
         specifier: workspace:*
         version: link:../../packages/records
@@ -362,6 +368,9 @@ importers:
 
   packages/agents:
     dependencies:
+      '@bmscore/control-plane':
+        specifier: workspace:*
+        version: link:../control-plane
       '@bmscore/records':
         specifier: workspace:*
         version: link:../records
@@ -492,6 +501,31 @@ importers:
       '@aws-sdk/s3-request-presigner':
         specifier: ^3.1116.0
         version: 3.1116.0
+      '@bmscore/records':
+        specifier: workspace:*
+        version: link:../records
+      '@bmscore/shared':
+        specifier: workspace:*
+        version: link:../shared
+      '@bmscore/tenant-db':
+        specifier: workspace:*
+        version: link:../tenant-db
+      '@bmscore/tenant-runtime':
+        specifier: workspace:*
+        version: link:../tenant-runtime
+      '@bmscore/workspaces':
+        specifier: workspace:*
+        version: link:../workspaces
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
+    devDependencies:
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@types/node@24.13.3)(vite@8.2.2(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12))
+
+  packages/inbox:
+    dependencies:
       '@bmscore/records':
         specifier: workspace:*
         version: link:../records
@@ -664,6 +698,9 @@ importers:
 
   packages/workflows:
     dependencies:
+      '@bmscore/control-plane':
+        specifier: workspace:*
+        version: link:../control-plane
       '@bmscore/records':
         specifier: workspace:*
         version: link:../records

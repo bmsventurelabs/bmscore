@@ -48,11 +48,7 @@ export function OrganisationList({
 
             {current ? null : (
               <form action={switchOrganisationAction}>
-                <input
-                  type="hidden"
-                  name="organisation_id"
-                  value={organisation.organisation_id}
-                />
+                <input type="hidden" name="organisation_id" value={organisation.organisation_id} />
                 <Button type="submit" variant="outline" size="xs">
                   Switch
                 </Button>

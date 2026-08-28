@@ -5,12 +5,13 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import {
+  canAdministerOrganisation,
   createOrganisationWithTenant,
   PlanKeySchema,
   SUBSCRIPTION_PLANS,
   type TenantStatus,
 } from '@bmscore/control-plane';
-import { NotFoundError } from '@bmscore/shared';
+import { ForbiddenError, NotFoundError } from '@bmscore/shared';
 import type { AppContext } from '../context.js';
 import { requireUser } from '../plugins/auth.js';
 import { startTenantProvisioning } from '../services/provisioning.js';
@@ -34,6 +35,8 @@ const CreateOrganisationBody = z.object({
    */
   capacityPolicy: z.enum(['economy', 'standard', 'enterprise']).optional(),
 });
+
+const RenameOrganisationBody = z.object({ name: z.string().trim().min(1).max(200) }).strict();
 
 /**
  * Polling and creation legitimately observe a tenant with no usable data plane yet.
@@ -148,6 +151,10 @@ export const organisationRoutes = (context: AppContext): FastifyPluginAsync =>
 
         return {
           organisation: toOrganisationView(organisation.organisation_id, organisation.name),
+          // Read on every page load by the shell, which is why they live on this row
+          // rather than in a table of their own.
+          features: organisation.features,
+          branding: organisation.branding,
           role,
           tenant: {
             status: runtime.status,
@@ -161,6 +168,57 @@ export const organisationRoutes = (context: AppContext): FastifyPluginAsync =>
             // endpoint stay server-side (plan.md line 2093).
             infra_mode: runtime.infraMode,
           },
+        };
+      },
+    );
+
+    /**
+     * Renames an organisation.
+     *
+     * The only mutable thing about one, and deliberately so. A name is metadata: the
+     * database, the login role and the bucket are all derived from the organisation
+     * **id** (§1.4), so this changes what people read and nothing that anything
+     * resolves. That is what makes renaming a one-attribute write rather than the
+     * migration it looks like it should be.
+     *
+     * Admin or better. A member seeing the organisation's name change under them with
+     * no way to find out who did it would be worse than not offering it — and Stage 9's
+     * audit reader is what will eventually answer that question.
+     *
+     * **There is no delete.** Removing an organisation means tearing down a database, a
+     * role and a bucket, and on a shared cluster it is entangled with neighbours it
+     * cannot rewind without. That belongs with the workspace-deletion question rather
+     * than arriving as a side effect of a settings page.
+     */
+    fastify.patch<{ Params: { organisationId: string }; Body: unknown }>(
+      '/organisations/:organisationId',
+      { preHandler: fastify.requireAuth },
+      async (request) => {
+        const user = requireUser(request);
+        const { runtime, role } = await context.tenantResolver.resolve(
+          user.userId,
+          request.params.organisationId,
+          { allowStatuses: OBSERVABLE_STATUSES },
+        );
+
+        if (!canAdministerOrganisation(role)) {
+          throw new ForbiddenError('Requires admin role');
+        }
+
+        const body = RenameOrganisationBody.parse(request.body);
+        const organisation = await context.controlPlane.organisations.rename({
+          organisationId: runtime.organisationId,
+          name: body.name,
+          now: new Date().toISOString(),
+        });
+
+        request.log.info(
+          { organisation_id: runtime.organisationId, user_id: user.userId },
+          'organisation renamed',
+        );
+
+        return {
+          organisation: toOrganisationView(organisation.organisation_id, organisation.name),
         };
       },
     );

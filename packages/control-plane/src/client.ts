@@ -13,6 +13,8 @@ export interface ControlPlaneTables {
   organisations: string;
   memberships: string;
   users: string;
+  invitations: string;
+  apiKeys: string;
   tenantRegistry: string;
   provisioningJobs: string;
   tenantUsageDaily: string;
@@ -34,6 +36,16 @@ export function resolveTableNames(env: NodeJS.ProcessEnv = process.env): Control
       env,
     ),
     users: optionalEnv('CONTROL_PLANE_TABLE_USERS', controlPlaneTableName(stage, 'users'), env),
+    invitations: optionalEnv(
+      'CONTROL_PLANE_TABLE_INVITATIONS',
+      controlPlaneTableName(stage, 'invitations'),
+      env,
+    ),
+    apiKeys: optionalEnv(
+      'CONTROL_PLANE_TABLE_API_KEYS',
+      controlPlaneTableName(stage, 'api-keys'),
+      env,
+    ),
     tenantRegistry: optionalEnv(
       'CONTROL_PLANE_TABLE_TENANT_REGISTRY',
       controlPlaneTableName(stage, 'tenant-registry'),

@@ -316,6 +316,221 @@ decrypted one-time code, and enqueuing would widen that code's exposure from one
 function's memory to a queue with four days of retention, in exchange for nothing — it is
 already outside the VPC and can reach the provider itself.
 
+### 2.17 An invitation is a hash in a table and a token in an inbox
+
+The row holds `sha256(token)`; the plaintext exists for the length of one request and
+then only in somebody's mail. Two consequences follow that look like bugs until you know
+this: **resending mints a new token** rather than repeating the old one, because there is
+nothing left to repeat and the previous link stops working the moment it does; and a
+table dump is not a set of usable invitations.
+
+A plain SHA-256, not Argon2. Password hashes exist to make _low-entropy_ secrets
+expensive to guess, and this is 32 bytes from `randomBytes` — there is no dictionary to
+slow down, and a deliberately slow comparison would only make accepting slow.
+
+**Accepting is authenticated and matched against the invited address.** A link travels by
+email and gets forwarded, so possession is not enough. The address is read from Cognito
+with the caller's own access token — not from the JWT, which on an access-token pool
+carries no `email` claim at all, and not from the `users` projection, which §Stage 1
+explicitly allows to lag. A projection that is a second stale is a cosmetic fault
+everywhere else in the platform and would be an authorisation fault here.
+
+**The membership is written before the invitation is spent.** Reversed, a failure between
+the two burns the invitation and leaves the person outside with nothing to click and
+nobody to ask but an admin.
+
+### 2.18 Ownership has one entrance, and the last owner cannot leave by any exit
+
+`PUT .../members/:userId` assigns `admin` or `member` and nothing else; an invitation
+cannot name `owner` either. The only route that produces an owner is
+`POST .../members/:userId/transfer-ownership`, which requires an owner and promotes the
+target _before_ stepping the caller down — so a failure between the two writes leaves two
+owners rather than none.
+
+The guard against orphaning is checked twice, and the second check is the interesting
+one. "At least one row in this organisation has role owner" is a property of a query, not
+of the item being written, so no conditional write expresses it: it is checked before, and
+then **checked again afterwards and rolled back** if the count reached zero. That handles
+the case the first check cannot — two owners demoting themselves at the same instant, each
+seeing the other still in place. Both roll back, the organisation keeps two owners, and a
+surprised administrator is the worst outcome. Ending with zero owners would be
+unrecoverable by anybody, because §2.11 declines to invent a platform operator who could
+repair it.
+
+**None of this adds a role.** Still `owner`/`admin`/`member`, still one total order (§4).
+What is narrowed is who may be _made_ what, which is a rule about the routes rather than
+about the vocabulary.
+
+### 2.19 Anything rendered on both sides formats with named defaults, never the environment
+
+Found by clicking, which is the only way it is ever found. The user-preferences preview
+crashed its page with a React hydration mismatch: the server rendered
+`2 Mar 2026, 00:30` and the browser rendered `Mar 2, 2026, 12:30 AM` for the same
+instant. `Intl.DateTimeFormat` with no locale and no `timeZone` asks the **running
+environment** — Node's on the server pass, the viewer's machine on hydration — so the
+same input produced two answers and React threw the tree away.
+
+So an absent preference resolves to a named default (`en-GB`, `UTC`), not to
+`undefined`. The rule generalises past dates: **a component that renders on the server
+and hydrates in the browser must be a pure function of its props.** Locale, timezone,
+`Date.now()` and `Math.random()` are all the same bug wearing different clothes.
+
+It is also the more honest answer. The platform does not know a viewer's timezone until
+they set it, and quietly reading it from the browser would make the setting look
+decorative while giving a different result per device.
+
+`apps/web/src/lib/format.ts` holds this, and it is also where the §3 `DATE` trap is
+finally enforced rather than merely remembered: a calendar date is rearranged as a
+string and never parsed, an instant is the only thing given a zone. The two are separate
+functions so that using the wrong one has to be typed out deliberately.
+
+### 2.20 Deleting stopped being dropping
+
+Soft delete (migration `0008`) turned every `DELETE` in the record and schema layers into
+a `deleted_at` tombstone. Four consequences are load-bearing:
+
+**The physical object survives.** A tombstoned collection keeps its
+`data.collection_<id>` table; a tombstoned field keeps its column. That is what makes
+restore a one-column update rather than a rebuild that could not recover the data
+anyway. `physical_table` and `physical_column` therefore keep **unconditional**
+uniqueness — the names are still taken — while the keys people type
+(`(workspace_id, key)`, `(collection_id, key)`) became **partial** unique indexes over
+live rows, so a trashed key can be reused.
+
+**Unique field indexes exclude tombstones.** They already excluded NULLs; they now
+exclude deleted rows too. Without it, deleting an invoice and re-entering its number
+fails against a row nobody can see. The consequence is that _restoring_ can fail, and
+correctly so — the value may have been taken since.
+
+**The purge sweep does records only.** `TrashSweeper` deletes rows past the fourteen-day
+window (§2.12's number, shared with Aurora retention and the S3 noncurrent window).
+`SchemaManager.purgeCollection` and `purgeField` exist, are tested, and are deliberately
+**not** called from the sweep or reachable over HTTP: dropping a customer's table is DDL
+taking an ACCESS EXCLUSIVE lock, and that is an operator action with a person behind it,
+not something a timer does at three in the morning. Tombstoned tables cost storage until
+then. That is a limitation, not an oversight.
+
+**A second delete is a 404.** `deleteRecord` carries `AND deleted_at IS NULL`, so
+deleting twice tells the caller the record is already gone rather than silently moving
+the timestamp.
+
+### 2.21 In-app notifications live in the tenant database, so the bell is organisation-scoped
+
+A notification carries tenant content — an approval's title, a workflow's name, a link
+into somebody's data. `plan.md` line 223 keeps operational customer data in the tenant's
+own cluster and out of the shared control plane, and a bell reading "Refund for order
+4471 needs approval" is exactly that. DynamoDB would have made one query serve a
+cross-organisation bell and would have moved fragments of every tenant's data into the
+one place that is shared.
+
+**The cost is stated rather than worked around: switching organisations switches the
+bell.** Activity and Approvals are already organisation-scoped for the same reason.
+
+Three further decisions worth knowing:
+
+- **`workspace_id` is nullable.** An approval belongs to a workspace; a membership change
+  belongs to the organisation and to no workspace in it. Reads still carry a workspace
+  predicate for the rows that have one (§1.11), so somebody removed from Sales stops
+  seeing Sales' notifications even though the rows are still addressed to them.
+- **`dedupe_key` with a partial unique index** is what makes delivery from an
+  at-least-once queue idempotent. Without it the outbox reconciler's republish is a
+  second copy in somebody's bell.
+- **The bell does not poll.** The badge is server-rendered with the page it sits on. A
+  five-second poll per open tab, per user, against a per-tenant Aurora cluster that the
+  economy capacity policy exists to let sleep, is a standing cost on every customer to
+  shave seconds off a notice. If real-time matters later it should arrive as a push.
+
+**`packages/inbox`, not `packages/notifications`.** That package is email, and §4's
+naming rule applies — but the decisive reason is deployment: `apps/email-sender` imports
+it and has **no VPC attachment**, so it cannot reach a tenant database at all. Putting
+tenant-DB code there would hand the one deployable that must stay outside the VPC a
+dependency it could never use.
+
+### 2.22 `TenantExecutionPolicy` needs no distributed semaphore, because the tenant's own database is one
+
+plan.md §38 states the problem exactly: _"Database noisy neighbours are removed by siloed
+Aurora. Shared worker capacity still requires fairness."_ Each tenant has its own database,
+so nobody starves anybody else's queries; the **worker fleet and API tasks** are what one
+tenant can monopolise.
+
+§38 permits skipping "strict globally distributed tenant semaphores" unless load testing
+demands them, and it turns out none is needed for a structural reason rather than as a
+concession: **every one of a tenant's runs is recorded in that tenant's own database.**
+So the count and the insert happen in one transaction holding a `pg_advisory_xact_lock`,
+which is a _strict_ limit for that tenant however many API tasks and workers are running.
+Redis would coordinate processes that already share a stricter coordination point.
+
+Three consequences worth knowing:
+
+- **It counts `running`, not `waiting`.** A run parked on an approval holds no worker —
+  that is the point of checkpointing it — so counting it would tell a tenant with three
+  long approvals they are at capacity while using none of it.
+- **It refuses; it does not queue.** Holding a request open until capacity frees turns a
+  fast refusal into an HTTP timeout and holds an API task hostage to the contention the
+  limit exists to prevent.
+- **An unresolvable plan means unlimited, not zero.** Refusing every run because a
+  _limit_ could not be read would take a tenant down to enforce a cap that exists to stop
+  them taking others down.
+
+### 2.23 Rate limiting is per task, and that multiplication is stated rather than hidden
+
+The counters live in each API task's memory, so a tenant's effective limit is `apiMinTasks`
+times the configured number — twice, today. That is a property of the implementation, not
+an accident:
+
+- A shared counter needs a shared store, and §4 excludes Redis without a measured
+  requirement. Abuse of an authenticated per-tenant API _by its own customers_ is not
+  that requirement: the limiter exists to stop a runaway script and a misconfigured
+  integration, and 2× a generous limit stops both.
+- DynamoDB counters would add a round trip to **every request in the platform** to bound
+  a case that has never occurred.
+
+The window is fixed rather than sliding, so a short 2× burst across a boundary is
+possible. Both facts are in the plugin's header; if a measured need appears, the store is
+the seam to replace.
+
+### 2.24 An API key is a delegation, and may not manage credentials or membership
+
+Same token design as invitations (§2.17) — 32 random bytes, stored only as a SHA-256 —
+with two differences that follow from a key living for months rather than a week: a
+**scannable `bmsk_` prefix** so push protection and secret scanners can find one in a
+commit, and a **lazily written `last_used_at`** so "which of these can I safely revoke?"
+is answerable without putting a write in front of every authenticated request.
+
+Two rules are load-bearing:
+
+**A key acts as its creator.** Every record it writes and every audit row it produces
+names that person, so revoking the key later still leaves a readable history. An actor id
+pointing at a deleted credential would be a dead end in the one place that must not have
+one.
+
+**A key may not manage keys, members or invitations.** `rejectApiKey` guards those routes
+as a `preHandler`. A credential that can mint another is one that revoking does not
+contain — the same reasoning §2.11 applies to inventing a platform-operator identity, one
+level down. The role a key carries may also never exceed its creator's, and `owner` is not
+in the schema at all.
+
+### 2.25 Erasure pseudonymises the audit trail; it does not delete it
+
+A person's identity is in five places, and four of them can simply be erased: Cognito, the
+`users` projection, `memberships`/`invitations`, and tenant-side references. The fifth —
+`core.audit_events` — **cannot be, and must not be.** The audit trail is the compliance
+surface: it is the record that proves what happened to _other people's_ data, and deleting
+rows from it on request destroys it for the next person exercising the same right.
+
+So the actor becomes `erased:<sha256(tenant_id + user_id)>` — irreversible, stable within
+one tenant so a sequence still reads as one actor, and **different across tenants** so two
+organisations' logs cannot be correlated to re-identify somebody across the boundary the
+platform exists to keep.
+
+Records also survive, with the identity removed: they are the organisation's data, and the
+organisation is the controller with its own obligations over them.
+
+`planErasure` produces a plan and a list of what will remain with a reason for each; it is
+deliberately **not** an executor. Erasing somebody means touching every tenant database
+they belonged to, which is an operator action with a person watching — see
+[`operator-console.md`](./operator-console.md).
+
 ---
 
 ## 3. Traps
@@ -368,6 +583,19 @@ that points somewhere else.
 - **A shared column list used by both a single-table query and a joined one must be
   table-qualified**, or the join is untested by construction. It fails as
   `column reference "id" is ambiguous`, at run time, inside the worker.
+- **A soft-delete predicate on the nullable side of a `LEFT JOIN` belongs in the JOIN,
+  not the `WHERE`.** `LEFT JOIN core.fields f ... WHERE f.deleted_at IS NULL` reads
+  correctly and is wrong: for a collection whose _only_ field is deleted, the join emits
+  one row carrying that timestamp, the `WHERE` discards it, and **the collection
+  disappears from metadata entirely** — no error, no fields, no collection, while the
+  table sits there unreachable. In the JOIN condition the same predicate drops the field
+  and keeps the collection. This is the exact shape of the trap above, one level down.
+- **A `timestamptz` round-tripped through a JavaScript `Date` loses microseconds.**
+  Reading a tombstone's `deleted_at` and sending it back as a parameter to match rows
+  deleted at the same instant matches _nothing_, because the driver truncated it to
+  milliseconds. It fails as an empty result, which looks exactly like "there was nothing
+  to restore". Compare timestamps in SQL — join the row and read the column there —
+  rather than sending one back.
 - **Real AWS credentials are needed locally** now that agents run on Bedrock. DynamoDB
   Local ignores credentials entirely, so omit the fake ones and let the default provider
   chain supply a real profile.
@@ -396,8 +624,17 @@ workspace role is the same vocabulary applied to a narrower scope, and organisat
 can lock themselves out. Anything that adds a fourth role, or a per-resource matrix,
 would cross the line this list draws.
 
+**"visual workflow canvas" left this list, and it is worth saying why rather than
+quietly deleting it.** `automations/flow-canvas.tsx` exists and renders a workflow as a
+graph. What it is not is the thing this line excluded: a canvas people _author_ on, with
+free-form node placement and edges drawn by hand. The canvas here is a **read-only
+projection of a definition edited elsewhere** — the layout is derived, not stored, so
+there is no canvas state to persist, migrate or resolve conflicts in. That is the whole
+of the cost the exclusion was avoiding. A canvas you can drag nodes on would still be a
+non-goal, and would still cross this line.
+
 ```text
-mobile apps · Deep Agents · multi-agent hierarchies · visual workflow canvas
+mobile apps · Deep Agents · multi-agent hierarchies
 formulas · rollups · lookups · advanced analytics · BI engine
 user JavaScript · raw SQL actions · plugin marketplace
 billing/payments · enterprise SSO · SCIM · complex custom RBAC
@@ -410,6 +647,15 @@ The infrastructure list has a qualifier the others do not: Redis, Kafka, Tempora
 Kubernetes are excluded **unless an actual measured requirement justifies them**. Load
 testing has so far justified none of them.
 
+**Redis's exclusion stopped being a default in Stage 9.** Per-tenant execution limits are
+the requirement that would have justified it — a counter shared by every API task and
+worker — and it turned out not to need one, because every run is recorded in the tenant's
+own database and an advisory lock there is stricter than a Redis semaphore would be
+(§2.22). The exclusion now rests on a case that was actually made rather than on one
+never being tried. The counter-example is in §2.23: the rate limiter _is_ per task, and
+says so, because a round trip on every request in the platform is a worse trade than a
+limit that multiplies by task count.
+
 ---
 
 ## 5. Still open
@@ -418,13 +664,11 @@ Current as of the close of Phase 6. Each is a deliberate gap, not an oversight.
 
 **Enforcement**
 
-- **Almost nothing enforces a plan.** The exception is `PlanDefinition.limits.workspaces`,
-  checked when a workspace is created and nowhere else. Everything else still stands: a
-  `free` tenant has a `pro` tenant's runtime limits, and `trial_days` is recorded and
-  never read. `TenantExecutionPolicy` remains the specified home and is still
-  unimplemented — carried from Phase 3 through every phase since. A create-time cap does
-  **not** discharge it: the gap that matters is one tenant monopolising the worker fleet,
-  and counting rows before an INSERT says nothing about that.
+- ~~**Almost nothing enforces a plan.**~~ Partly closed by Stage 9.
+  `TenantExecutionPolicy` is implemented (§2.22): concurrent agent runs and workflow runs
+  are capped per tenant, enforced under an advisory lock in the same transaction as the
+  insert, and displayed as quota figures that are now true. **`trial_days` is still
+  recorded and never read**, and nothing expires a trial.
 - **A shared cluster has no per-tenant capacity fairness.** One trial tenant can saturate
   the shared cluster's ACUs for everyone on it.
 
@@ -452,9 +696,10 @@ Current as of the close of Phase 6. Each is a deliberate gap, not an oversight.
 - **Deleting a workspace is not implemented**, and the foreign keys are `ON DELETE
 RESTRICT` so a non-empty one cannot be removed by hand either. Deliberate until there
   is a considered answer for what happens to its collections.
-- **There is no UI for creating a workspace, managing its members, or granting a share.**
-  The API routes exist and are tested; `apps/web` can switch between workspaces and
-  nothing more. Everything else is `curl` for now.
+- ~~**There is no UI for creating a workspace, managing its members, or granting a
+  share.**~~ Closed by Stage 4: `/settings/workspaces` renames and manages membership,
+  `/settings/sharing` grants and revokes. Creating a workspace was already possible from
+  `/workspaces`.
 - **Criterion 35 has never run against real AWS.** See
   [`acceptance-results.md`](./acceptance-results.md).
 - **Templates on AWS have never been installed into a non-default workspace.** The
@@ -474,8 +719,12 @@ RESTRICT` so a non-empty one cannot be removed by hand either. Deliberate until 
   `default`; `status: 'full'` is an operator stop sign nothing sets automatically.
 - **`record.find` filters cannot reference earlier steps** — filter values are literals,
   so "find records related to what triggered this" is not expressible.
-- **`apps/web` has no component or end-to-end tests.** Two defects that shipped were both
-  caught by clicking the UI, not by any gate.
+- **`apps/web` has no component or end-to-end tests.** Still true, and still the way
+  defects are found here: Stage 5's hydration mismatch (§2.19) was caught by clicking,
+  not by a gate, and so was Stage 11's — a render function passed from a Server Component
+  to a Client one, which `tsc` accepts and React refuses at runtime. There is now a `web`
+  vitest project, but it covers `src/lib` only — pure functions, no rendering — so it is
+  a place to put logic worth pinning rather than a component harness.
 - **`pg_dump` must not be older than the Aurora server.** The provisioning image pins
   `postgresql17-client`; the engine version is discovered at runtime and can move ahead of
   it.
@@ -490,6 +739,15 @@ RESTRICT` so a non-empty one cannot be removed by hand either. Deliberate until 
   sending through Resend (§2.16). **A Resend API key and a verified sending domain are
   still needed** — until the provider secret is filled in, the sender logs what it would
   have sent rather than sending it.
+- **There is no data processing agreement.** Stage 12 records terms acceptance against a
+  version and describes the processing accurately on `/legal/privacy`, but a DPA is a
+  contract with liability, sub-processors and jurisdiction in it and has to be drafted by
+  somebody qualified to sign it. The terms page says it is not there rather than shipping
+  a placeholder somebody would rely on.
+- **Erasure is a plan, not an executor** (§2.25). `planErasure` says what would be
+  pseudonymised and where; carrying it out spans every tenant database a person belonged
+  to, which is cross-organisation authority — see
+  [`operator-console.md`](./operator-console.md) before building it.
 - The deployer policy can delete tenant databases — correct for a sandbox, not for an
   account holding customer data.
 - The `dev` stage uses `DESTROY` removal policies. Any shared or production stage must use

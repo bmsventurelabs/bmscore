@@ -15,16 +15,19 @@ import {
   TenantConnectionManager,
   auroraTlsOptions,
 } from '@bmscore/tenant-db';
-import { MetadataCache, RecordEngine } from '@bmscore/records';
+import { MetadataCache, RecordEngine, loadCollections } from '@bmscore/records';
 import { AgentFactory, ModelFactory } from '@bmscore/agents';
 import { ApprovalService, WorkflowRunner } from '@bmscore/workflows';
+import { InboxWorkflowNotifier, NotificationService } from '@bmscore/inbox';
 import {
   InMemoryEventPublisher,
   OutboxReconciler,
+  TrashSweeper,
   UsageAggregator,
   SqsEventPublisher,
   type EventPublisher,
 } from '@bmscore/events';
+import { boundQueryable } from '@bmscore/records';
 import { createLogger, isLocalMode, optionalEnv, type Logger } from '@bmscore/shared';
 
 export interface WorkerContext {
@@ -37,6 +40,7 @@ export interface WorkerContext {
   publisher: EventPublisher;
   reconciler: OutboxReconciler;
   usageAggregator: UsageAggregator;
+  trashSweeper: TrashSweeper;
   queueUrl?: string;
   region: string;
   stage: string;
@@ -82,6 +86,8 @@ export function buildWorkerContext(env: NodeJS.ProcessEnv = process.env): Worker
 
   // A workflow step runs an agent, and an agent tool starts a workflow. Same mutual
   // dependency the API has, broken the same way — see `apps/api/src/context.ts`.
+  const notifications = new NotificationService();
+
   const agentRunnerRef: { current?: AgentFactory } = {};
   const workflows = new WorkflowRunner({
     connections,
@@ -94,6 +100,10 @@ export function buildWorkerContext(env: NodeJS.ProcessEnv = process.env): Worker
       },
     },
     logger,
+    // The worker is where most runs actually finish — an approval resumed here, a
+    // scheduled run that fails at 3am — so this is the notifier that fires most often.
+    // The API wires the same one for runs that start and fail inside a request.
+    notifier: new InboxWorkflowNotifier({ connections, notifications, logger }),
   });
 
   const agentFactory = new AgentFactory({
@@ -110,6 +120,34 @@ export function buildWorkerContext(env: NodeJS.ProcessEnv = process.env): Worker
   const reconciler = new OutboxReconciler({ connections, controlPlane, publisher, logger });
   const usageAggregator = new UsageAggregator({ connections, controlPlane, logger });
 
+  /**
+   * The purge sweep, wired here rather than inside `@bmscore/events`.
+   *
+   * `TrashSweeper` takes the records layer as two narrow interfaces instead of importing
+   * `RecordEngine`, because `@bmscore/records` already depends on `@bmscore/events` for
+   * the outbox — importing back would close the cycle. The worker owns both packages, so
+   * it is the right place to introduce them to each other.
+   *
+   * `listForSweep` reads the tenant's whole collection list, live ones only: a
+   * *tombstoned* collection's records are purged when the collection itself is purged,
+   * which is an operator action, not this timer's business.
+   */
+  const trashSweeper = new TrashSweeper({
+    connections,
+    controlPlane,
+    records: recordEngine,
+    collections: {
+      async listForSweep(runtime) {
+        const collections = await loadCollections(boundQueryable(connections, runtime));
+        return collections.map((collection) => ({
+          workspaceId: collection.workspaceId,
+          collectionKey: collection.key,
+        }));
+      },
+    },
+    logger,
+  });
+
   return {
     logger,
     controlPlane,
@@ -120,12 +158,14 @@ export function buildWorkerContext(env: NodeJS.ProcessEnv = process.env): Worker
     publisher,
     reconciler,
     usageAggregator,
+    trashSweeper,
     ...(queueUrl ? { queueUrl } : {}),
     region,
     stage,
     async shutdown() {
       reconciler.stop();
       usageAggregator.stop();
+      trashSweeper.stop();
       await connections.drain();
     },
   };

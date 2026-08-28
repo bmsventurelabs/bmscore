@@ -16,10 +16,66 @@ const IsoDateSchema = z.string().datetime();
 // organisations
 // ---------------------------------------------------------------------------
 
+/**
+ * Per-organisation feature flags.
+ *
+ * A closed set of named booleans rather than a free-form map, so a flag that no longer
+ * exists in the code cannot linger as a string nobody recognises, and a typo in a flag
+ * name is a compile error rather than a silently-off feature.
+ *
+ * **Absent means off**, always. A flag read as `?? false` cannot be accidentally enabled
+ * by a missing row, which is the failure mode that matters: the flags here gate things
+ * that are unfinished, and defaulting an unfinished feature *on* for a tenant whose row
+ * predates it is how a customer finds a half-built screen.
+ */
+export const FeatureFlagsSchema = z
+  .object({
+    /** Show the CSV import control on a table. The export half needs no flag. */
+    csv_import: z.boolean().optional(),
+    /** The security log page. Off until an organisation has enough history to read. */
+    security_log: z.boolean().optional(),
+    /** Programmatic access. Off by default — a key is a credential, not a convenience. */
+    api_keys: z.boolean().optional(),
+  })
+  .strict();
+export type FeatureFlags = z.infer<typeof FeatureFlagsSchema>;
+
+/**
+ * What a tenant's own users see instead of the defaults.
+ *
+ * Deliberately minimal, and deliberately not a theme: a display name and an accent
+ * colour, both of which the app already has somewhere to put. Letting a tenant supply
+ * CSS or a stylesheet would mean rendering customer-supplied styling in a page that also
+ * renders other customers' names — which is a cross-tenant injection surface dressed as
+ * a branding feature.
+ */
+export const BrandingSchema = z
+  .object({
+    /** Replaces "bmscore" in the sidebar. The organisation's name is shown separately. */
+    product_name: z.string().min(1).max(60).optional(),
+    /** A hex colour. Validated here so it can never reach a stylesheet as arbitrary text. */
+    accent: z
+      .string()
+      .regex(/^#[0-9a-fA-F]{6}$/, 'must be a hex colour like #1a73e8')
+      .optional(),
+  })
+  .strict();
+export type Branding = z.infer<typeof BrandingSchema>;
+
 export const OrganisationSchema = z.object({
   organisation_id: IdSchema,
   name: z.string().min(1).max(200),
   created_by: z.string().min(1),
+  /**
+   * Flags and branding live on the organisation row rather than in a table of their own.
+   *
+   * Both are read on *every* page load — the flags decide what renders, the branding
+   * decides how — and the organisation row is already fetched on every one of those
+   * loads. A separate table would be a second round trip in front of the whole app to
+   * hold two small objects.
+   */
+  features: FeatureFlagsSchema.default({}),
+  branding: BrandingSchema.default({}),
   created_at: IsoDateSchema,
   updated_at: IsoDateSchema,
 });
@@ -45,6 +101,66 @@ export const MembershipSchema = z.object({
 export type Membership = z.infer<typeof MembershipSchema>;
 
 // ---------------------------------------------------------------------------
+// invitations
+// ---------------------------------------------------------------------------
+
+/**
+ * The roles an invitation may carry.
+ *
+ * `owner` is deliberately absent, and that absence is the design. An organisation gains
+ * an owner in exactly two ways — it is created, or ownership is transferred by an owner
+ * who is looking at the person they are handing it to. Neither is an email to an address
+ * that may not have an account yet. §4 is untouched: still three roles, still one total
+ * order; this narrows *who may be invited as what*, not the vocabulary.
+ */
+export const InvitableRoleSchema = z.enum(['admin', 'member']);
+export type InvitableRole = z.infer<typeof InvitableRoleSchema>;
+
+/**
+ * Where an invitation is in its life.
+ *
+ * Expiry is deliberately **not** one of these. A row is `pending` until somebody acts on
+ * it, and whether it has expired is decided by comparing `expires_at` at read time — so
+ * an expired invitation needs no sweep to reclassify it, and there is no window in which
+ * the stored status and the clock disagree.
+ */
+export const InvitationStatusSchema = z.enum(['pending', 'accepted', 'revoked']);
+export type InvitationStatus = z.infer<typeof InvitationStatusSchema>;
+
+/**
+ * Table `invitations`: PK `organisation_id`, SK `invitation_id`.
+ * GSI `by-token-hash`: PK `token_hash`. GSI `by-email`: PK `email`, SK `organisation_id`.
+ *
+ * **The token itself is never stored.** `token_hash` is a SHA-256 of it, and the only
+ * copy of the plaintext leaves in the email. That is what makes a leaked table dump
+ * unable to join anybody's organisation, and it is why `resend` mints a *new* token
+ * rather than re-sending the old one: nothing here could recover the old one to send.
+ *
+ * `email` is stored lowered, for the same reason `users.email` is — a GSI partition key
+ * is case-sensitive and a mail address, for this purpose, is not.
+ */
+export const InvitationSchema = z.object({
+  organisation_id: IdSchema,
+  invitation_id: IdSchema,
+  email: z.string().email(),
+  role: InvitableRoleSchema,
+  /** SHA-256 of the token, hex. 64 characters, and never the token. */
+  token_hash: z.string().regex(/^[0-9a-f]{64}$/, 'must be a sha-256 hex digest'),
+  /** The `user_id` who sent it. Rendered through the same projection as everyone else. */
+  invited_by: z.string().min(1),
+  status: InvitationStatusSchema,
+  expires_at: IsoDateSchema,
+  created_at: IsoDateSchema,
+  updated_at: IsoDateSchema,
+  /** Set together, when somebody accepts. `accepted_by` is the account that did. */
+  accepted_at: IsoDateSchema.optional(),
+  accepted_by: z.string().min(1).optional(),
+  revoked_at: IsoDateSchema.optional(),
+  revoked_by: z.string().min(1).optional(),
+});
+export type Invitation = z.infer<typeof InvitationSchema>;
+
+// ---------------------------------------------------------------------------
 // users — the identity projection
 // ---------------------------------------------------------------------------
 
@@ -65,11 +181,73 @@ export const UserPreferencesSchema = z
     theme: z.enum(['system', 'light', 'dark']).optional(),
     /** BCP 47, e.g. `en-ZA`. */
     locale: z.string().min(2).max(35).optional(),
-    /** IANA zone, e.g. `Africa/Johannesburg`. */
+    /**
+     * IANA zone, e.g. `Africa/Johannesburg`.
+     *
+     * **Applies to instants, never to calendar dates.** §3 records why: a `DATE` column
+     * is cast to text in SQL because node-postgres parses it at local midnight, so
+     * `2025-03-01` arrives as the string `2025-03-01`. Handing that string to anything
+     * timezone-aware re-introduces the exact bug the cast was added to remove, one
+     * layer up. A `date` is formatted by rearranging its parts; a `datetime` is
+     * formatted in this zone.
+     */
     timezone: z.string().min(1).max(64).optional(),
     date_format: z.enum(['iso', 'day_first', 'month_first']).optional(),
+    /**
+     * Which emails this person wants. Absent means "not chosen", which every reader
+     * treats as on — a notification preference nobody has visited should not silently
+     * mute an approval request.
+     *
+     * Stage 7 owns the notification centre and is what will read these. Declaring them
+     * with the rest of the preferences means that stage adds senders rather than a
+     * schema, exactly as `organisation.invitation` was declared a stage early.
+     */
+    notifications: z
+      .object({
+        approvals: z.boolean().optional(),
+        workflow_failures: z.boolean().optional(),
+        membership_changes: z.boolean().optional(),
+        product_updates: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
+
+/**
+ * What this person has agreed to, and when.
+ *
+ * On the profile rather than in a table of its own because the question is only ever
+ * asked about one person at a time — "has this user accepted the current terms?" — and a
+ * table would be a join to answer it on every page load.
+ *
+ * **The version matters more than the boolean.** Terms change, and "they accepted"
+ * without saying *what* is worth nothing at the moment somebody asks. Recording the
+ * version means a change to the terms re-prompts by comparing two strings, with no
+ * migration and no flag to reset.
+ *
+ * Cookie consent is here for the same reason and with one honest caveat: a signed-out
+ * visitor has no profile, so their choice can only live in a cookie. This is where it is
+ * remembered *once they have an account*, so it follows them to their next browser
+ * rather than being asked again on every device.
+ */
+export const ComplianceSchema = z
+  .object({
+    /** The terms version accepted, e.g. `2026-08-01`. Absent means never accepted. */
+    terms_version: z.string().min(1).max(32).optional(),
+    terms_accepted_at: IsoDateSchema.optional(),
+    /**
+     * Non-essential cookies. Absent means not asked; `false` means asked and declined.
+     *
+     * The distinction is the whole point — a platform that cannot tell "declined" from
+     * "not asked yet" either nags somebody who already said no, or treats silence as
+     * consent, and the second is the one regulators care about.
+     */
+    analytics_cookies: z.boolean().optional(),
+    cookies_decided_at: IsoDateSchema.optional(),
+  })
+  .strict();
+export type Compliance = z.infer<typeof ComplianceSchema>;
 export type UserPreferences = z.infer<typeof UserPreferencesSchema>;
 
 /**
@@ -101,6 +279,15 @@ export const UserProfileSchema = z.object({
    */
   display_name: z.string().min(1).max(120).optional(),
   preferences: UserPreferencesSchema.default({}),
+  /**
+   * Terms acceptance and cookie choice.
+   *
+   * Separate from `preferences` deliberately: a preference is something a person may
+   * change freely and nothing depends on, while these are a **record that something
+   * happened** — and `PATCH /api/me` replaces preferences wholesale, which would
+   * silently erase an acceptance if the two shared a field.
+   */
+  compliance: ComplianceSchema.default({}),
   created_at: IsoDateSchema,
   updated_at: IsoDateSchema,
 });

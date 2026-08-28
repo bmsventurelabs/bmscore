@@ -26,6 +26,11 @@ async function main(): Promise<void> {
   // reads what already happened, so it has work to do even with nothing to consume.
   context.usageAggregator.start();
 
+  // The purge sweep. Also queue-independent, and for a third reason worth stating: the
+  // trash fills up whether or not anything is consuming work, so a deployment with a
+  // misconfigured queue must still honour "deleted after fourteen days".
+  context.trashSweeper.start();
+
   const consumer = context.queueUrl
     ? new QueueConsumer({ context, queueUrl: context.queueUrl })
     : undefined;

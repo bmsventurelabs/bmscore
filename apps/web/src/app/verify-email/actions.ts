@@ -6,6 +6,7 @@ import {
   describeCognitoError,
   resendConfirmationCode,
 } from '@/lib/server/cognito';
+import { safeNext, withNext } from '@/lib/server/safe-next';
 
 export interface VerifyEmailState {
   email?: string;
@@ -47,5 +48,7 @@ export async function verifyEmailAction(
     return { email, error: describeCognitoError(error) };
   }
 
-  redirect('/login');
+  // Still carrying wherever the user was originally headed — see `registerAction`.
+  // Sign-in is the last leg, and it is the one that honours it.
+  redirect(withNext('/login', safeNext(formData.get('next'), '')));
 }

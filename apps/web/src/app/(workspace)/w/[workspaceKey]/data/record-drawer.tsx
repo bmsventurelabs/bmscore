@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { Badge, Button, Field, Stack, Text } from '@chakra-ui/react';
 import { LuSave, LuTrash2 } from 'react-icons/lu';
 import { FormAlert } from '@/components/form-alert';
+import { useDisplayPreferences } from '@/components/display-preferences';
+import { formatInstant } from '@/lib/format';
 import {
   DrawerBody,
   DrawerCloseTrigger,
@@ -61,6 +63,7 @@ export function RecordDrawer({
   const [saved, setSaved] = useState(false);
   const [pending, startTransition] = useTransition();
   const openedFor = useRef<string | null>(null);
+  const preferences = useDisplayPreferences();
 
   // Reset when a different row is opened — not on every render, or typing would be
   // wiped by the parent re-rendering underneath.
@@ -182,8 +185,8 @@ export function RecordDrawer({
             )}
 
             <Stack gap={0.5} pt={2} fontSize="xs" color="fg.muted">
-              <Text>Created {new Date(record.created_at).toLocaleString()}</Text>
-              <Text>Updated {new Date(record.updated_at).toLocaleString()}</Text>
+              <Text>Created {formatInstant(record.created_at, preferences)}</Text>
+              <Text>Updated {formatInstant(record.updated_at, preferences)}</Text>
             </Stack>
           </Stack>
         </DrawerBody>

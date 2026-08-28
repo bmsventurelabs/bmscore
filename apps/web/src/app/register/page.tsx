@@ -9,8 +9,17 @@ import { RegisterForm } from './register-form';
 
 export const metadata: Metadata = { title: 'Create account · bmscore' };
 
-export default async function RegisterPage() {
+export default async function RegisterPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ next?: string; email?: string }>;
+}) {
   if (await readSession()) redirect('/home');
+
+  // Both arrive from an invitation link. `next` is re-validated in the action before it
+  // is trusted as a redirect target; `email` is only ever a default the user can change,
+  // and the address that actually matters is checked against Cognito when they accept.
+  const { next, email } = await searchParams;
 
   return (
     <AuthShell
@@ -21,12 +30,14 @@ export default async function RegisterPage() {
         <>
           {'Already have an account? '}
           <Link asChild fontWeight="semibold">
-            <NextLink href="/login">Sign in</NextLink>
+            <NextLink href={next ? `/login?next=${encodeURIComponent(next)}` : '/login'}>
+              Sign in
+            </NextLink>
           </Link>
         </>
       }
     >
-      <RegisterForm />
+      <RegisterForm next={next ?? ''} email={email ?? ''} />
     </AuthShell>
   );
 }

@@ -13,9 +13,9 @@ export const metadata: Metadata = { title: 'Confirm your email · bmscore' };
 export default async function VerifyEmailPage({
   searchParams,
 }: {
-  searchParams: Promise<{ email?: string }>;
+  searchParams: Promise<{ email?: string; next?: string }>;
 }) {
-  const { email } = await searchParams;
+  const { email, next } = await searchParams;
 
   return (
     <AuthShell
@@ -23,7 +23,7 @@ export default async function VerifyEmailPage({
       description="We sent you a code. Enter it below to finish signing up."
       icon={LuMailCheck}
     >
-      <VerifyEmailForm email={email ?? ''} />
+      <VerifyEmailForm email={email ?? ''} next={next ?? ''} />
     </AuthShell>
   );
 }

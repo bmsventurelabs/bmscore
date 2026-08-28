@@ -42,6 +42,16 @@ export const SYSTEM_COLUMNS = {
   updatedAt: 'updated_at',
   createdBy: 'created_by',
   updatedBy: 'updated_by',
+  /**
+   * The tombstone. Present on every backing table, and deliberately **not** in
+   * `SORTABLE_SYSTEM_COLUMNS` — a caller may neither sort nor filter on it, because
+   * the only correct answer to "show me the deleted ones" is the trash route, which
+   * asks for them explicitly rather than by crafting a filter.
+   *
+   * It is named here so the query builder recognises it as a reserved column rather
+   * than looking for a user field called `deleted_at`.
+   */
+  deletedAt: 'deleted_at',
 } as const;
 
 export type SystemColumn = (typeof SYSTEM_COLUMNS)[keyof typeof SYSTEM_COLUMNS];

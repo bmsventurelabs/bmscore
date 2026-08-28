@@ -30,7 +30,13 @@ import {
 } from './identifiers.js';
 import { coerceLinkIds, coerceScalarValue, hasColumn } from './field-types.js';
 import { type MetadataCache, fieldByKey, labelField, loadCollections } from './metadata.js';
-import { Params, ROW_ALIAS, SORT_VALUE_ALIAS, buildListStatement } from './query-builder.js';
+import {
+  LIVE_ROWS,
+  Params,
+  ROW_ALIAS,
+  SORT_VALUE_ALIAS,
+  buildListStatement,
+} from './query-builder.js';
 import { encodeCursor } from './cursor.js';
 import { writeAuditEvent, type MutationContext } from './audit.js';
 import { boundQueryable, withTransaction } from './transaction.js';
@@ -38,6 +44,7 @@ import type { Queryable } from './metadata.js';
 import type {
   AttachedFile,
   CollectionMetadata,
+  DeletedRecordView,
   FieldMetadata,
   LinkedRecord,
   ListQuery,
@@ -100,7 +107,8 @@ export class RecordEngine {
     const result = await db.query<RawRow>(
       `SELECT ${projectionFor(collection, `${ROW_ALIAS}.`).join(', ')}
          FROM ${qualified(DATA_SCHEMA, collection.physicalTable)} ${ROW_ALIAS}
-        WHERE ${ROW_ALIAS}.${quoteIdent(SYSTEM_COLUMNS.id)} = $1`,
+        WHERE ${ROW_ALIAS}.${quoteIdent(SYSTEM_COLUMNS.id)} = $1
+          AND ${LIVE_ROWS}`,
       [recordId],
     );
 
@@ -264,6 +272,7 @@ export class RecordEngine {
           `UPDATE ${qualified(DATA_SCHEMA, collection.physicalTable)}
             SET ${assignments.join(', ')}
           WHERE ${quoteIdent(SYSTEM_COLUMNS.id)} = ${params.add(recordId)}
+            AND ${quoteIdent(SYSTEM_COLUMNS.deletedAt)} IS NULL
         RETURNING ${projectionFor(collection, '').join(', ')}`,
           params.all,
         );
@@ -322,10 +331,18 @@ export class RecordEngine {
     let event: CommittedEvent | undefined;
 
     await withTransaction(this.connections, scope.runtime, async (client) => {
-      // Links in either direction cascade from the junction tables' foreign keys.
+      // A tombstone, not a `DELETE`. The row stays, its links stay, its files stay —
+      // all of which is what makes `restoreRecord` able to give back the thing that
+      // was deleted rather than an empty shell of it.
+      //
+      // `AND deleted_at IS NULL` is what makes deleting twice a 404 instead of a
+      // silent success that moves the timestamp: the second caller is acting on a
+      // record that is already gone, and should be told so.
       const deleted = await client.query(
-        `DELETE FROM ${qualified(DATA_SCHEMA, collection.physicalTable)}
-          WHERE ${quoteIdent(SYSTEM_COLUMNS.id)} = $1`,
+        `UPDATE ${qualified(DATA_SCHEMA, collection.physicalTable)}
+            SET ${quoteIdent(SYSTEM_COLUMNS.deletedAt)} = now()
+          WHERE ${quoteIdent(SYSTEM_COLUMNS.id)} = $1
+            AND ${quoteIdent(SYSTEM_COLUMNS.deletedAt)} IS NULL`,
         [recordId],
       );
 
@@ -356,6 +373,144 @@ export class RecordEngine {
       tenant_id: scope.runtime.tenantId,
       collection_key: collectionKey,
       record_id: recordId,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Trash, restore and purge
+  // -------------------------------------------------------------------------
+
+  /**
+   * The deleted records of one collection, newest deletion first.
+   *
+   * Deliberately not `listRecords` with a flag. That path runs `buildListStatement`,
+   * which puts the live predicate in unconditionally — a version of it that could be
+   * switched off is a version somebody eventually switches off by accident, on the
+   * route that renders a customer's table. So the trash has a statement of its own, it
+   * is the only statement in this file that selects tombstones, and it says so.
+   *
+   * No cursor: a trash bounded by a retention window is a page or two, and a keyset
+   * over `deleted_at` would be pagination nobody scrolls.
+   */
+  async listDeletedRecords(
+    scope: WorkspaceScope,
+    collectionKey: string,
+    limit = 100,
+  ): Promise<DeletedRecordView[]> {
+    const db = boundQueryable(this.connections, scope.runtime);
+    const collection = await this.metadata.get(scope, db, collectionKey);
+
+    const label = labelField(collection);
+    const labelExpression = label
+      ? `${ROW_ALIAS}.${quoteIdent(label.physicalColumn)}::text`
+      : 'NULL::text';
+
+    const result = await db.query<{ id: string; label: string | null; deleted_at: Date }>(
+      `SELECT ${ROW_ALIAS}.${quoteIdent(SYSTEM_COLUMNS.id)}::text AS id,
+              ${labelExpression}                                  AS label,
+              ${ROW_ALIAS}.${quoteIdent(SYSTEM_COLUMNS.deletedAt)} AS deleted_at
+         FROM ${qualified(DATA_SCHEMA, collection.physicalTable)} ${ROW_ALIAS}
+        WHERE ${ROW_ALIAS}.${quoteIdent(SYSTEM_COLUMNS.deletedAt)} IS NOT NULL
+        ORDER BY ${ROW_ALIAS}.${quoteIdent(SYSTEM_COLUMNS.deletedAt)} DESC,
+                 ${ROW_ALIAS}.${quoteIdent(SYSTEM_COLUMNS.id)} DESC
+        LIMIT $1`,
+      [limit],
+    );
+
+    return result.rows.map((row) => ({
+      id: row.id,
+      label: row.label,
+      deleted_at: toIsoString(row.deleted_at),
+    }));
+  }
+
+  /**
+   * Clears a record's tombstone.
+   *
+   * Can fail on a unique field, and that is correct rather than unfortunate: the index
+   * excludes tombstones, so a value this record was holding may have been taken by a
+   * row created since. The failure surfaces through the same `DuplicateValueError`
+   * translation an ordinary write would get, naming the field.
+   */
+  async restoreRecord(
+    scope: WorkspaceScope,
+    collectionKey: string,
+    recordId: string,
+    context: MutationContext,
+  ): Promise<RecordView> {
+    assertRecordId(recordId);
+    const collection = await this.metadata.get(
+      scope,
+      boundQueryable(this.connections, scope.runtime),
+      collectionKey,
+    );
+
+    const row = await this.withTranslatedErrors(collection, () =>
+      withTransaction(this.connections, scope.runtime, async (client) => {
+        const restored = await client.query<RawRow>(
+          `UPDATE ${qualified(DATA_SCHEMA, collection.physicalTable)}
+              SET ${quoteIdent(SYSTEM_COLUMNS.deletedAt)} = NULL,
+                  ${quoteIdent(SYSTEM_COLUMNS.updatedAt)} = now(),
+                  ${quoteIdent(SYSTEM_COLUMNS.updatedBy)} = $2
+            WHERE ${quoteIdent(SYSTEM_COLUMNS.id)} = $1
+              AND ${quoteIdent(SYSTEM_COLUMNS.deletedAt)} IS NOT NULL
+          RETURNING ${projectionFor(collection, '').join(', ')}`,
+          [recordId, context.actor.id],
+        );
+
+        const result = restored.rows[0];
+        if (!result) throw new RecordNotFoundError(recordId, collectionKey);
+
+        await writeAuditEvent(client, {
+          workspaceId: scope.workspaceId,
+          actor: context.actor,
+          action: 'record.restored',
+          resourceType: 'record',
+          resourceId: `${collectionKey}:${recordId}`,
+          requestId: context.requestId,
+          metadata: { collection: collectionKey },
+        });
+
+        return result;
+      }),
+    );
+
+    const db = boundQueryable(this.connections, scope.runtime);
+    const [view] = await this.hydrate(scope, db, collection, [row]);
+    if (!view) throw new RecordNotFoundError(recordId, collectionKey);
+    return view;
+  }
+
+  /**
+   * Deletes tombstoned rows for good, and returns how many went.
+   *
+   * `deleted_at < cutoff` and nothing else. There is no id parameter, because the only
+   * caller is a sweep and giving it one would create a way to destroy a specific record
+   * outside the retention window — the operation whose absence is the entire point of a
+   * retention window.
+   *
+   * Links go with the rows through the junction tables' foreign keys, exactly as they
+   * did when this was what `deleteRecord` did.
+   */
+  async purgeDeletedRecords(
+    scope: WorkspaceScope,
+    collectionKey: string,
+    cutoff: Date,
+  ): Promise<number> {
+    const collection = await this.metadata.get(
+      scope,
+      boundQueryable(this.connections, scope.runtime),
+      collectionKey,
+    );
+
+    return withTransaction(this.connections, scope.runtime, async (client) => {
+      const purged = await client.query(
+        `DELETE FROM ${qualified(DATA_SCHEMA, collection.physicalTable)}
+          WHERE ${quoteIdent(SYSTEM_COLUMNS.deletedAt)} IS NOT NULL
+            AND ${quoteIdent(SYSTEM_COLUMNS.deletedAt)} < $1`,
+        [cutoff],
+      );
+      return purged.rowCount ?? 0;
     });
   }
 
@@ -678,7 +833,9 @@ export class RecordEngine {
                 j.target_record_id::text AS target_id,
                 ${labelExpression}       AS label
            FROM ${qualified(DATA_SCHEMA, relationshipTableName(field.id))} j
-           JOIN ${qualified(DATA_SCHEMA, target.physicalTable)} tgt ON tgt.id = j.target_record_id
+           JOIN ${qualified(DATA_SCHEMA, target.physicalTable)} tgt
+             ON tgt.id = j.target_record_id
+            AND tgt.${quoteIdent(SYSTEM_COLUMNS.deletedAt)} IS NULL
           WHERE j.source_record_id = ANY($1)
           ORDER BY j.created_at, j.target_record_id`,
         [recordIds],

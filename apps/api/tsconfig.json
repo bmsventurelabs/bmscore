@@ -4,8 +4,12 @@
     "rootDir": "./src",
     "outDir": "./dist"
   },
-  "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts"],
+  "include": [
+    "src/**/*.ts"
+  ],
+  "exclude": [
+    "src/**/*.test.ts"
+  ],
   "references": [
     {
       "path": "../../packages/shared"
@@ -45,6 +49,9 @@
     },
     {
       "path": "../../packages/templates"
+    },
+    {
+      "path": "../../packages/inbox"
     }
   ]
 }

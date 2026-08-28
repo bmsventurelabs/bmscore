@@ -24,6 +24,8 @@ import type { TenantConnectionManager } from '@bmscore/tenant-db';
 import {
   CollectionInUseError,
   CollectionNotFoundError,
+  DuplicateCollectionKeyError,
+  DuplicateFieldKeyError,
   FieldNotFoundError,
   InvalidFieldValueError,
   RelationshipTargetNotFoundError,
@@ -53,6 +55,7 @@ import {
   type FieldMetadata,
   type NewFieldInput,
   type RenameInput,
+  type TrashListing,
   type ViewMetadata,
 } from './types.js';
 
@@ -128,16 +131,29 @@ export class SchemaManager {
         [id, scope.workspaceId, key, input.name, input.description ?? null, physicalTable],
       );
 
-      // The five system columns every collection carries. They are fixed, so their
+      // The six system columns every collection carries. They are fixed, so their
       // names are literals here rather than generated.
+      //
+      // `deleted_at` is the same column migration 0008 added to every table that
+      // already existed. Two definitions of one fact is a real cost, and the price of
+      // backing tables being created at run time; `schema-manager.test.ts` creates a
+      // collection through this path and asserts the column is present, so the two
+      // cannot drift without something going red.
       await client.query(
         `CREATE TABLE ${qualified(DATA_SCHEMA, physicalTable)} (
            id          BIGSERIAL PRIMARY KEY,
            created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
            updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
            created_by  TEXT,
-           updated_by  TEXT
+           updated_by  TEXT,
+           deleted_at  TIMESTAMPTZ
          )`,
+      );
+
+      await client.query(
+        `CREATE INDEX ${quoteIdent(`${physicalTable}_deleted_at_idx`)}
+           ON ${qualified(DATA_SCHEMA, physicalTable)} (deleted_at)
+         WHERE deleted_at IS NOT NULL`,
       );
 
       const collection: CollectionMetadata = {
@@ -148,6 +164,7 @@ export class SchemaManager {
         description: input.description ?? null,
         physicalTable,
         isSystem: false,
+        deletedAt: null,
         fields: [],
       };
 
@@ -255,23 +272,26 @@ export class SchemaManager {
         throw new CollectionInUseError(collectionKey, referencedBy);
       }
 
-      // Junction tables this collection owns are separate objects; drop them first so
-      // the collection table itself can go without CASCADE.
-      for (const field of collection.fields) {
-        if (field.fieldType === 'relationship') {
-          await client.query(
-            `DROP TABLE IF EXISTS ${qualified(DATA_SCHEMA, relationshipTableName(field.id))}`,
-          );
-        }
-      }
+      // A tombstone, not a `DROP TABLE`. The backing table, its rows, its junction
+      // tables and its `core.fields` rows are all left exactly where they are — which
+      // is what makes restore a one-column update instead of a rebuild that could not
+      // recover the data anyway. `purgeCollection` is where the dropping happens, and
+      // it is a different operation with a different caller.
+      //
+      // The fields are tombstoned with the same timestamp rather than left live. They
+      // are unreachable either way once the collection is gone, but a field whose
+      // `deleted_at` is null inside a deleted collection is a state that reads as a
+      // bug every time somebody looks at the table.
+      await client.query(
+        `UPDATE core.fields SET deleted_at = now(), updated_at = now()
+          WHERE collection_id = $1 AND deleted_at IS NULL`,
+        [collection.id],
+      );
 
-      await client.query(`DROP TABLE ${qualified(DATA_SCHEMA, collection.physicalTable)}`);
-
-      // Cascades to core.fields, core.managed_indexes and core.file_objects rows.
-      // The S3 objects those file rows pointed at are left behind — there is no
-      // storage reclamation in the MVP, and inventing one here would put an AWS
-      // dependency inside a database transaction.
-      await client.query(`DELETE FROM core.collections WHERE id = $1`, [collection.id]);
+      await client.query(
+        `UPDATE core.collections SET deleted_at = now(), updated_at = now() WHERE id = $1`,
+        [collection.id],
+      );
 
       await writeAuditEvent(client, {
         workspaceId: scope.workspaceId,
@@ -450,28 +470,29 @@ export class SchemaManager {
       const field = fieldByKey(collection, fieldKey);
       if (!field) throw new FieldNotFoundError(fieldKey, collectionKey);
 
-      switch (storageOf(field.fieldType)) {
-        case 'column': {
-          // Dropping the column drops its indexes with it; the managed_indexes rows go
-          // when the field row does, via ON DELETE CASCADE.
-          await client.query(
-            `ALTER TABLE ${qualified(DATA_SCHEMA, collection.physicalTable)}
-               DROP COLUMN ${quoteIdent(field.physicalColumn)}`,
-          );
-          break;
-        }
-        case 'sidecar': {
-          if (field.fieldType === 'relationship') {
-            await client.query(
-              `DROP TABLE IF EXISTS ${qualified(DATA_SCHEMA, relationshipTableName(field.id))}`,
-            );
-          }
-          // `file` owns no object of its own; its core.file_objects rows cascade.
-          break;
-        }
+      // **The column survives the tombstone.** This is the subtle half of soft delete
+      // and the reason "delete" and "drop" stopped being the same operation: dropping
+      // the column would take every value in it, so restoring the field afterwards
+      // could only ever give back an empty column. Nothing physical is touched here —
+      // not the column, not the junction table, not the file rows.
+      //
+      // What *is* touched is the unique index, if the field had one. A tombstoned
+      // field's values must stop being enforced as unique, or a live field could not
+      // reuse a value the invisible one is holding. The index is dropped and its
+      // register row marked, so `restoreField` knows to build it again.
+      if (field.isUnique && storageOf(field.fieldType) === 'column') {
+        const indexName = uniqueIndexName(collection.id, field.id);
+        await client.query(`DROP INDEX IF EXISTS ${qualified(DATA_SCHEMA, indexName)}`);
+        await client.query(
+          `UPDATE core.managed_indexes SET status = 'dropped' WHERE index_name = $1`,
+          [indexName],
+        );
       }
 
-      await client.query(`DELETE FROM core.fields WHERE id = $1`, [field.id]);
+      await client.query(
+        `UPDATE core.fields SET deleted_at = now(), updated_at = now() WHERE id = $1`,
+        [field.id],
+      );
 
       await writeAuditEvent(client, {
         workspaceId: scope.workspaceId,
@@ -485,6 +506,289 @@ export class SchemaManager {
     });
 
     this.metadata.invalidate(scope.runtime.tenantId);
+  }
+
+  // -------------------------------------------------------------------------
+  // Trash, restore and purge
+  // -------------------------------------------------------------------------
+
+  /**
+   * What is in the trash for this workspace.
+   *
+   * A deleted collection is reported once, without its fields: they were tombstoned
+   * with it and restoring the collection brings them back together, so listing them
+   * separately would offer a choice that does not exist. A deleted *field* is only
+   * reported when its collection is still live — otherwise it is part of the
+   * collection's entry, not an item of its own.
+   */
+  async listTrash(scope: WorkspaceScope): Promise<TrashListing> {
+    const db = boundQueryable(this.connections, scope.runtime);
+    const all = await loadCollections(db, {
+      workspaceId: scope.workspaceId,
+      includeDeleted: true,
+    });
+
+    const collections = all
+      .filter((collection) => collection.deletedAt !== null)
+      .map((collection) => ({
+        key: collection.key,
+        name: collection.name,
+        deletedAt: collection.deletedAt as Date,
+        fieldCount: collection.fields.length,
+      }));
+
+    const fields = all
+      .filter((collection) => collection.deletedAt === null)
+      .flatMap((collection) =>
+        collection.fields
+          .filter((field) => field.deletedAt !== null)
+          .map((field) => ({
+            collectionKey: collection.key,
+            key: field.key,
+            name: field.name,
+            fieldType: field.fieldType,
+            deletedAt: field.deletedAt as Date,
+          })),
+      );
+
+    return { collections, fields };
+  }
+
+  /**
+   * Brings a collection back.
+   *
+   * Refuses when a live collection has taken the key in the meantime — which is a state
+   * the partial unique index permits and therefore one this has to handle rather than
+   * let the database reject with a constraint name. Renaming the restored collection
+   * automatically would be the friendlier-looking answer and the wrong one: the key is
+   * what URLs and audit rows point at, so choosing a new one is the caller's decision.
+   */
+  async restoreCollection(
+    scope: WorkspaceScope,
+    collectionKey: string,
+    context: MutationContext,
+  ): Promise<void> {
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const all = await loadCollections(client, {
+        workspaceId: scope.workspaceId,
+        includeDeleted: true,
+      });
+
+      const collection = all.find(
+        (candidate) => candidate.key === collectionKey && candidate.deletedAt !== null,
+      );
+      if (!collection) throw new CollectionNotFoundError(collectionKey);
+
+      const live = all.find(
+        (candidate) => candidate.key === collectionKey && candidate.deletedAt === null,
+      );
+      if (live) throw new DuplicateCollectionKeyError(collectionKey);
+
+      // Fields first, collection second, and the comparison stays in SQL.
+      //
+      // Only the fields that went down *with* the collection come back: one somebody
+      // deleted a week earlier stays deleted, because restoring a container is not a
+      // statement about everything that was ever in it. That means matching on the
+      // timestamp — and matching it in the database, never by sending
+      // `collection.deletedAt` back as a parameter. A `timestamptz` carries
+      // microseconds and a JavaScript `Date` carries milliseconds, so the round trip
+      // silently truncates and the equality matches nothing. It fails as an empty
+      // restore, which looks like the fields were never tombstoned at all.
+      //
+      // Hence the ordering: the collection's `deleted_at` has to still be set for the
+      // join to read it, so it is cleared afterwards.
+      await client.query(
+        `UPDATE core.fields f
+            SET deleted_at = NULL, updated_at = now()
+           FROM core.collections c
+          WHERE c.id = f.collection_id
+            AND c.id = $1
+            AND f.deleted_at = c.deleted_at`,
+        [collection.id],
+      );
+
+      await client.query(
+        `UPDATE core.collections SET deleted_at = NULL, updated_at = now() WHERE id = $1`,
+        [collection.id],
+      );
+
+      await writeAuditEvent(client, {
+        workspaceId: scope.workspaceId,
+        actor: context.actor,
+        action: 'collection.restored',
+        resourceType: 'collection',
+        resourceId: collectionKey,
+        requestId: context.requestId,
+        metadata: { deleted_at: collection.deletedAt?.toISOString() ?? null },
+      });
+    });
+
+    this.metadata.invalidate(scope.runtime.tenantId);
+    this.logger?.info('collection restored', {
+      tenant_id: scope.runtime.tenantId,
+      collection_key: collectionKey,
+    });
+  }
+
+  /**
+   * Brings a field back, and rebuilds the unique index `deleteField` dropped.
+   *
+   * The rebuild can fail, and legitimately: values that were unique when the field was
+   * deleted need not still be, because rows created since were not checked against a
+   * constraint that was not there. That failure aborts the restore rather than
+   * restoring the field without its uniqueness — a field whose `is_unique` says one
+   * thing and whose index says another is worse than a refusal somebody can act on.
+   */
+  async restoreField(
+    scope: WorkspaceScope,
+    collectionKey: string,
+    fieldKey: string,
+    context: MutationContext,
+  ): Promise<void> {
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const all = await loadCollections(client, {
+        workspaceId: scope.workspaceId,
+        includeDeleted: true,
+      });
+      const collection = all.find((candidate) => candidate.key === collectionKey);
+      if (!collection) throw new CollectionNotFoundError(collectionKey);
+      if (collection.deletedAt !== null) {
+        // Restoring a field into a trashed collection would leave it reachable from
+        // nothing. Restore the collection, which brings its fields with it.
+        throw new CollectionNotFoundError(collectionKey);
+      }
+
+      const field = collection.fields.find(
+        (candidate) => candidate.key === fieldKey && candidate.deletedAt !== null,
+      );
+      if (!field) throw new FieldNotFoundError(fieldKey, collectionKey);
+
+      const live = collection.fields.find(
+        (candidate) => candidate.key === fieldKey && candidate.deletedAt === null,
+      );
+      if (live) throw new DuplicateFieldKeyError(fieldKey, collectionKey);
+
+      await client.query(
+        `UPDATE core.fields SET deleted_at = NULL, updated_at = now() WHERE id = $1`,
+        [field.id],
+      );
+
+      if (field.isUnique && storageOf(field.fieldType) === 'column') {
+        const indexName = uniqueIndexName(collection.id, field.id);
+        const statement = uniqueIndexStatement(collection, field, indexName, false);
+        // Inside the transaction, so a duplicate value rolls the whole restore back.
+        // Not `CONCURRENTLY`: that cannot run in a transaction block, and the point
+        // here is precisely that the two either both happen or neither does.
+        await client.query(statement);
+        await client.query(
+          `UPDATE core.managed_indexes SET status = 'active', definition = $2
+            WHERE index_name = $1`,
+          [indexName, statement],
+        );
+      }
+
+      await writeAuditEvent(client, {
+        workspaceId: scope.workspaceId,
+        actor: context.actor,
+        action: 'field.restored',
+        resourceType: 'field',
+        resourceId: `${collectionKey}.${fieldKey}`,
+        requestId: context.requestId,
+        metadata: { type: field.fieldType },
+      });
+    });
+
+    this.metadata.invalidate(scope.runtime.tenantId);
+  }
+
+  /**
+   * Makes a collection's deletion real: the DDL `deleteCollection` deliberately did not do.
+   *
+   * Called by the purge sweep, and by nothing a person clicks. There is no undo past
+   * this point, which is why the retention window exists and why this refuses to touch
+   * anything that is not already tombstoned — a purge that could reach a live
+   * collection would be one argument away from being the worst bug in the platform.
+   */
+  async purgeCollection(scope: WorkspaceScope, collectionKey: string): Promise<void> {
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const all = await loadCollections(client, {
+        workspaceId: scope.workspaceId,
+        includeDeleted: true,
+      });
+      const collection = all.find((candidate) => candidate.key === collectionKey);
+
+      // Not found, or found and *live*. Both are refusals, and deliberately the same
+      // one: the caller asked to destroy something it should not have been holding.
+      if (!collection || collection.deletedAt === null) {
+        throw new CollectionNotFoundError(collectionKey);
+      }
+
+      for (const field of collection.fields) {
+        if (field.fieldType === 'relationship') {
+          await client.query(
+            `DROP TABLE IF EXISTS ${qualified(DATA_SCHEMA, relationshipTableName(field.id))}`,
+          );
+        }
+      }
+
+      await client.query(
+        `DROP TABLE IF EXISTS ${qualified(DATA_SCHEMA, collection.physicalTable)}`,
+      );
+
+      // Cascades to core.fields, core.managed_indexes and core.file_objects. The S3
+      // objects those file rows pointed at are left behind — there is no storage
+      // reclamation yet, and inventing one here would put an AWS dependency inside a
+      // database transaction.
+      await client.query(`DELETE FROM core.collections WHERE id = $1`, [collection.id]);
+    });
+
+    this.metadata.invalidate(scope.runtime.tenantId);
+    this.logger?.warn('collection purged', {
+      tenant_id: scope.runtime.tenantId,
+      collection_key: collectionKey,
+    });
+  }
+
+  /** Drops a tombstoned field's column for good. Same refusal rule as `purgeCollection`. */
+  async purgeField(scope: WorkspaceScope, collectionKey: string, fieldKey: string): Promise<void> {
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const all = await loadCollections(client, {
+        workspaceId: scope.workspaceId,
+        includeDeleted: true,
+      });
+      const collection = all.find((candidate) => candidate.key === collectionKey);
+      if (!collection) throw new CollectionNotFoundError(collectionKey);
+
+      const field = collection.fields.find((candidate) => candidate.key === fieldKey);
+      if (!field || field.deletedAt === null) throw new FieldNotFoundError(fieldKey, collectionKey);
+
+      switch (storageOf(field.fieldType)) {
+        case 'column': {
+          await client.query(
+            `ALTER TABLE ${qualified(DATA_SCHEMA, collection.physicalTable)}
+               DROP COLUMN IF EXISTS ${quoteIdent(field.physicalColumn)}`,
+          );
+          break;
+        }
+        case 'sidecar': {
+          if (field.fieldType === 'relationship') {
+            await client.query(
+              `DROP TABLE IF EXISTS ${qualified(DATA_SCHEMA, relationshipTableName(field.id))}`,
+            );
+          }
+          break;
+        }
+      }
+
+      await client.query(`DELETE FROM core.fields WHERE id = $1`, [field.id]);
+    });
+
+    this.metadata.invalidate(scope.runtime.tenantId);
+    this.logger?.warn('field purged', {
+      tenant_id: scope.runtime.tenantId,
+      collection_key: collectionKey,
+      field_key: fieldKey,
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -637,6 +941,7 @@ export class SchemaManager {
       options: input.options,
       relatedCollectionId,
       position,
+      deletedAt: null,
     };
 
     if (field.isUnique && allowsUniqueIndex(field.fieldType) && !options.deferUniqueIndex) {
@@ -729,10 +1034,15 @@ function uniqueIndexStatement(
   concurrently: boolean,
 ): string {
   const column = quoteIdent(field.physicalColumn);
+  // Two exclusions, for two different reasons. NULLs are excluded because "unset" is
+  // not a value and several rows may be unset. Tombstones are excluded because a
+  // deleted record must stop occupying its value — otherwise deleting an invoice and
+  // re-entering its number fails against a row nobody can see, and the only way to
+  // recover is to find and purge something invisible.
   return (
     `CREATE UNIQUE INDEX ${concurrently ? 'CONCURRENTLY ' : ''}${quoteIdent(indexName)}` +
     ` ON ${qualified(DATA_SCHEMA, collection.physicalTable)} (${column})` +
-    ` WHERE ${column} IS NOT NULL`
+    ` WHERE ${column} IS NOT NULL AND deleted_at IS NULL`
   );
 }
 

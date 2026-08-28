@@ -33,6 +33,7 @@ interface MetadataRow {
   description: string | null;
   physical_table: string;
   is_system: boolean;
+  collection_deleted_at: Date | null;
   field_id: string | null;
   field_key: string | null;
   field_name: string | null;
@@ -43,9 +44,10 @@ interface MetadataRow {
   options: unknown;
   related_collection_id: string | null;
   position: number | null;
+  field_deleted_at: Date | null;
 }
 
-const LOAD_SQL = `
+const SELECT_LIST = `
   SELECT c.id                    AS collection_id,
          c.workspace_id          AS workspace_id,
          c.key                   AS collection_key,
@@ -53,6 +55,7 @@ const LOAD_SQL = `
          c.description,
          c.physical_table,
          c.is_system,
+         c.deleted_at            AS collection_deleted_at,
          f.id                    AS field_id,
          f.key                   AS field_key,
          f.name                  AS field_name,
@@ -62,22 +65,46 @@ const LOAD_SQL = `
          f.is_unique,
          f.options,
          f.related_collection_id,
-         f.position
-    FROM core.collections c
-    LEFT JOIN core.fields f ON f.collection_id = c.id
-   ORDER BY c.id, f.position, f.id
-`;
+         f.position,
+         f.deleted_at            AS field_deleted_at
+    FROM core.collections c`;
 
 /**
- * The same projection, one workspace.
+ * Builds the metadata query.
  *
- * A separate constant rather than an interpolated predicate so both statements are
- * literal strings that can be read and explained as-is.
+ * This used to be two literal constants, the second produced from the first by a string
+ * replacement on the JOIN line. Soft delete broke that: there are now two independent
+ * predicates on two different tables, and splicing a `WHERE` into a string that may
+ * already need one is how a query silently stops meaning what it says.
+ *
+ * ## The field predicate is in the JOIN, and that is not a style choice
+ *
+ * `LEFT JOIN core.fields f ... WHERE f.deleted_at IS NULL` reads correctly and is
+ * wrong. For a collection whose *only* field has been deleted, the join produces one
+ * row carrying that field's timestamp, the `WHERE` discards it, and the collection
+ * disappears from metadata entirely — no fields, no collection, no error. The table
+ * would still be there; nothing could see it.
+ *
+ * In the JOIN condition the same predicate drops the field and keeps the collection,
+ * which is what "the field is in the trash" is supposed to mean. This is the shape
+ * `decisions.md` §3 warns about — a predicate that is correct for a single-table query
+ * and wrong for a joined one — and it is why the two live in separate parameters here
+ * instead of one list of conditions.
  */
-const LOAD_SQL_BY_WORKSPACE = LOAD_SQL.replace(
-  'LEFT JOIN core.fields f ON f.collection_id = c.id',
-  'LEFT JOIN core.fields f ON f.collection_id = c.id\n   WHERE c.workspace_id = $1',
-);
+function loadSql(options: { byWorkspace: boolean; includeDeleted: boolean }): string {
+  const fieldPredicate = options.includeDeleted ? '' : ' AND f.deleted_at IS NULL';
+  const conditions: string[] = [];
+
+  if (!options.includeDeleted) conditions.push('c.deleted_at IS NULL');
+  if (options.byWorkspace) conditions.push('c.workspace_id = $1');
+
+  return (
+    `${SELECT_LIST}
+    LEFT JOIN core.fields f ON f.collection_id = c.id${fieldPredicate}` +
+    (conditions.length > 0 ? `\n   WHERE ${conditions.join(' AND ')}` : '') +
+    '\n   ORDER BY c.id, f.position, f.id'
+  );
+}
 
 /**
  * Postgres returns int8 as a string to avoid silent precision loss. Collection and
@@ -95,6 +122,14 @@ function toId(value: string): number {
 export interface LoadCollectionsOptions {
   /** Restrict to one workspace. Omit to load the whole tenant, as the cache does. */
   workspaceId?: number;
+  /**
+   * Include tombstoned collections and fields, carrying their `deletedAt`.
+   *
+   * Only the trash and the purge sweep pass this. Every ordinary read leaves it off,
+   * which is what makes "deleted" mean invisible rather than merely flagged — a caller
+   * that has to remember to filter is a caller that will one day forget.
+   */
+  includeDeleted?: boolean;
 }
 
 /**
@@ -109,10 +144,15 @@ export async function loadCollections(
   db: Queryable,
   options: LoadCollectionsOptions = {},
 ): Promise<CollectionMetadata[]> {
+  const text = loadSql({
+    byWorkspace: options.workspaceId !== undefined,
+    includeDeleted: options.includeDeleted === true,
+  });
+
   const result =
     options.workspaceId === undefined
-      ? await db.query<MetadataRow>(LOAD_SQL)
-      : await db.query<MetadataRow>(LOAD_SQL_BY_WORKSPACE, [options.workspaceId]);
+      ? await db.query<MetadataRow>(text)
+      : await db.query<MetadataRow>(text, [options.workspaceId]);
 
   const byId = new Map<number, CollectionMetadata>();
   for (const row of result.rows) {
@@ -128,6 +168,7 @@ export async function loadCollections(
         description: row.description,
         physicalTable: row.physical_table,
         isSystem: row.is_system,
+        deletedAt: row.collection_deleted_at ?? null,
         fields: [],
       };
       byId.set(collectionId, collection);
@@ -159,6 +200,7 @@ function toFieldMetadata(row: MetadataRow, collectionId: number): FieldMetadata 
     relatedCollectionId:
       row.related_collection_id === null ? null : toId(row.related_collection_id),
     position: row.position ?? 0,
+    deletedAt: row.field_deleted_at ?? null,
   };
 }
 
