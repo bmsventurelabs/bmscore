@@ -735,22 +735,54 @@ Three things worth carrying forward:
 recent failure out of the row and shows its error in full with a link to the run — a
 status hides the one thing the person needs, which is the reason.
 
-## Stage D — AI, then the responsive and regression sweep
+## Stage D — AI, then the responsive and regression sweep — **done**
 
-Chakra's `Splitter` for a resizable ~50/50 test-chat and configuration split — no second
-split-pane library. Configuration tabs around Instructions / Access / Knowledge /
-Channels / Settings, with the access matrix in user-facing language (View / Add / Edit /
-Delete over Read / Create / Update / Delete; the backend terms do not change).
+**Shipped.** Chat and configuration are side by side in a Chakra `Splitter` — no second
+split-pane library — because the loop this screen exists for is *edit, test, edit, test*
+and chat used to be a tab, which made every iteration a context switch. Five tabs replace
+the flat settings list, grouped by the question each answers rather than by which API
+resource the field belongs to.
 
-**Knowledge and Channels are placeholders**, and honest ones. There is no agent-file
-subsystem and no channel subsystem anywhere in the platform, so neither may list a
-provider that cannot be connected — `empty-state.tsx` already sets that tone. There is no
-version-history endpoint either: the agent detail returns exactly `draft` and `published`,
-so make those two states unambiguous rather than inventing a version browser.
+The access matrix now reads View / Add / Edit / Delete. **The payload is unchanged** —
+`lib/agent-access.ts` holds a one-way mapping so a label can never reach the wire — and
+the grid is summarised back as sentences, grouped by verb, because the question people
+actually have of thirty-two checkboxes is "wait, what can it delete?".
 
-Then the responsive pass. This is a desktop operations app; collapse secondary panels
-into drawers on smaller screens rather than shrinking three panes until all three are
-unusable.
+**Knowledge and Channels are honest placeholders**, as planned: no provider is named that
+cannot be connected. The publish state is `PublishBadge`, shared with Automations; there
+is still no version-history endpoint and none was invented.
+
+Four things worth carrying forward:
+
+- **The stream cannot say *why* a tool failed.** `tool_result` is `{ name, ok }` — no
+  reason, no code. The mock-up's "This agent does not have permission to view Invoices"
+  is therefore not something the UI can honestly produce, so the failure hint points at
+  Access as a *possibility* rather than asserting a diagnosis the wire does not carry.
+- **The SSE contract moved to `lib/agent-stream.ts`.** It is the one part of the chat with
+  a contract rather than a layout — five event types, partial frames split across network
+  chunks, and a rule that an unknown type is dropped rather than rendered. None of it can
+  be checked locally, because the model call needs AWS credentials the dev environment
+  does not have, so a tool call never happens here. Extracting it is what let the harness
+  cover it.
+- **Responsive `display` is the wrong tool when the branches are different components.**
+  It renders both — mounting the tool list twice and hiding one — and is invisible to
+  jsdom, which does not evaluate media queries in `getComputedStyle`, so the component
+  cannot be tested at all. `components/use-media-query.ts` renders one branch and is
+  shared by `ToolSidebar` and the agent editor.
+- **A slot needs its provider wherever it renders.** Moving the tool list into a drawer
+  without an `InspectorPanel.Root` inside threw `useInspectorPanelStyles returned is
+  'undefined'` — the same class of failure as the `'use client'` namespace trap in §2.26.
+
+**The responsive pass.** `ToolSidebar` is the single fix for all three tools: 15rem of
+list on a 375px screen left about 135px for the grid, canvas or instructions box — three
+panes shrunk until none works. Below `md` the list is *moved*, not narrowed: the same
+children, in a drawer, behind a row that names the section. The agent editor drops its
+split for two local modes below `lg` for the same reason.
+
+**Known limitation, not a defect:** the automations properties panel floats, by explicit
+instruction, and on a 375px screen a floating panel covers most of the canvas. It closes
+and minimises, so it is workable rather than broken — but a phone is not where a workflow
+graph gets edited.
 
 ---
 

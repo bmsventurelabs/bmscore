@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation';
 import { Button, Field, Flex, Icon, Input, Stack, Text } from '@chakra-ui/react';
 import { LuPlus, LuTable2 } from 'react-icons/lu';
 import { FormAlert } from '@/components/form-alert';
-import { InspectorPanel } from '@/components/editor';
+import { InspectorPanel, ToolSidebar } from '@/components/editor';
 import { NavigationItem } from '@/components/ui/navigation-item';
 import {
   DialogActionTrigger,
@@ -49,7 +49,7 @@ export function TableSidebar({
   const base = `/w/${encodeURIComponent(workspaceKey)}/data`;
 
   return (
-    <InspectorPanel.Root side="start" width="narrow">
+    <ToolSidebar title="Tables">
       <InspectorPanel.Header>
         Tables
         {canEditSchema ? <CreateTableDialog workspaceKey={workspaceKey} /> : null}
@@ -87,7 +87,7 @@ export function TableSidebar({
           )}
         </Stack>
       </InspectorPanel.Body>
-    </InspectorPanel.Root>
+    </ToolSidebar>
   );
 }
 

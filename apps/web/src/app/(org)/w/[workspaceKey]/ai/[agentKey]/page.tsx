@@ -1,11 +1,9 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { Box, Flex } from '@chakra-ui/react';
 import { ApiRequestError, api, type AgentThreadView } from '@/lib/server/api';
 import { resolveOrganisation } from '@/lib/server/organisation';
-import { AgentForm } from '../agent-form';
-import { AgentList } from '../agent-list';
-import { SettingsPanel } from '../settings-panel';
+import { resolveCollections } from '@/lib/server/collections';
+import { AgentEditor } from '../agent-editor';
 
 export const metadata: Metadata = { title: 'AI · bmscore' };
 
@@ -29,9 +27,10 @@ export default async function AgentPage({
     throw error;
   }
 
-  const [{ agents }, { collections }, { models }] = await Promise.all([
-    api.listAgents(session, organisationId, workspaceKey),
-    api.listCollections(session, organisationId, workspaceKey),
+  // The agent list is the layout's, and `resolveCollections` is the array Data already
+  // asked for — both `cache()`-deduped, so this page fetches only what is its own.
+  const [collections, { models }] = await Promise.all([
+    resolveCollections(session, organisationId, workspaceKey),
     api.listModels(session, organisationId, workspaceKey),
   ]);
 
@@ -44,49 +43,16 @@ export default async function AgentPage({
     threads = [];
   }
 
-  const canEdit = selected.role === 'owner' || selected.role === 'admin';
-
   return (
-    <Flex flex="1" minH={0} overflow="hidden">
-      <AgentList
-        agents={agents}
-        activeKey={agentKey}
-        workspaceKey={workspaceKey}
-        canEdit={canEdit}
-      />
-
-      <Flex flex="1" minW={0} minH={0}>
-        <Box flex="1" minW={0} minH={0}>
-          <AgentForm
-            // Remounts per agent so a half-typed draft never carries across.
-            key={agentKey}
-            workspaceKey={workspaceKey}
-            agent={detail.agent}
-            models={models}
-            canEdit={canEdit}
-          />
-        </Box>
-
-        <Box
-          width={{ base: '21rem', xl: '25rem' }}
-          flexShrink={0}
-          borderLeftWidth="1px"
-          borderColor="border"
-          minH={0}
-          bg="bg.panel"
-        >
-          <SettingsPanel
-            key={agentKey}
-            workspaceKey={workspaceKey}
-            agentKey={agentKey}
-            collections={collections}
-            permissions={detail.agent.permissions}
-            threads={threads}
-            published={Boolean(detail.agent.publishedVersion)}
-            canEdit={canEdit}
-          />
-        </Box>
-      </Flex>
-    </Flex>
+    <AgentEditor
+      // Remounts per agent so a half-typed draft never carries across.
+      key={agentKey}
+      workspaceKey={workspaceKey}
+      agent={detail.agent}
+      models={models}
+      collections={collections}
+      threads={threads}
+      canEdit={selected.role === 'owner' || selected.role === 'admin'}
+    />
   );
 }

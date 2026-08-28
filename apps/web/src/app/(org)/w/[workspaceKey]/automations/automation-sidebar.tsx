@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation';
 import { Button, Field, Flex, Icon, Input, Stack, Text, Textarea } from '@chakra-ui/react';
 import { LuPlus, LuWorkflow } from 'react-icons/lu';
 import { FormAlert } from '@/components/form-alert';
-import { InspectorPanel } from '@/components/editor';
+import { InspectorPanel, ToolSidebar } from '@/components/editor';
 import { NavigationItem } from '@/components/ui/navigation-item';
 import {
   DialogActionTrigger,
@@ -46,7 +46,7 @@ export function AutomationSidebar({
   const base = `/w/${encodeURIComponent(workspaceKey)}/automations`;
 
   return (
-    <InspectorPanel.Root side="start" width="narrow">
+    <ToolSidebar title="Automations">
       <InspectorPanel.Header>
         Automations
         {canEdit ? <CreateAutomationDialog workspaceKey={workspaceKey} /> : null}
@@ -96,7 +96,7 @@ export function AutomationSidebar({
           )}
         </Stack>
       </InspectorPanel.Body>
-    </InspectorPanel.Root>
+    </ToolSidebar>
   );
 }
 

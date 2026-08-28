@@ -30,8 +30,12 @@ export default async function DataLayout({
   const collections = await resolveCollections(session, selected.organisation_id, workspaceKey);
   const canEditSchema = selected.role === 'owner' || selected.role === 'admin';
 
+  /*
+    Stacked below `md`, where `ToolSidebar` renders its list as a drawer trigger rather
+    than a column — 15rem of list on a 375px screen leaves nothing for the tool itself.
+  */
   return (
-    <Flex flex="1" minW={0} minH={0} overflow="hidden">
+    <Flex direction={{ base: 'column', md: 'row' }} flex="1" minW={0} minH={0} overflow="hidden">
       <TableSidebar
         collections={collections}
         workspaceKey={workspaceKey}

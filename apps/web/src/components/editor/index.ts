@@ -15,4 +15,5 @@ export * as InspectorPanel from './inspector-panel';
 export type { EditorSurfaceRootProps } from './editor-surface';
 export type { InspectorPanelRootProps } from './inspector-panel';
 export { EditorHeader } from './editor-header';
+export { ToolSidebar } from './tool-sidebar';
 export { LoadingSurface, ErrorSurface } from './surface-states';

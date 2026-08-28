@@ -5,6 +5,7 @@ import { Badge, Box, Button, Flex, NativeSelect, Stack, Text, Textarea } from '@
 import { LuPlus, LuSend, LuWrench } from 'react-icons/lu';
 import { FormAlert } from '@/components/form-alert';
 import type { AgentThreadView } from '@/lib/server/api';
+import { parseFrame, takeFrames, type AgentStreamEvent } from '@/lib/agent-stream';
 import { createThreadAction } from './actions';
 
 /**
@@ -37,12 +38,19 @@ interface ChatPanelProps {
 }
 
 /**
- * The Chat tab.
+ * The test console — half the editor, not a tab beside the settings.
  *
- * Messages are not stored anywhere queryable — the conversation lives in LangGraph
- * checkpoints keyed by the thread id, and there is no history endpoint. So this holds
- * the turns for as long as the tab is open and says plainly that a reload starts blank,
+ * Messages are not stored anywhere queryable: the conversation lives in LangGraph
+ * checkpoints keyed by the thread id, and there is no history endpoint. So this holds the
+ * turns for as long as the pane is open and says plainly that a reload starts blank,
  * rather than implying the transcript was lost.
+ *
+ * ## What it shows besides the reply
+ *
+ * Tool activity, because the interesting part of an agent run is usually what it *did* —
+ * a reply saying "I've updated the record" reads very differently next to evidence that
+ * it actually called `update_record`. Never model reasoning: the stream has no event type
+ * for it, deliberately, so there is no channel to leak one.
  */
 export function ChatPanel({ workspaceKey, agentKey, threads, published }: ChatPanelProps) {
   const [threadId, setThreadId] = useState<string | null>(threads[0]?.threadId ?? null);
@@ -116,15 +124,11 @@ export function ChatPanel({ workspaceKey, agentKey, threads, published }: ChatPa
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
 
-        // SSE frames are separated by a blank line, and a chunk can split one, so only
-        // whole frames are consumed and the remainder stays in the buffer.
-        let boundary = buffer.indexOf('\n\n');
-        while (boundary !== -1) {
-          const frame = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          handleFrame(frame, patch);
-          boundary = buffer.indexOf('\n\n');
-        }
+        // `takeFrames` owns the partial-frame rule; see `lib/agent-stream.ts` for why
+        // consuming a half-received frame truncates a reply mid-word.
+        const { frames, rest } = takeFrames(buffer);
+        buffer = rest;
+        for (const frame of frames) apply(parseFrame(frame), patch);
       }
     } catch (streamError) {
       if ((streamError as Error).name !== 'AbortError') {
@@ -139,6 +143,16 @@ export function ChatPanel({ workspaceKey, agentKey, threads, published }: ChatPa
   return (
     <Flex direction="column" height="full" minH={0}>
       <Flex align="center" gap={2} px={3} py={2} borderBottomWidth="1px" borderColor="border">
+        <Text
+          fontSize="xs"
+          fontWeight="bold"
+          letterSpacing="wider"
+          textTransform="uppercase"
+          color="fg.muted"
+          flexShrink={0}
+        >
+          Test chat
+        </Text>
         <NativeSelect.Root size="xs" flex="1">
           <NativeSelect.Field
             aria-label="Conversation"
@@ -194,10 +208,27 @@ export function ChatPanel({ workspaceKey, agentKey, threads, published }: ChatPa
                         <LuWrench /> {tool.name}
                       </Badge>
                       <Text fontSize="xs" color="fg.muted" truncate>
-                        {tool.summary}
+                        {tool.ok === false ? 'failed' : tool.summary}
                       </Text>
                     </Flex>
                   ))}
+
+                  {/*
+                    One hint per turn, not one per failed call.
+
+                    **It is a possibility, not a diagnosis.** The stream's `tool_result`
+                    event carries `{ name, ok }` and nothing else — no reason, no code — so
+                    this cannot honestly say "the agent lacks permission on Invoices" the
+                    way the mock-up did. A missing grant is the commonest cause and Access
+                    is where it would be fixed, which is worth pointing at; asserting it
+                    would be inventing the half the stream does not send.
+                  */}
+                  {turn.tools.some((tool) => tool.ok === false) ? (
+                    <Text fontSize="xs" color="fg.muted" pt={0.5}>
+                      A tool call failed. If the agent needs a table it cannot reach, grant it on
+                      the Access tab.
+                    </Text>
+                  ) : null}
                 </Stack>
               ) : null}
 
@@ -265,36 +296,31 @@ export function ChatPanel({ workspaceKey, agentKey, threads, published }: ChatPa
 }
 
 /**
- * One SSE frame.
+ * Applies one parsed event to the turn being built.
  *
- * The five event types are the whole contract: `token`, `tool_call`, `tool_result`,
- * `done`, `error`. An unrecognised one is ignored rather than shown, since a future
- * event type appearing as noise in the transcript is worse than not appearing at all.
+ * Parsing lives in `lib/agent-stream.ts`, which is where the wire contract is tested;
+ * this is only the part that touches React state. `null` — an unknown or malformed
+ * event — is dropped, so a stream that has already printed half a reply does not lose it
+ * because a later frame was odd.
  */
-function handleFrame(frame: string, patch: (change: (turn: Turn) => Turn) => void) {
-  const dataLine = frame.split('\n').find((line) => line.startsWith('data:'));
-  if (!dataLine) return;
-
-  let event: Record<string, unknown>;
-  try {
-    event = JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
-  } catch {
-    return;
-  }
+function apply(
+  event: AgentStreamEvent | null,
+  patch: (change: (turn: Turn) => Turn) => void,
+): void {
+  if (!event) return;
 
   switch (event.type) {
     case 'token':
-      patch((turn) => ({ ...turn, text: turn.text + String(event.text ?? '') }));
+      patch((turn) => ({ ...turn, text: turn.text + event.text }));
       break;
+
     case 'tool_call':
       patch((turn) => ({
         ...turn,
-        tools: [
-          ...turn.tools,
-          { name: String(event.name ?? ''), summary: String(event.summary ?? '') },
-        ],
+        tools: [...turn.tools, { name: event.name, summary: event.summary }],
       }));
       break;
+
     case 'tool_result':
       patch((turn) => ({
         ...turn,
@@ -305,21 +331,20 @@ function handleFrame(frame: string, patch: (change: (turn: Turn) => Turn) => voi
             (last, candidate, position) => (candidate.name === event.name ? position : last),
             -1,
           )
-            ? { ...tool, ok: Boolean(event.ok) }
+            ? { ...tool, ok: event.ok }
             : tool,
         ),
       }));
       break;
-    case 'done': {
-      const usage = event.usage as { totalTokens?: number; total_tokens?: number } | undefined;
-      const total = usage?.totalTokens ?? usage?.total_tokens;
-      if (typeof total === 'number') patch((turn) => ({ ...turn, usage: { total } }));
+
+    case 'done':
+      if (event.totalTokens !== null) {
+        patch((turn) => ({ ...turn, usage: { total: event.totalTokens! } }));
+      }
       break;
-    }
+
     case 'error':
-      patch((turn) => ({ ...turn, error: String(event.message ?? 'The agent run failed.') }));
-      break;
-    default:
+      patch((turn) => ({ ...turn, error: event.message }));
       break;
   }
 }

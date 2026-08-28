@@ -38,6 +38,21 @@ export default defineConfig({
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     setupFiles: ['./src/test/setup.ts'],
     css: false,
+    /*
+      Higher than the 5s default, and only for this project.
+
+      A component test here imports the app's whole Chakra system — tokens, semantic
+      tokens, recipes, slot recipes — and Emotion compiles it on first render. In
+      isolation that is comfortably under a second; inside `pnpm test`, where 64 files
+      across the monorepo run in parallel and several of them are hitting real
+      PostgreSQL, one render was measured at 6.9s and tripped the default.
+
+      That is a machine-load artifact, not a slow test, and the failure it produces is
+      the worst kind: red on a full run, green on a rerun, with nothing wrong. A ceiling
+      generous enough to absorb the contention is the honest fix; it still fails a test
+      that genuinely hangs.
+    */
+    testTimeout: 20_000,
   },
   resolve: {
     alias: {

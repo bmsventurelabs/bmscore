@@ -26,8 +26,12 @@ export default async function AutomationsLayout({
   const workflows = await resolveWorkflows(session, selected.organisation_id, workspaceKey);
   const canEdit = selected.role === 'owner' || selected.role === 'admin';
 
+  /*
+    Stacked below `md`, where `ToolSidebar` renders its list as a drawer trigger rather
+    than a column — 15rem of list on a 375px screen leaves nothing for the tool itself.
+  */
   return (
-    <Flex flex="1" minW={0} minH={0} overflow="hidden">
+    <Flex direction={{ base: 'column', md: 'row' }} flex="1" minW={0} minH={0} overflow="hidden">
       <AutomationSidebar workflows={workflows} workspaceKey={workspaceKey} canEdit={canEdit} />
       {children}
     </Flex>

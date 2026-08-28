@@ -572,6 +572,13 @@ default `colorPalette`. Two things about it that cost time to learn:
   leaves `_light` intact, which then wins in light mode — the override silently does
   nothing. `theme/semantic-tokens.ts` emits all three keys through one `mode()` helper for
   exactly this reason. The app ground stayed white for an hour because of it.
+- **Responsive `display` is for one component in two sizes, not two components.**
+  `display={{ base: 'none', md: 'flex' }}` renders *both* branches, so switching between
+  a docked panel and a drawer that way mounts the list twice and leaves queries finding
+  two of everything. It is also invisible to jsdom, which does not evaluate media queries
+  in `getComputedStyle`, so such a component cannot be tested at all.
+  `components/use-media-query.ts` renders one branch, at the cost of the first paint
+  always being the wide one.
 - **A styled `<button>` needs an explicit `color`.** It inherits the user agent's
   `buttontext`, not the page's foreground — which looks deliberate in light mode and makes
   the text vanish in dark. The `workflowNode` recipe shipped without one and every

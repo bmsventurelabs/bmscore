@@ -1,6 +1,6 @@
 import 'server-only';
 import { cache } from 'react';
-import { api, type CollectionView, type WorkflowSummaryView } from './api';
+import { api, type AgentSummaryView, type CollectionView, type WorkflowSummaryView } from './api';
 import type { Session } from './session';
 
 /**
@@ -41,5 +41,22 @@ export const resolveWorkflows = cache(
   ): Promise<WorkflowSummaryView[]> => {
     const { workflows } = await api.listWorkflows(session, organisationId, workspaceKey);
     return workflows;
+  },
+);
+
+/**
+ * The workspace's agents, resolved once per request.
+ *
+ * Same reason as the two above: the AI layout renders the list and the page inside it
+ * needs the same array.
+ */
+export const resolveAgents = cache(
+  async (
+    session: Session,
+    organisationId: string,
+    workspaceKey: string,
+  ): Promise<AgentSummaryView[]> => {
+    const { agents } = await api.listAgents(session, organisationId, workspaceKey);
+    return agents;
   },
 );
