@@ -300,8 +300,15 @@ function requireEgress(context: AppContext) {
  * has to answer.
  */
 export function callbackUri(connectorKey: string): string {
-  const base = process.env.APP_URL ?? 'http://localhost:3001';
-  return `${base.replace(/\/$/, '')}/api/connectors/${connectorKey}/callback`;
+  // `APP_URL` — the **browser's** origin, not this service's.
+  //
+  // The provider redirects a browser here, and the browser's credential is an httpOnly
+  // cookie held by `apps/web`; this API authenticates with `Authorization: Bearer` and a
+  // redirect carries no such header. So the redirect URI points at a route handler in
+  // web, which holds the session and calls this service server-side. Pointing it at the
+  // API would 401 on every consent, every time.
+  const base = process.env.APP_URL ?? 'http://localhost:5173';
+  return `${base.replace(/\/$/, '')}/connectors/${connectorKey}/callback`;
 }
 
 async function recordFailure(

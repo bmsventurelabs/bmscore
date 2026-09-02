@@ -502,6 +502,19 @@ async function ensureControlPlaneTables(): Promise<void> {
     ],
   });
 
+  // Which of *our* messaging addresses belongs to which organisation (§2.29).
+  //
+  // `apps/ingress` reads this and nothing else, and it reads it before it knows which
+  // tenant database to open — that lookup is the whole job. Without the table locally,
+  // a signature-valid webhook is answered 200 and dropped, which looks exactly like a
+  // misconfigured Meta app and is the one failure that leaves no trace anywhere.
+  await ensureTable(client, {
+    TableName: tables.channelEndpoints,
+    BillingMode: PAY,
+    AttributeDefinitions: [{ AttributeName: 'endpoint_key', AttributeType: S }],
+    KeySchema: [{ AttributeName: 'endpoint_key', KeyType: 'HASH' }],
+  });
+
   client.destroy();
 }
 

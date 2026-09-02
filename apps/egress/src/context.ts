@@ -85,7 +85,20 @@ function buildAdapters(env: NodeJS.ProcessEnv): ConnectorAdapter[] {
   const xeroClientId = optionalEnv('XERO_CLIENT_ID', '', env);
   const xeroClientSecret = optionalEnv('XERO_CLIENT_SECRET', '', env);
   if (xeroClientId && xeroClientSecret) {
-    adapters.push(new XeroAdapter({ clientId: xeroClientId, clientSecret: xeroClientSecret }));
+    // Xero gates some scopes per app, and asking for one the app lacks fails the whole
+    // authorisation with `invalid_scope` before the consent screen even renders. So the
+    // set is configurable rather than assumed.
+    const xeroScopes = optionalEnv('XERO_SCOPES', '', env)
+      .split(/[,\s]+/)
+      .map((scope) => scope.trim())
+      .filter(Boolean);
+    adapters.push(
+      new XeroAdapter({
+        clientId: xeroClientId,
+        clientSecret: xeroClientSecret,
+        ...(xeroScopes.length > 0 ? { scopes: xeroScopes } : {}),
+      }),
+    );
   }
 
   const sageClientId = optionalEnv('SAGE_CLIENT_ID', '', env);
