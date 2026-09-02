@@ -27,6 +27,14 @@ export { SlackAdapter, slackDescriptor } from './adapters/slack.js';
 export { TelegramAdapter, telegramDescriptor } from './adapters/telegram.js';
 
 export {
+  REPLY_TICKET_TTL_SECONDS,
+  mintReplyTicket,
+  verifyReplyTicket,
+  type ReplyTarget,
+  type ReplyTicketVerification,
+} from './reply-ticket.js';
+
+export {
   buildChannelRegistry,
   describeChannels,
   resolveAllowedChannels,

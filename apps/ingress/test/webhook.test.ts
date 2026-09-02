@@ -15,13 +15,15 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createHmac } from 'node:crypto';
 import type { ChannelEndpoint } from '@bmscore/control-plane';
-import { buildChannelRegistry, resolveAllowedChannels } from '@bmscore/channels';
+import { buildChannelRegistry, resolveAllowedChannels, verifyReplyTicket } from '@bmscore/channels';
 import type { QueueMessage } from '@bmscore/events';
 import { createLogger } from '@bmscore/shared';
 import { buildApp } from '../src/app.js';
 import type { IngressContext } from '../src/context.js';
 
 const SECRET = 'meta-app-secret';
+/** The key ingress signs reply tickets with; egress verifies against the same one. */
+const TICKET_KEY = 'reply-ticket-key';
 
 const ENDPOINT: ChannelEndpoint = {
   endpoint_key: 'whatsapp:pn-1',
@@ -51,6 +53,7 @@ function context(overrides: Partial<IngressContext> = {}): IngressContext {
       },
     },
     limiter: { take: () => true },
+    replyTicketKey: TICKET_KEY,
     ...overrides,
   };
 }
@@ -165,6 +168,35 @@ describe('routing', () => {
       channelKey: 'chan_support',
       from: '27820001111',
     });
+  });
+
+  /**
+   * The attestation that makes `apps/egress` safe to expose.
+   *
+   * Ingress is the only component that can honestly say this number wrote in — it just
+   * verified the provider's signature over the body. The ticket it mints authorises a
+   * reply to that sender and nobody else, so a compromised worker cannot turn egress into
+   * a way of sending a tenant's data to an arbitrary phone number.
+   */
+  it('mints a reply ticket that authorises only the sender who wrote in', async () => {
+    const payload = body(ONE_MESSAGE);
+    await post(payload, { 'x-hub-signature-256': sign(payload) });
+
+    const message = queued[0]?.message as { replyTicket: string } | undefined;
+    expect(message?.replyTicket).toBeDefined();
+
+    const target = {
+      organisationId: 'org_1',
+      provider: 'whatsapp',
+      routeKey: 'pn-1',
+      to: '27820001111',
+    };
+    expect(verifyReplyTicket(message?.replyTicket ?? '', target, TICKET_KEY).ok).toBe(true);
+    // The point: it does not authorise anybody else.
+    expect(
+      verifyReplyTicket(message?.replyTicket ?? '', { ...target, to: '27999999999' }, TICKET_KEY)
+        .ok,
+    ).toBe(false);
   });
 
   /** Ordered per conversation, so a person's second message cannot be answered first. */

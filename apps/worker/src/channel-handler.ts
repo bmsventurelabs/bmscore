@@ -299,6 +299,7 @@ export async function handleChannelMessage(
     to: message.from,
     text: result.text,
     credential,
+    replyTicket: message.replyTicket,
     ...(message.providerThreadId ? { providerThreadId: message.providerThreadId } : {}),
   });
 

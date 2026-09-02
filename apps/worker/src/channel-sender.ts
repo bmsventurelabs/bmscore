@@ -25,6 +25,14 @@ export interface OutboundChannelMessage {
   providerThreadId?: string;
   /** The sealed access token, read from the tenant database. Opaque to this process. */
   credential: string;
+  /**
+   * The reply ticket that arrived with the inbound message.
+   *
+   * Carried through unchanged. This process cannot mint one — only `apps/ingress` can,
+   * and only for a sender whose message it verified — so a compromised worker cannot
+   * address a reply to anybody who did not write in first.
+   */
+  replyTicket: string;
 }
 
 export interface ChannelSenderClient {

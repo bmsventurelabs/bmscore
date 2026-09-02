@@ -517,6 +517,24 @@ export class SharedComputeStack extends Stack {
       pendingWindow: config.removalPolicy === RemovalPolicy.DESTROY ? Duration.days(7) : undefined,
     });
 
+    // The key `apps/ingress` signs reply tickets with and `apps/egress` verifies them
+    // against (`packages/channels/src/reply-ticket.ts`).
+    //
+    // Generated rather than placeholdered — unlike the connector app credentials, nothing
+    // outside this platform needs to know it, so there is nobody for an operator to fetch
+    // it from. `generateSecretString` means it exists and is strong from the first deploy.
+    //
+    // Injected into both task definitions through ECS `secrets`, so neither task carries a
+    // Secrets Manager grant for it: the *execution* role resolves it at task start, and
+    // the value never appears in a task definition that `ecs:DescribeTaskDefinition` can
+    // read.
+    const replyTicketSecret = new secretsmanager.Secret(this, 'ChannelReplyTicketKey', {
+      secretName: `bmscore/${config.stage}/channel/reply-ticket`,
+      description: 'HMAC key binding a channel reply to the sender who wrote in',
+      generateSecretString: { passwordLength: 48, excludePunctuation: true },
+      removalPolicy: config.removalPolicy,
+    });
+
     const connectorAppSecret = new secretsmanager.Secret(this, 'ConnectorAppSecret', {
       secretName: `bmscore/${config.stage}/connector-apps`,
       description:
@@ -576,6 +594,7 @@ export class SharedComputeStack extends Stack {
       // signing key not being a Lambda environment variable.
       secrets: {
         CONNECTOR_APP_CREDENTIALS: ecs.Secret.fromSecretsManager(connectorAppSecret),
+        CHANNEL_REPLY_TICKET_KEY: ecs.Secret.fromSecretsManager(replyTicketSecret),
       },
       healthCheck: {
         command: [
@@ -650,6 +669,12 @@ export class SharedComputeStack extends Stack {
         // tables this task cannot read.
         CONTROL_PLANE_TABLE_CHANNEL_ENDPOINTS: props.controlPlane.channelEndpoints.tableName,
         ...(config.channelAllowlist ? { CHANNEL_ALLOWLIST: config.channelAllowlist } : {}),
+      },
+      secrets: {
+        // The same key egress verifies with. One secret, two tasks, resolved by each
+        // task's execution role at start — so the signing key is in neither task
+        // definition and neither task role can read it from Secrets Manager.
+        CHANNEL_REPLY_TICKET_KEY: ecs.Secret.fromSecretsManager(replyTicketSecret),
       },
       healthCheck: {
         command: [

@@ -29,7 +29,7 @@ import {
   type ChannelAdapter,
 } from '@bmscore/channels';
 import type { QueueMessage } from '@bmscore/events';
-import { createLogger, isLocalMode, optionalEnv, type Logger } from '@bmscore/shared';
+import { createLogger, isLocalMode, optionalEnv, requireEnv, type Logger } from '@bmscore/shared';
 
 export interface SigningSecrets {
   /** The platform-level secret for a provider, or `undefined` when none is configured. */
@@ -51,6 +51,11 @@ export interface IngressContext {
   endpoints: EndpointLookup;
   queue: QueuePublisher;
   limiter: { take(key: string): boolean };
+  /**
+   * Signs reply tickets. Shared with `apps/egress`, injected into both task definitions
+   * from one secret at task start — so neither holds a Secrets Manager grant for it.
+   */
+  replyTicketKey: string;
 }
 
 /**
@@ -191,6 +196,10 @@ export function createContext(env: NodeJS.ProcessEnv = process.env): IngressCont
       resolveTableNames(env).channelEndpoints,
     ),
     queue: new SqsQueuePublisher(new SQSClient({ region }), queueUrl),
+    // Required, not optional. Without it every ticket would be signed with an empty key
+    // and egress would refuse every reply — a channel that receives and never answers,
+    // which is worse than one that refuses to start.
+    replyTicketKey: requireEnv('CHANNEL_REPLY_TICKET_KEY', env),
     limiter: new EndpointLimiter(
       Number(optionalEnv('CHANNEL_ENDPOINT_RATE_LIMIT', '600', env)),
       60_000,

@@ -769,6 +769,37 @@ back ciphertext the API stores in `core.channel_credentials`. The plaintext exis
 tier for the life of one request and is never written or logged: `app.ts` redacts
 `req.body` explicitly so that stays true even if body logging is switched on later.
 
+**A reply can only be sent to somebody who wrote in first (§2.29).**
+
+Egress accepts a reply addressed to any recipient from anything on `appSecurityGroup`,
+which without a control makes it a way _out_ of the platform: a compromised worker could
+pump a tenant's data to an attacker's phone number in four-kilobyte chunks, and nothing
+would object. The obvious fix — have egress check for a real conversation — needs a
+database, and giving it one to close this would trade a narrow hole for the much wider one
+this whole design exists to prevent.
+
+So the attestation travels with the message. `apps/ingress` is the only component that can
+honestly say a number wrote in, because it verified the provider's signature over that very
+body; it mints an HMAC ticket naming the sender, and egress verifies it against the
+recipient re-derived from the request. Changing the recipient invalidates the signature.
+
+The key is one secret injected into **both** task definitions by ECS at task start, so
+neither task holds a Secrets Manager grant for it and the value is in neither task
+definition.
+
+Three things it deliberately does not do, stated so nobody assumes otherwise:
+
+- **The reply text is not signed.** It is written by the agent on every turn, so binding it
+  would mean ingress predicting the answer. A compromised worker can still say the wrong
+  thing to a genuine customer — a far narrower channel than an arbitrary recipient, and the
+  per-organisation rate limit in egress is what keeps it a trickle.
+- **Tickets are not single-use.** Egress holds no state and so cannot remember a spent one.
+  The bound is the 24-hour expiry, chosen to match WhatsApp's own session window: outside it
+  a free-form reply is refused by Meta anyway, so the ticket dies exactly when the ability
+  to use it does.
+- **It does not authenticate the caller.** Egress still trusts anything on
+  `appSecurityGroup`; what changed is that trust no longer extends to choosing a recipient.
+
 **Egress has no database of any kind** — no tenant pool, no control-plane client, no
 registry lookup. That is not an omission to be filled in later. The argument that it is safe
 to give this process internet access rests entirely on it having nothing else, so anything
