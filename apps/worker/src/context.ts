@@ -17,6 +17,7 @@ import {
 } from '@bmscore/tenant-db';
 import { MetadataCache, RecordEngine, loadCollections } from '@bmscore/records';
 import { AgentFactory, ModelFactory } from '@bmscore/agents';
+import { HttpConnectorGateway } from '@bmscore/agents';
 import { ApprovalService, WorkflowRunner } from '@bmscore/workflows';
 import { InboxWorkflowNotifier, NotificationService } from '@bmscore/inbox';
 import {
@@ -28,6 +29,7 @@ import {
   type EventPublisher,
 } from '@bmscore/events';
 import { boundQueryable } from '@bmscore/records';
+import { HttpChannelSender, type ChannelSenderClient } from './channel-sender.js';
 import { createLogger, isLocalMode, optionalEnv, type Logger } from '@bmscore/shared';
 
 export interface WorkerContext {
@@ -37,6 +39,14 @@ export interface WorkerContext {
   recordEngine: RecordEngine;
   workflows: WorkflowRunner;
   approvals: ApprovalService;
+  /** Runs an agent turn for a channel message. The same factory the API streams from. */
+  agents: AgentFactory;
+  /**
+   * The route out for a channel reply, or `undefined` where no egress service is
+   * configured. A channel message then runs and is recorded but cannot be answered, which
+   * is logged as an error rather than silently swallowed.
+   */
+  channels?: ChannelSenderClient;
   publisher: EventPublisher;
   reconciler: OutboxReconciler;
   usageAggregator: UsageAggregator;
@@ -106,6 +116,8 @@ export function buildWorkerContext(env: NodeJS.ProcessEnv = process.env): Worker
     notifier: new InboxWorkflowNotifier({ connections, notifications, logger }),
   });
 
+  const channels = HttpChannelSender.fromEnv(env, logger);
+
   const agentFactory = new AgentFactory({
     connections,
     recordEngine,
@@ -114,6 +126,8 @@ export function buildWorkerContext(env: NodeJS.ProcessEnv = process.env): Worker
     logger,
     workflows,
     approvals,
+    // Absent unless EGRESS_BASE_URL is set. See the API's context for the reasoning.
+    connectors: HttpConnectorGateway.fromEnv(env, logger),
   });
   agentRunnerRef.current = agentFactory;
 
@@ -155,6 +169,8 @@ export function buildWorkerContext(env: NodeJS.ProcessEnv = process.env): Worker
     recordEngine,
     workflows,
     approvals,
+    agents: agentFactory,
+    ...(channels ? { channels } : {}),
     publisher,
     reconciler,
     usageAggregator,

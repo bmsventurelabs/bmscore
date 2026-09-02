@@ -90,7 +90,64 @@ export interface WorkflowResumeMessage extends QueueMessageBase {
   };
 }
 
-export type QueueMessage = RecordEventMessage | ScheduleFireMessage | WorkflowResumeMessage;
+/**
+ * One inbound message from a customer-facing channel (§2.29).
+ *
+ * ## On the existing FIFO queue, not a new one
+ *
+ * `messaging-stack.ts` gives email its own **standard** queue for three reasons, and all
+ * three point the other way here:
+ *
+ *   - Email has no ordering requirement. A conversation does: two messages from the same
+ *     person answered out of order is a visibly broken product.
+ *   - A FIFO queue delivers one message group at a time, so sharing it would serialise
+ *     email behind record events. Channel messages *want* that serialisation, per
+ *     conversation, which is exactly what `messageGroupId` below provides.
+ *   - Email's consumer is a Lambda outside the VPC and must fail independently of the
+ *     worker. A channel message's consumer **is** the worker: it runs a full agent turn,
+ *     against the tenant's database, using the same runtime resolution as a record event.
+ *
+ * The cost is stated once rather than discovered: `apps/worker/src/queue-consumer.ts`
+ * processes a batch sequentially, and an agent turn is slower than a trigger match. The
+ * load test measured backlog 0 at 60 events/min with the worker at 11% CPU, so there is
+ * no measured basis for a second queue — the tripwire is
+ * `ApproximateAgeOfOldestMessage`, and the cheap fix when it trips is grouping a batch by
+ * `MessageGroupId` and running groups concurrently, which FIFO permits and the current
+ * loop does not exploit.
+ *
+ * ## What it does not carry
+ *
+ * No `workspace_id`. `apps/ingress` has no tenant database and must not guess; the worker
+ * re-reads the channel row and takes the workspace from there. Nothing about the sender
+ * beyond the address needed to reply, and nothing that could be mistaken for an identity
+ * — the actor for everything downstream is the channel (§2.29).
+ */
+export interface ChannelMessage extends QueueMessageBase {
+  type: 'channel_message';
+  provider: string;
+  /** `core.channels.key` in the tenant database. The worker re-reads the row. */
+  channelKey: string;
+  /** The sender's provider-side address. Admission is decided in the tenant database. */
+  from: string;
+  text: string;
+  /**
+   * A SHA-256 of the provider's message id, hex-encoded.
+   *
+   * Hashed because FIFO caps a deduplication id at 128 characters and a provider id has
+   * no such bound — an RFC 5322 Message-ID routinely exceeds it, and a silently truncated
+   * dedup id collides across messages rather than failing. The real guard is
+   * `UNIQUE (channel_id, provider_message_id)` in the tenant database: the queue's dedup
+   * window is five minutes and Meta retries for about thirty.
+   */
+  providerMessageHash: string;
+  /** Kept unhashed for the uniqueness constraint and for tracing a message back. */
+  providerMessageId: string;
+  providerThreadId?: string;
+  sentAt?: number;
+}
+
+export type QueueMessage =
+  RecordEventMessage | ScheduleFireMessage | WorkflowResumeMessage | ChannelMessage;
 
 /**
  * FIFO grouping (plan.md lines 918-934, which asks for this to be validated rather than
@@ -121,6 +178,11 @@ export function messageGroupId(message: QueueMessage): string {
     case 'workflow_resume':
       // Ordered per run: two decisions on one run must not overtake each other.
       return `${message.tenantId}:run:${message.workflowRunId}`;
+    case 'channel_message':
+      // One conversation is one group: a person's second message must not be answered
+      // before their first. Scoped to the sender rather than the channel, so a busy
+      // public channel does not serialise every customer behind one slow agent turn.
+      return `${message.tenantId}:chan:${message.channelKey}:${message.from}`;
   }
 }
 
@@ -141,5 +203,9 @@ export function messageDeduplicationId(message: QueueMessage): string {
       return `${message.tenantId}:fire:${message.triggerId}:${message.scheduledTime}`;
     case 'workflow_resume':
       return `${message.tenantId}:resume:${message.workflowRunId}:${message.resume.status}`;
+    case 'channel_message':
+      // The hash, not the id: FIFO caps this at 128 characters and a provider message id
+      // has no such bound. See `ChannelMessage.providerMessageHash`.
+      return `${message.tenantId}:chan:${message.providerMessageHash}`;
   }
 }

@@ -2,7 +2,13 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { ApiRequestError, api, type PermissionGrantPayload } from '@/lib/server/api';
+import {
+  ApiRequestError,
+  api,
+  type ChannelPublishPreview,
+  type CreateChannelPayload,
+  type PermissionGrantPayload,
+} from '@/lib/server/api';
 import { resolveOrganisation } from '@/lib/server/organisation';
 
 function aiPath(workspaceKey: string, agentKey?: string): string {
@@ -182,4 +188,105 @@ export async function createThreadAction(
   } catch (error) {
     return describe(error, 'Could not start a conversation.');
   }
+}
+
+// ---------------------------------------------------------------------------
+// Channels (§2.29)
+// ---------------------------------------------------------------------------
+
+/**
+ * Creates a channel. It is **not** live yet: publishing is a second, deliberate step.
+ *
+ * That split is the whole point. Making a channel live means anyone who can reach the
+ * address can use everything the agent behind it can reach, and the person doing it should
+ * have to look at that list first.
+ */
+export async function createChannelAction(
+  workspaceKey: string,
+  input: CreateChannelPayload,
+): Promise<AgentState> {
+  const { session, selected } = await resolveOrganisation(aiPath(workspaceKey));
+
+  try {
+    await api.createChannel(session, selected.organisation_id, workspaceKey, input);
+  } catch (error) {
+    return describe(error, 'Could not create the channel.');
+  }
+
+  revalidatePath(aiPath(workspaceKey), 'layout');
+  return { ok: true };
+}
+
+/**
+ * Fetches what an admin must review before publishing.
+ *
+ * A server action rather than data loaded with the page, and the timing is the point: the
+ * fingerprint has to describe the grants as they are *now*, at the moment of asking. A
+ * value captured when the page rendered could be minutes stale, which is exactly the gap
+ * the gate exists to close.
+ */
+export async function channelPublishPreviewAction(
+  workspaceKey: string,
+  channelKey: string,
+): Promise<{ preview?: ChannelPublishPreview; error?: string }> {
+  const { session, selected } = await resolveOrganisation(aiPath(workspaceKey));
+
+  try {
+    return {
+      preview: await api.channelPublishPreview(
+        session,
+        selected.organisation_id,
+        workspaceKey,
+        channelKey,
+      ),
+    };
+  } catch (error) {
+    return describe(error, 'Could not read this agent\u2019s permissions.');
+  }
+}
+
+/**
+ * Makes a channel live, carrying the fingerprint of the grants that were shown.
+ *
+ * The API refuses a fingerprint that no longer matches the agent's current grants, so
+ * widening an agent between reading the preview and confirming it fails rather than
+ * silently going live with more reach than was reviewed.
+ */
+export async function publishChannelAction(
+  workspaceKey: string,
+  channelKey: string,
+  grantsFingerprint: string,
+): Promise<AgentState> {
+  const { session, selected } = await resolveOrganisation(aiPath(workspaceKey));
+
+  try {
+    await api.publishChannel(
+      session,
+      selected.organisation_id,
+      workspaceKey,
+      channelKey,
+      grantsFingerprint,
+    );
+  } catch (error) {
+    return describe(error, 'Could not publish the channel.');
+  }
+
+  revalidatePath(aiPath(workspaceKey), 'layout');
+  return { ok: true };
+}
+
+export async function deleteChannelAction(
+  workspaceKey: string,
+  channelKey: string,
+): Promise<AgentState> {
+  const { session, selected } = await resolveOrganisation(aiPath(workspaceKey));
+
+  try {
+    await api.deleteChannel(session, selected.organisation_id, workspaceKey, channelKey);
+  } catch (error) {
+    return describe(error, 'Could not remove the channel.');
+  }
+
+  revalidatePath(aiPath(workspaceKey), 'layout');
+  return { ok: true };
 }

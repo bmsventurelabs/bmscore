@@ -25,6 +25,7 @@ import {
 } from '@bmscore/tenant-db';
 import { MetadataCache, RecordEngine, SchemaManager } from '@bmscore/records';
 import { AgentFactory, AgentService, ModelFactory, ThreadService } from '@bmscore/agents';
+import { HttpConnectorGateway, type EgressClient } from '@bmscore/agents';
 import { ApprovalService, WorkflowRunner } from '@bmscore/workflows';
 import { InboxWorkflowNotifier, NotificationService } from '@bmscore/inbox';
 import {
@@ -72,6 +73,14 @@ export interface AppContext {
   agents: AgentService;
   threads: ThreadService;
   agentFactory: AgentFactory;
+  /**
+   * The route to `apps/egress`, or `undefined` where connectors are not enabled.
+   *
+   * `undefined` is a working deployment: the connector routes answer 503 with a message
+   * naming the missing configuration, and agents are offered no connector tools. This
+   * task has no internet access of its own and must never be given any (§2.28).
+   */
+  egress?: EgressClient;
   /** Phase 4 — events, workflows and approvals (plan.md §§20-22, §§30-36). */
   eventPublisher: EventPublisher;
   /**
@@ -231,6 +240,8 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
       notifier: new InboxWorkflowNotifier({ connections, notifications, logger }),
     });
 
+  const egress = HttpConnectorGateway.fromEnv(env, logger);
+
   const agentFactory =
     options.agentFactory ??
     new AgentFactory({
@@ -241,6 +252,10 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
       logger,
       workflows,
       approvals,
+      // Absent unless EGRESS_BASE_URL is set, which is the working state everywhere
+      // connectors are not enabled. An agent is then offered no connector tools rather
+      // than tools that cannot be served (§2.28).
+      connectors: egress,
     });
   agentRunnerRef.current = agentFactory;
   const scheduleManager = options.scheduleManager ?? buildScheduleManager(env, logger);
@@ -260,6 +275,7 @@ export async function buildContext(options: BuildContextOptions = {}): Promise<A
     agents,
     threads,
     agentFactory,
+    ...(egress ? { egress } : {}),
     eventPublisher,
     emailPublisher,
     workflows,

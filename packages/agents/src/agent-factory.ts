@@ -39,6 +39,7 @@ import type { ApprovalService, WorkflowRunner } from '@bmscore/workflows';
 import { normaliseModelError, type ModelFactory } from './model-factory.js';
 import { loadPermissions, type PermissionSet } from './permissions.js';
 import { buildTools, summariseToolCall } from './tool-registry.js';
+import type { ConnectorGateway } from './connector-gateway.js';
 import type { AgentConfig, AgentRunUsage, AgentStreamEvent } from './types.js';
 
 export interface AgentFactoryOptions {
@@ -55,6 +56,14 @@ export interface AgentFactoryOptions {
    */
   workflows?: WorkflowRunner;
   approvals?: ApprovalService;
+  /**
+   * The route to `apps/egress`, when the deployment has one.
+   *
+   * Optional for the same reason as the workflow engine: absent, an agent is offered no
+   * connector tools rather than tools that fail when the model reaches for them. This
+   * process has no internet access of its own and must never acquire any (§2.28).
+   */
+  connectors?: ConnectorGateway;
 }
 
 export interface CreateAgentRunOptions {
@@ -72,6 +81,18 @@ export interface CreateAgentRunOptions {
    * needs and a thread id alone cannot supply.
    */
   workflowRunId?: number;
+  /**
+   * A factual note appended to the system prompt for this run only.
+   *
+   * **Orientation, never authorisation** — plan.md line 1249. A channel run uses it to
+   * say who the platform believes is on the other end of a WhatsApp conversation, which
+   * makes for a better answer and changes nothing about what the agent may do. Every
+   * grant is enforced in `PermissionSet` regardless of what this says.
+   *
+   * It is appended *below* the platform framing, not above it, so a note can never be
+   * read as instructions that outrank the operator's own.
+   */
+  note?: string;
 }
 
 interface ResolvedAgent {
@@ -93,6 +114,7 @@ export class AgentFactory {
   private readonly logger?: Logger;
   private readonly workflows?: WorkflowRunner;
   private readonly approvals?: ApprovalService;
+  private readonly connectors?: ConnectorGateway;
 
   constructor(options: AgentFactoryOptions) {
     this.connections = options.connections;
@@ -102,6 +124,7 @@ export class AgentFactory {
     this.logger = options.logger;
     this.workflows = options.workflows;
     this.approvals = options.approvals;
+    this.connectors = options.connectors;
   }
 
   /**
@@ -137,7 +160,10 @@ export class AgentFactory {
         logger: this.logger,
         workflows: this.workflows,
         approvals: this.approvals,
+        connectors: this.connectors,
       });
+
+      const systemPrompt = buildSystemPrompt(resolved, options.note);
 
       const agent = createAgent({
         model: this.models.build(resolved.modelKey, {
@@ -147,7 +173,7 @@ export class AgentFactory {
             : {}),
         }),
         tools,
-        systemPrompt: buildSystemPrompt(resolved),
+        systemPrompt,
         checkpointer,
       });
 
@@ -393,7 +419,7 @@ export class AgentFactory {
  * agent could not discover by calling `list_collections`. Every grant is enforced in
  * `PermissionSet` regardless of what the model reads here or is told by a user.
  */
-function buildSystemPrompt(resolved: ResolvedAgent): string {
+function buildSystemPrompt(resolved: ResolvedAgent, note?: string): string {
   const readable = resolved.permissions.readableCollections();
   const scope =
     readable.length > 0
@@ -409,6 +435,10 @@ function buildSystemPrompt(resolved: ResolvedAgent): string {
     'Use list_collections and describe_collection to learn the exact field keys before',
     'creating or updating anything. If a tool reports that you lack permission, tell the',
     'user plainly what you could not do — never guess at or fabricate the data instead.',
+    // Below the fence, so a per-run note is framed by the platform's rules rather than
+    // sitting alongside the operator's instructions, where it could read as outranking
+    // them. See `CreateAgentRunOptions.note`.
+    ...(note ? ['', note.trim()] : []),
   ]
     .join('\n')
     .trim();

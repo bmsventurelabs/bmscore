@@ -1,0 +1,26 @@
+{
+  "name": "@bmscore/ingress",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --force",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.1116.0",
+    "@aws-sdk/client-sqs": "^3.1116.0",
+    "@bmscore/channels": "workspace:*",
+    "@bmscore/control-plane": "workspace:*",
+    "@bmscore/events": "workspace:*",
+    "@bmscore/shared": "workspace:*",
+    "fastify": "^5.12.1"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.12",
+    "vitest": "^4.1.11"
+  }
+}

@@ -12,8 +12,6 @@
  * exceptional one, and the guards are in the database (`workflow_runs.idempotency_key`,
  * the `status = 'waiting'` check before a resume) rather than in flow control here.
  */
-import type { ControlPlane } from '@bmscore/control-plane';
-import { resolveSystemTenantRuntime } from '@bmscore/tenant-runtime';
 import { resolveSystemScope } from '@bmscore/workspaces';
 import type { Actor } from '@bmscore/records';
 import { boundQueryable } from '@bmscore/records';
@@ -25,6 +23,8 @@ import type {
   WorkflowResumeMessage,
 } from '@bmscore/events';
 import type { WorkerContext } from './context.js';
+import { runtimeFor } from './runtime.js';
+import { handleChannelMessage } from './channel-handler.js';
 
 /** Work the platform initiates on its own behalf (plan.md §48 lists it as an actor). */
 const SYSTEM_ACTOR: Actor = { type: 'system', id: 'worker' };
@@ -37,7 +37,19 @@ export async function handleMessage(context: WorkerContext, message: QueueMessag
       return handleScheduleFire(context, message);
     case 'workflow_resume':
       return handleWorkflowResume(context, message);
+    case 'channel_message':
+      return handleChannelMessage(context, message);
+    default:
+      // Exhaustive by construction. `handleMessage` is `async`, so falling off the end
+      // would return `Promise<undefined>` — assignable to `Promise<void>` — and a new
+      // `QueueMessage` variant would be silently dropped rather than failing to compile.
+      // This makes the compiler name the variant nobody handled.
+      return assertNeverMessage(message);
   }
+}
+
+function assertNeverMessage(message: never): never {
+  throw new Error(`Unhandled queue message: ${JSON.stringify(message)}`);
 }
 
 /**
@@ -60,7 +72,13 @@ async function handleRecordEvent(
   const scope = await resolveSystemScope(db, runtime, message.payload.workspace_id);
   const { collection, record_id: recordId, fields } = message.payload;
 
-  const triggers = await findMatchingTriggers(db, scope.workspaceId, message.eventType, collection, fields ?? []);
+  const triggers = await findMatchingTriggers(
+    db,
+    scope.workspaceId,
+    message.eventType,
+    collection,
+    fields ?? [],
+  );
 
   for (const trigger of triggers) {
     const workflow = await context.connections.query<{ key: string }>(
@@ -209,8 +227,4 @@ async function handleWorkflowResume(
     decision: message.resume.status,
     status,
   });
-}
-
-function runtimeFor(controlPlane: ControlPlane, organisationId: string) {
-  return resolveSystemTenantRuntime(controlPlane, organisationId);
 }

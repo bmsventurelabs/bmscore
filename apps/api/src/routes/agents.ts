@@ -17,10 +17,13 @@ import {
   CreateAgentSchema,
   CreateThreadSchema,
   SendMessageSchema,
+  SetConnectorPermissionsSchema,
   SetPermissionsSchema,
+  SetWorkflowPermissionsSchema,
   UpdateAgentSchema,
   type AgentStreamEvent,
 } from '@bmscore/agents';
+import { describeDescriptors, CONNECTOR_DESCRIPTORS } from '@bmscore/connectors';
 import { isAppError } from '@bmscore/shared';
 import type { AppContext } from '../context.js';
 import { resolveWorkspace } from '../tenant-access.js';
@@ -164,6 +167,88 @@ export const agentRoutes = (context: AppContext): FastifyPluginAsync =>
       return { permissions };
     });
 
+    /**
+     * The workflow permission axis, which had no route until Stage 14.
+     *
+     * `setWorkflowPermissions` has existed since Phase 4 with a writer, a reader and an
+     * exported schema, and the only caller able to reach it was `TemplateInstaller`. So
+     * an agent could be granted the right to start a workflow — which can write anywhere
+     * that workflow reaches — by installing a template, and no administrator could then
+     * see the grant or revoke it. A complete backend that is half exposed is worse than
+     * an absent feature, because it looks like nothing is there.
+     */
+    fastify.put<{ Params: AgentParams }>(
+      `${base}/:agentKey/workflow-permissions`,
+      auth,
+      async (request) => {
+        const { scope, mutation } = await resolveWorkspace(
+          context,
+          request,
+          request.params.organisationId,
+          request.params.workspaceKey,
+          AGENT_ADMIN_ROLES,
+        );
+        const input = SetWorkflowPermissionsSchema.parse(request.body);
+        const workflows = await context.agents.setWorkflowPermissions(
+          scope,
+          request.params.agentKey,
+          input,
+          mutation,
+        );
+        return { workflows };
+      },
+    );
+
+    /**
+     * The connector permission axis (§2.28).
+     *
+     * Same bar as the other two: reaching a customer's accounting system is at least as
+     * consequential as reading a collection, and Stage 15 puts a stranger on WhatsApp in
+     * front of the same agent.
+     */
+    fastify.put<{ Params: AgentParams }>(
+      `${base}/:agentKey/connector-permissions`,
+      auth,
+      async (request) => {
+        const { scope, mutation } = await resolveWorkspace(
+          context,
+          request,
+          request.params.organisationId,
+          request.params.workspaceKey,
+          AGENT_ADMIN_ROLES,
+        );
+        const input = SetConnectorPermissionsSchema.parse(request.body);
+        const connectors = await context.agents.setConnectorPermissions(
+          scope,
+          request.params.agentKey,
+          input,
+          mutation,
+        );
+        return { connectors };
+      },
+    );
+
+    /**
+     * What the permission grid renders against: every connector operation the platform
+     * knows about, with its label, its action and the description the model is given.
+     *
+     * The compiled catalogue rather than a call to `apps/egress`. The grid must render
+     * when egress is unreachable, and — more to the point — the descriptors are the same
+     * data on both sides, so a round trip would buy a chance of disagreement and nothing
+     * else. Adapters, which hold client secrets, are never imported here; only
+     * descriptors are (`packages/connectors/src/descriptors.ts`).
+     */
+    fastify.get<{ Params: OrgParams }>(`${base}/connector-catalogue`, auth, async (request) => {
+      await resolveWorkspace(
+        context,
+        request,
+        request.params.organisationId,
+        request.params.workspaceKey,
+        AGENT_ADMIN_ROLES,
+      );
+      return { connectors: describeDescriptors(CONNECTOR_DESCRIPTORS) };
+    });
+
     // -----------------------------------------------------------------------
     // Threads
     // -----------------------------------------------------------------------
@@ -186,11 +271,11 @@ export const agentRoutes = (context: AppContext): FastifyPluginAsync =>
       auth,
       async (request, reply) => {
         const { scope } = await resolveWorkspace(
-        context,
-        request,
-        request.params.organisationId,
-        request.params.workspaceKey,
-      );
+          context,
+          request,
+          request.params.organisationId,
+          request.params.workspaceKey,
+        );
         const user = requireUser(request);
         const input = CreateThreadSchema.parse(request.body ?? {});
         const thread = await context.threads.createThread(

@@ -17,6 +17,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@bmscore/connectors": "workspace:*",
     "@bmscore/control-plane": "workspace:*",
     "@bmscore/records": "workspace:*",
     "@bmscore/shared": "workspace:*",

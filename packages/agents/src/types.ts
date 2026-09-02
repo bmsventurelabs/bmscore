@@ -57,10 +57,25 @@ export interface AgentSummary {
   updatedAt: string;
 }
 
+/**
+ * Everything about one agent, including **all three** permission axes.
+ *
+ * `workflows` was missing until Stage 14, and its absence was the visible half of a real
+ * defect: `core.agent_workflow_permissions` had a writer (`setWorkflowPermissions`), a
+ * reader (`loadPermissions`) and an exported schema, but no route and no field here — so
+ * the only thing that could grant a workflow was the template installer, and a grant it
+ * made could not be seen or revoked through the product. A grant nobody can look at is
+ * not a grant, it is a hole.
+ *
+ * `connectors` is new in Stage 14 and ships with its route from the first commit, for
+ * exactly that reason.
+ */
 export interface AgentDetail extends AgentSummary {
   draft: AgentVersion | null;
   published: AgentVersion | null;
   permissions: AgentCollectionPermission[];
+  workflows: AgentWorkflowPermission[];
+  connectors: AgentConnectorPermission[];
 }
 
 export interface AgentCollectionPermission {
@@ -78,6 +93,19 @@ export interface AgentWorkflowPermission {
   workflowKey: string;
   workflowName: string;
   canStart: boolean;
+}
+
+/**
+ * One granted connector operation.
+ *
+ * The grain is the operation, not the connector — see migration 0010. `action` is stored
+ * on the row rather than derived from the descriptor so that the record says what was
+ * approved when it was approved.
+ */
+export interface AgentConnectorPermission {
+  connectorKey: string;
+  operationKey: string;
+  action: 'read' | 'write';
 }
 
 // ---------------------------------------------------------------------------
@@ -158,6 +186,32 @@ export const SetWorkflowPermissionsSchema = z
   })
   .strict();
 export type SetWorkflowPermissionsInput = z.infer<typeof SetWorkflowPermissionsSchema>;
+
+/**
+ * One connector operation an agent may perform (§2.28, migration 0010).
+ *
+ * A pair rather than a connector plus a list of booleans, because the permission grid is
+ * a list of operations and a connector's operations are not a fixed set — a new one added
+ * to an adapter must start ungranted rather than inheriting a connector-level grant.
+ *
+ * `allow` mirrors `start` on the workflow schema: a `false` row is a revocation, which
+ * matters because the grid always posts its complete state.
+ */
+export const ConnectorPermissionGrantSchema = z
+  .object({
+    connector: z.string().min(1).max(64),
+    operation: z.string().min(1).max(64),
+    allow: z.boolean().default(false),
+  })
+  .strict();
+export type ConnectorPermissionGrantInput = z.infer<typeof ConnectorPermissionGrantSchema>;
+
+export const SetConnectorPermissionsSchema = z
+  .object({
+    grants: z.array(ConnectorPermissionGrantSchema).max(500),
+  })
+  .strict();
+export type SetConnectorPermissionsInput = z.infer<typeof SetConnectorPermissionsSchema>;
 
 // ---------------------------------------------------------------------------
 // Threads and runs

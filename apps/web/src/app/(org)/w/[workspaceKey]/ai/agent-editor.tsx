@@ -11,6 +11,8 @@ import { ToolbarButton } from '@/components/ui/toolbar-button';
 import type {
   AgentDetailView,
   AgentThreadView,
+  ChannelProviderView,
+  ChannelView,
   CollectionView,
   ModelOption,
 } from '@/lib/server/api';
@@ -57,6 +59,8 @@ export function AgentEditor({
   models,
   collections,
   threads,
+  channels,
+  channelProviders,
   canEdit,
 }: {
   workspaceKey: string;
@@ -64,6 +68,8 @@ export function AgentEditor({
   models: ModelOption[];
   collections: CollectionView[];
   threads: AgentThreadView[];
+  channels: ChannelView[];
+  channelProviders: ChannelProviderView[];
   canEdit: boolean;
 }) {
   const source = agent.draft ?? agent.published;
@@ -137,6 +143,8 @@ export function AgentEditor({
       agentKey={agent.key}
       collections={collections}
       permissions={agent.permissions}
+      channels={channels}
+      channelProviders={channelProviders}
     />
   );
 

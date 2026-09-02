@@ -5,18 +5,36 @@
  * isolation is enforced at the database and credential layer, not the network layer,
  * so a single well-segmented VPC is both sufficient and dramatically cheaper.
  *
- * Cost note: this stack deliberately provisions **no NAT Gateway**. A NAT Gateway bills
- * hourly whether or not traffic flows. Everything the tasks need — ECR, S3, Secrets
- * Manager, CloudWatch Logs, DynamoDB, Step Functions, Cognito, Bedrock — is reached
- * through VPC endpoints instead, which are also the more private path.
+ * ## Three subnet groups, and exactly one route to the internet
  *
- * Phase 3 was expected to end this: plan.md §4 named OpenRouter, which is on the public
- * internet and has no VPC endpoint, and A3.1 of the Phase 1 appendix budgeted for a NAT
- * Gateway here. Moving the AI provider to Amazon Bedrock removed the requirement
- * entirely — `bedrock-runtime` has an interface endpoint in af-south-1, and every model
- * in the allowlist is reachable through it via a `global.*` inference profile. The
- * zero-egress property is preserved: **nothing in the isolated subnets can reach the
- * public internet, and nothing needs to.**
+ * For most of this platform's life there was no NAT Gateway at all, and the reasoning
+ * was sound as far as it went: everything the tasks needed — ECR, S3, Secrets Manager,
+ * CloudWatch Logs, DynamoDB, Step Functions, Cognito, Bedrock, EventBridge Scheduler —
+ * has an interface or gateway endpoint, which is cheaper *and* more private than a NAT.
+ * Phase 3 was expected to end that (plan.md §4 named OpenRouter, which has no VPC
+ * endpoint) and did not: Bedrock's endpoint covers the whole model allowlist.
+ *
+ * §2.27 records what changed. Connectors and channels talk to Xero, Sage, Meta and
+ * Slack — none of which is an AWS service, and none of which can be reached by adding
+ * an endpoint. So there is now one NAT Gateway, and one subnet group routed to it.
+ *
+ * **A NAT grants egress to a subnet whose route table points at it, and to nothing
+ * else.** §2.15 previously claimed a NAT would give *every* isolated task general
+ * internet access as a side effect; that was a factual error about AWS routing, and it
+ * is corrected in decisions.md rather than quietly dropped. The `private` group's route
+ * table is untouched by `natGateways: 1` — CDK only wires NAT routes into
+ * `PRIVATE_WITH_EGRESS` subnets — which is precisely why this shape is safe.
+ *
+ * The property that replaces "there is no NAT" is stronger and is asserted by
+ * `infra/cdk/test/egress.test.ts`:
+ *
+ *   - no `PRIVATE_ISOLATED` subnet has a route to a NAT gateway or an internet gateway;
+ *   - the one task that *does* have egress, `apps/egress`, carries
+ *     `egressSecurityGroup`, which is absent from `tenantDbSecurityGroup`'s ingress
+ *     rules and therefore cannot open a socket to any tenant database.
+ *
+ * No process holds both general internet access and a route to tenant data. That is
+ * invariant 9, and it survives the NAT.
  */
 import { Stack, type StackProps } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
@@ -31,8 +49,14 @@ export interface NetworkStackProps extends StackProps {
 
 export class NetworkStack extends Stack {
   readonly vpc: ec2.Vpc;
-  /** Aurora clusters and ECS tasks live here; no route to the internet. */
+  /** Aurora clusters and most ECS tasks live here; no route to the internet. */
   readonly isolatedSubnets: ec2.SubnetSelection;
+  /**
+   * The one subnet group with a route to the NAT gateway, and therefore the only place
+   * a task can reach a third-party API. `apps/egress` is the only occupant, and
+   * `egress.test.ts` asserts that it stays that way.
+   */
+  readonly egressSubnets: ec2.SubnetSelection;
   /**
    * The ECS cluster and the two security groups live here rather than in
    * SharedCompute because both SharedCompute and TenantProvisioning need them. Owning
@@ -40,8 +64,17 @@ export class NetworkStack extends Stack {
    * points at Network, and Network points at nothing.
    */
   readonly ecsCluster: ecs.Cluster;
-  /** Applied to every application task: API, worker, provisioning task. */
+  /** Applied to every application task: API, web, worker, ingress, provisioning task. */
   readonly appSecurityGroup: ec2.SecurityGroup;
+  /**
+   * Applied to `apps/egress` and to nothing else.
+   *
+   * This group exists to be *absent* from `tenantDbSecurityGroup`'s ingress rules. Giving
+   * the egress service the obvious group would create one process holding both general
+   * internet access and a route to every tenant database — the exfiltration path
+   * invariant 9 exists to deny. See §2.28.
+   */
+  readonly egressSecurityGroup: ec2.SecurityGroup;
   /** Applied to every dynamically provisioned tenant Aurora cluster. */
   readonly tenantDbSecurityGroup: ec2.SecurityGroup;
   /**
@@ -61,7 +94,13 @@ export class NetworkStack extends Stack {
       // Two AZs is the minimum Aurora and the ALB require; a third adds cost without
       // changing Phase 1's availability story.
       maxAzs: 2,
-      natGateways: 0,
+      // One, not one per AZ. The second AZ's egress therefore crosses an AZ boundary,
+      // which at these volumes costs cents and halves the standing charge.
+      natGateways: 1,
+      // Appended, never reordered. CDK's `createSubnets` allocates group by group in
+      // array order, so adding a group at the end leaves every existing subnet's CIDR
+      // and logical id untouched — and a subnet replacement on a VPC holding live
+      // tenant Aurora clusters would be unrecoverable. `cdk diff` before deploying.
       subnetConfiguration: [
         {
           name: 'public',
@@ -73,12 +112,20 @@ export class NetworkStack extends Stack {
           subnetType: ec2.SubnetType.PRIVATE_ISOLATED,
           cidrMask: 22,
         },
+        {
+          // The NAT route lives here and only here. One /24 is 251 usable addresses,
+          // which is far more than a single small service will ever want.
+          name: 'egress',
+          subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS,
+          cidrMask: 24,
+        },
       ],
       enableDnsHostnames: true,
       enableDnsSupport: true,
     });
 
     this.isolatedSubnets = { subnetType: ec2.SubnetType.PRIVATE_ISOLATED };
+    this.egressSubnets = { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS };
 
     // Gateway endpoints are free and cover the two highest-volume services.
     this.vpc.addGatewayEndpoint('S3Endpoint', {
@@ -90,8 +137,14 @@ export class NetworkStack extends Stack {
       subnets: [this.isolatedSubnets],
     });
 
-    // Interface endpoints — these are what make a NAT Gateway unnecessary. ECR needs
-    // both the API and the Docker registry endpoint to pull an image.
+    // Interface endpoints — these are what keep the *isolated* subnets working without
+    // any internet route at all. ECR needs both the API and the Docker registry
+    // endpoint to pull an image.
+    //
+    // Deliberately created in the isolated subnets only. The egress subnets reach these
+    // same ENIs over the VPC-local route, and private DNS resolves there for them too,
+    // so duplicating every endpoint into a third subnet group would add an ENI per
+    // service per AZ and buy nothing.
     const interfaceEndpoints: Record<string, ec2.InterfaceVpcEndpointAwsService> = {
       EcrApi: ec2.InterfaceVpcEndpointAwsService.ECR,
       EcrDocker: ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER,
@@ -171,6 +224,25 @@ export class NetworkStack extends Stack {
       'Service-to-service traffic between bmscore application tasks',
     );
 
+    // The egress tier. Separate from `appSecurityGroup` on purpose, and the separation
+    // is the whole security argument for this design — see the header and §2.28.
+    this.egressSecurityGroup = new ec2.SecurityGroup(this, 'EgressSecurityGroup', {
+      vpc: this.vpc,
+      securityGroupName: `bmscore-${props.config.stage}-egress`,
+      description: 'bmscore egress service - internet access, no tenant database reach',
+      allowAllOutbound: true,
+    });
+
+    // Inbound to egress, which grants egress nothing: api and worker call it over Cloud
+    // Map, exactly as web calls api. The `appSecurityGroup` self-rule above does *not*
+    // cover this — that rule's source and destination are both the app group — so
+    // without this rule the egress service is unreachable.
+    this.egressSecurityGroup.addIngressRule(
+      this.appSecurityGroup,
+      ec2.Port.tcp(3000),
+      'Connector and channel calls from bmscore application tasks',
+    );
+
     this.tenantDbSecurityGroup = new ec2.SecurityGroup(this, 'TenantDbSecurityGroup', {
       vpc: this.vpc,
       securityGroupName: `bmscore-${props.config.stage}-tenant-db`,
@@ -181,6 +253,12 @@ export class NetworkStack extends Stack {
     // The only path to any tenant database is from an application task. Combined with
     // isolated subnets and no public accessibility, this satisfies "Databases remain
     // private" (plan.md line 2097).
+    //
+    // `egressSecurityGroup` is deliberately not listed, and adding it would be the
+    // single most damaging one-line change anyone could make to this file. Egress has a
+    // route to the internet; giving it a route to tenant data as well is the whole
+    // exfiltration path invariant 9 denies. `egress.test.ts` asserts this list is
+    // exactly `[appSecurityGroup]`.
     this.tenantDbSecurityGroup.addIngressRule(
       this.appSecurityGroup,
       ec2.Port.tcp(5432),

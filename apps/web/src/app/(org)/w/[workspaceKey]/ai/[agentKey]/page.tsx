@@ -34,6 +34,20 @@ export default async function AgentPage({
     api.listModels(session, organisationId, workspaceKey),
   ]);
 
+  // Channels and the provider catalogue. Both tolerate failure: a member without admin
+  // rights cannot list channels, and the rest of this screen is still worth rendering —
+  // the Channels tab then simply shows none, which is what that person can act on anyway.
+  const [channels, channelProviders] = await Promise.all([
+    api
+      .listChannels(session, organisationId, workspaceKey)
+      .then((result) => result.channels)
+      .catch(() => []),
+    api
+      .listChannelProviders(session)
+      .then((result) => result.providers)
+      .catch(() => []),
+  ]);
+
   // Threads are scoped to whoever created them, so this is the caller's own
   // conversations and nobody else's.
   let threads: AgentThreadView[];
@@ -52,6 +66,8 @@ export default async function AgentPage({
       models={models}
       collections={collections}
       threads={threads}
+      channels={channels}
+      channelProviders={channelProviders}
       canEdit={selected.role === 'owner' || selected.role === 'admin'}
     />
   );

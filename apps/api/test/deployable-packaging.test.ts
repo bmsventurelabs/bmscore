@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 const WORKSPACE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 /** Every app with a Dockerfile is shipped as its own image and must stand alone. */
-const DEPLOYABLE = ['api', 'web', 'worker', 'provisioning-task', 'email-sender'];
+const DEPLOYABLE = ['api', 'web', 'worker', 'provisioning-task', 'email-sender', 'egress'];
 
 function sourceFiles(dir: string): string[] {
   const found: string[] = [];

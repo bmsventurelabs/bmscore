@@ -13,10 +13,17 @@ import {
   Text,
   Textarea,
 } from '@chakra-ui/react';
-import { LuBookOpen, LuPlug } from 'react-icons/lu';
+import { LuBookOpen } from 'react-icons/lu';
 import { Checkbox } from '@/components/ui/checkbox';
-import type { AgentPermissionView, CollectionView, ModelOption } from '@/lib/server/api';
+import type {
+  AgentPermissionView,
+  ChannelProviderView,
+  ChannelView,
+  CollectionView,
+  ModelOption,
+} from '@/lib/server/api';
 import { AgentAccess } from './agent-access';
+import { AgentChannels } from './agent-channels';
 
 export const MAX_INSTRUCTIONS = 20_000;
 
@@ -46,10 +53,14 @@ export interface AgentDraft {
  *   Channels     — where can people reach it?
  *   Settings     — how should it behave?
  *
- * Two of those five have no backend at all, and they say so rather than listing providers
- * that cannot be connected. `empty-state.tsx` records why a stub that lies about its own
- * state is worse than an absent menu item; the same reasoning keeps them here, visible and
- * honest, rather than hidden so the shape of the product is a surprise later.
+ * **Knowledge** still has no backend at all, and says so rather than showing an empty list
+ * that implies documents could be added. `empty-state.tsx` records why a stub that lies
+ * about its own state is worse than an absent menu item; the same reasoning keeps it here,
+ * visible and honest, rather than hidden so the shape of the product is a surprise later.
+ *
+ * **Channels** stopped being one of those in Stage 15. It now creates real WhatsApp
+ * channels — and applies the same honesty rule one level down, naming Slack and Telegram
+ * as written-but-not-shipped rather than greying them out with no explanation.
  *
  * Instructions is first and dominant: it is the field that decides what the agent is, and
  * the one people come back to. Model and temperature are settings — they matter once.
@@ -63,6 +74,8 @@ export function AgentConfig({
   agentKey,
   collections,
   permissions,
+  channels,
+  channelProviders,
 }: {
   draft: AgentDraft;
   onChange: <K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) => void;
@@ -72,6 +85,8 @@ export function AgentConfig({
   agentKey: string;
   collections: CollectionView[];
   permissions: AgentPermissionView[];
+  channels: ChannelView[];
+  channelProviders: ChannelProviderView[];
 }) {
   return (
     <Tabs.Root
@@ -192,10 +207,13 @@ export function AgentConfig({
       </Tabs.Content>
 
       <Tabs.Content value="channels" flex="1" minH={0} overflowY="auto" p={0}>
-        <ComingSoon
-          icon={<LuPlug />}
-          title="Channels are not available yet"
-          description="The test chat beside this panel is currently the only way to reach an agent. There is no email, messaging or webhook delivery to configure."
+        <AgentChannels
+          workspaceKey={workspaceKey}
+          agentKey={agentKey}
+          channels={channels}
+          providers={channelProviders}
+          collections={collections}
+          canEdit={canEdit}
         />
       </Tabs.Content>
 

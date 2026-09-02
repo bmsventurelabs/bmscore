@@ -20,6 +20,7 @@ export interface ControlPlaneTables {
   tenantUsageDaily: string;
   templateInstallations: string;
   sharedClusters: string;
+  channelEndpoints: string;
 }
 
 export function resolveTableNames(env: NodeJS.ProcessEnv = process.env): ControlPlaneTables {
@@ -69,6 +70,11 @@ export function resolveTableNames(env: NodeJS.ProcessEnv = process.env): Control
     sharedClusters: optionalEnv(
       'CONTROL_PLANE_TABLE_SHARED_CLUSTERS',
       controlPlaneTableName(stage, 'shared-clusters'),
+      env,
+    ),
+    channelEndpoints: optionalEnv(
+      'CONTROL_PLANE_TABLE_CHANNEL_ENDPOINTS',
+      controlPlaneTableName(stage, 'channel-endpoints'),
       env,
     ),
   };
