@@ -38,6 +38,7 @@
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { messageDeduplicationId, messageGroupId, type ChannelMessage } from '@bmscore/events';
+import { mintReplyTicket } from '@bmscore/channels';
 import { createHash } from 'node:crypto';
 import type { IngressContext } from './context.js';
 
@@ -159,6 +160,19 @@ export function webhookRoutes(context: IngressContext) {
                 .digest('hex'),
               ...(message.providerThreadId ? { providerThreadId: message.providerThreadId } : {}),
               ...(message.sentAt === undefined ? {} : { sentAt: message.sentAt }),
+              // Minted here because here is the only place that *knows*: the provider's
+              // signature over this body was verified a few lines up, so this number
+              // demonstrably wrote in. Egress verifies the ticket and will not send to a
+              // recipient it does not name.
+              replyTicket: mintReplyTicket(
+                {
+                  organisationId: endpoint.organisation_id,
+                  provider: adapter.descriptor.key,
+                  routeKey,
+                  to: message.from,
+                },
+                context.replyTicketKey,
+              ),
             };
 
             await context.queue.send(

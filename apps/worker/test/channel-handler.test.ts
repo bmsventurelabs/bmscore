@@ -77,6 +77,10 @@ function inbound(overrides: Partial<ChannelMessage> = {}): ChannelMessage {
     text: 'Is invoice INV-1 paid?',
     providerMessageId: `wamid.${Math.random().toString(36).slice(2)}`,
     providerMessageHash: 'hash',
+    // Minted by ingress and carried through unchanged. The worker cannot forge one, which
+    // is what stops a compromised worker addressing a reply to anybody who did not write
+    // in first.
+    replyTicket: 'ticket-from-ingress',
     ...overrides,
   };
 }
@@ -189,6 +193,7 @@ describe('a message from an enrolled contact', () => {
         text: 'Your invoice is paid.',
         // Ciphertext, carried through. This process cannot read it.
         credential: Buffer.from('sealed-token').toString('base64'),
+        replyTicket: 'ticket-from-ingress',
       }),
     ]);
   });

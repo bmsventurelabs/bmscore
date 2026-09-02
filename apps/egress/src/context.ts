@@ -17,7 +17,7 @@ import {
   resolveAllowedConnectors,
   type ConnectorAdapter,
 } from '@bmscore/connectors';
-import { createLogger, isLocalMode, optionalEnv, type Logger } from '@bmscore/shared';
+import { createLogger, isLocalMode, optionalEnv, requireEnv, type Logger } from '@bmscore/shared';
 import {
   KmsCredentialCipher,
   LocalCredentialCipher,
@@ -33,6 +33,45 @@ export interface EgressContext {
    * transform a blob it is handed and has no way to find one (§2.28).
    */
   credentials: CredentialCipher;
+  /**
+   * Verifies reply tickets. The same key `apps/ingress` signs with, injected into both
+   * task definitions from one secret at task start — so neither holds a Secrets Manager
+   * grant for it, and neither can be given one by accident.
+   */
+  replyTicketKey: string;
+  /** Per-organisation ceiling on outbound messages. See `channel-routes.ts`. */
+  outboundLimiter: { take(key: string): boolean };
+}
+
+/**
+ * A fixed-window limiter, per organisation.
+ *
+ * Same shape and same trade as `apps/api`'s (§2.23): the counters live in this task's
+ * memory, so a tenant's real ceiling is task-count times the number. Stated rather than
+ * hidden. This is a backstop against a compromised caller draining data through a genuine
+ * conversation, not a product quota — the per-sender limit that shapes normal use lives in
+ * the worker, against the tenant's own database, where it can be exact.
+ */
+class OutboundLimiter {
+  private readonly buckets = new Map<string, { count: number; resetAt: number }>();
+
+  constructor(
+    private readonly limit: number,
+    private readonly windowMs: number,
+  ) {}
+
+  take(key: string): boolean {
+    const now = Date.now();
+    const bucket = this.buckets.get(key);
+    if (!bucket || bucket.resetAt <= now) {
+      if (this.buckets.size > 10_000) this.buckets.clear();
+      this.buckets.set(key, { count: 1, resetAt: now + this.windowMs });
+      return true;
+    }
+    if (bucket.count >= this.limit) return false;
+    bucket.count += 1;
+    return true;
+  }
 }
 
 /**
@@ -133,5 +172,13 @@ export function createContext(rawEnv: NodeJS.ProcessEnv = process.env): EgressCo
     credentials: isLocalMode(env)
       ? new LocalCredentialCipher(env)
       : KmsCredentialCipher.fromEnv(env, logger),
+    // Required. An empty key would make `verifyReplyTicket` refuse everything, which is
+    // the safe direction but presents as "the channel never answers" — so it fails at
+    // boot instead, where the cause is legible.
+    replyTicketKey: requireEnv('CHANNEL_REPLY_TICKET_KEY', env),
+    outboundLimiter: new OutboundLimiter(
+      Number(optionalEnv('CHANNEL_OUTBOUND_RATE_LIMIT', '120', env)),
+      60_000,
+    ),
   };
 }

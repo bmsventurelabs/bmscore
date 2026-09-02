@@ -16,7 +16,12 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ChannelError, WhatsAppSender, type ChannelSender } from '@bmscore/channels';
+import {
+  ChannelError,
+  WhatsAppSender,
+  verifyReplyTicket,
+  type ChannelSender,
+} from '@bmscore/channels';
 import type { EgressContext } from './context.js';
 
 const CredentialSchema = z.object({
@@ -41,6 +46,16 @@ const SendSchema = z.object({
    * blob was sealed against.
    */
   credential: z.string().min(1).max(8192),
+  /**
+   * A signed permission to reply to exactly this recipient, minted by `apps/ingress` when
+   * it verified the provider's signature over the inbound message.
+   *
+   * Without it this route is a way *out* of the platform: anything on `appSecurityGroup`
+   * could ask egress to send four kilobytes to any phone number on earth, which makes a
+   * compromised worker an exfiltration channel. The ticket narrows that to people who
+   * demonstrably wrote in first.
+   */
+  replyTicket: z.string().min(1).max(512),
 });
 
 /** Senders live here and nowhere else: they need a route out, and only this service has one. */
@@ -105,6 +120,42 @@ export function channelSendRoutes(context: EgressContext) {
 
     fastify.post('/channels/send', async (request, reply) => {
       const input = SendSchema.parse(request.body);
+
+      // Before anything else, and before a credential is opened: this is the check that
+      // stops this route being a way out of the platform.
+      const ticket = verifyReplyTicket(
+        input.replyTicket,
+        {
+          organisationId: input.organisationId,
+          provider: input.provider,
+          routeKey: input.routeKey,
+          // Re-derived from *this* request, so changing the recipient invalidates the
+          // signature. That is the whole mechanism.
+          to: input.to,
+        },
+        context.replyTicketKey,
+      );
+      if (!ticket.ok) {
+        context.logger.warn('reply refused', {
+          provider: input.provider,
+          organisationId: input.organisationId,
+          reason: ticket.reason,
+        });
+        return reply
+          .status(403)
+          .send({ error: { message: 'Not authorised to reply to that recipient.' } });
+      }
+
+      // A ceiling on how much can leave per organisation, whatever the reason. The ticket
+      // bounds *who* may be written to; this bounds *how much*. A compromised worker
+      // replying inside a genuine conversation is the residual channel, and this keeps it
+      // a trickle rather than a pipe.
+      if (!context.outboundLimiter.take(input.organisationId)) {
+        context.logger.warn('outbound rate limit reached', {
+          organisationId: input.organisationId,
+        });
+        return reply.status(429).send({ error: { message: 'Too many outbound messages.' } });
+      }
 
       const sender = SENDERS[input.provider];
       if (!sender) {

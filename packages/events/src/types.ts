@@ -144,6 +144,15 @@ export interface ChannelMessage extends QueueMessageBase {
   providerMessageId: string;
   providerThreadId?: string;
   sentAt?: number;
+  /**
+   * A signed permission to reply to this sender, minted by `apps/ingress`.
+   *
+   * Ingress is the only component that can attest a number really wrote in — it verified
+   * the provider's signature over this very message. The worker cannot forge one, so a
+   * compromised worker cannot use `apps/egress` to send data to an arbitrary phone
+   * number. See `packages/channels/src/reply-ticket.ts`.
+   */
+  replyTicket: string;
 }
 
 export type QueueMessage =
