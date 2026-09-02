@@ -19,29 +19,37 @@ routing. Inside a tenant, a _workspace_ divides that database into departments �
 authorisation boundary, not a second isolation one.**
 
 ```text
-                        CloudFront
-                             │
-                            ALB
-                 ┌───────────┴───────────┐
-          Next.js web                Fastify API ──────┐
-          (Fargate)                   (Fargate)        │
-                                                       │  outbox → SQS FIFO
-                                          Worker ◄─────┘
+                              CloudFront
+                                   │
+                                  ALB
+              ┌────────────────────┼────────────────────┐
+        Next.js web           Fastify API          Ingress  /webhooks/*
+         (Fargate)             (Fargate) ─────┐    (Fargate, isolated)
+                                              │              │
+                               outbox → SQS FIFO ◄───────────┘
+                                              │
+                                          Worker
                                          (Fargate)
-                                              │
-                                       TenantRuntime
-                                              │
-                                 Tenant Registry (DynamoDB)
-                                              │
-                    ┌─────────────────────────┼─────────────────────────┐
-              Organisation A            Organisation B            Organisation C
-          Aurora cluster + bucket   Aurora cluster + bucket   ┐
-                                                              ├─ shared Aurora cluster,
-                                                              ┘  one database each
+                                    │              │
+                             TenantRuntime      Egress ──────► Xero · Meta · MCP
+                                    │        (Fargate, the only NAT route)
+                      Tenant Registry (DynamoDB)
+                                    │
+        ┌───────────────────────────┼───────────────────────────┐
+   Organisation A            Organisation B              Organisation C
+Aurora cluster + bucket  Aurora cluster + bucket   ┐
+                                                   ├─ shared Aurora cluster,
+                                                   ┘  one database each
 ```
 
-Three services, one of each kind, serving every tenant. No per-tenant deployment exists
-anywhere in the system — that is the property the whole design is organised around, and
+Note what the diagram does _not_ connect: `Egress` has no line to the tenant registry or to
+any Aurora cluster, and `Ingress` has none either. Both absences are enforced by security
+groups and IAM rather than by convention (§2.28).
+
+Five services, one of each kind, serving every tenant — the three above plus `ingress`,
+which receives messaging webhooks in the isolated subnets, and `egress`, which is the only
+task with a route out (§2.27, §2.28). No per-tenant deployment exists anywhere in the
+system — that is the property the whole design is organised around, and
 acceptance criterion 25 is checked by comparing ECS deployment ids before and after a run
 that creates collections, agents and workflows.
 
@@ -209,23 +217,34 @@ ControlPlane ─┬─> Notifications ──> Auth   (the email tables, the cust
 Messaging ────┘                            (and the users table, for PostConfirmation)
 ```
 
-| Stack                  | Holds                                                                                                                                           |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Network**            | VPC, isolated subnets, security groups, **and the ECS cluster**                                                                                 |
-| **ControlPlane**       | Eight DynamoDB tables: organisations, memberships, users, tenant registry, provisioning jobs, usage, template installations, shared clusters    |
-| **Auth**               | Cognito user pool and client, and the non-VPC PostConfirmation trigger that projects each new account into `users`                              |
-| **Messaging**          | The FIFO workflow queue and the standard notifications queue, both DLQs, the EventBridge schedule group and the role schedules assume           |
-| **Notifications**      | Outbound email: one image, three non-VPC Lambdas (queue consumer, Cognito custom sender, delivery webhook), the provider secret and the KMS key |
-| **TenantProvisioning** | Three Step Functions state machines — provision, install template, upgrade shared→dedicated — and the one-shot ECS task they run                |
-| **SharedCompute**      | ALB, CloudFront, the three Fargate services and their autoscaling                                                                               |
-| **Observability**      | Two dashboards, sixteen alarms, one SNS topic                                                                                                   |
+| Stack                  | Holds                                                                                                                                                                                                              |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Network**            | VPC, isolated subnets, **one egress subnet group and one NAT gateway**, security groups, and the ECS cluster                                                                                                       |
+| **ControlPlane**       | Thirteen DynamoDB tables: organisations, memberships, users, invitations, API keys, tenant registry, provisioning jobs, usage, template installations, shared clusters, the two email tables and channel endpoints |
+| **Auth**               | Cognito user pool and client, and the non-VPC PostConfirmation trigger that projects each new account into `users`                                                                                                 |
+| **Messaging**          | The FIFO workflow queue and the standard notifications queue, both DLQs, the EventBridge schedule group and the role schedules assume                                                                              |
+| **Notifications**      | Outbound email: one image, three non-VPC Lambdas (queue consumer, Cognito custom sender, delivery webhook), the provider secret and the KMS key                                                                    |
+| **TenantProvisioning** | Three Step Functions state machines — provision, install template, upgrade shared→dedicated — and the one-shot ECS task they run                                                                                   |
+| **SharedCompute**      | ALB, CloudFront, **five** Fargate services and their autoscaling                                                                                                                                                   |
+| **Observability**      | Two dashboards, sixteen alarms, one SNS topic                                                                                                                                                                      |
 
-**Notifications is the one stack with internet egress, and it has no VPC attachment.**
-Every other compute in the platform runs `PRIVATE_ISOLATED` behind `natGateways: 0` and
-reaches AWS services through interface endpoints. Email cannot work that way — Resend is
-not an AWS service — so the boundary is a queue: a VPC task publishes, and a Lambda
-_outside_ the VPC consumes and sends. Invariant 9 survives because that Lambda has no
-route **into** the VPC either.
+**Two things in this platform can reach the internet, and neither can reach tenant data.**
+
+The first is **Notifications**, which has no VPC attachment at all. Email cannot go through
+an interface endpoint — Resend is not an AWS service — so the boundary is a queue: a VPC
+task publishes, and a Lambda _outside_ the VPC consumes and sends. Invariant 9 survives
+because that Lambda has no route **into** the VPC either.
+
+The second is **`apps/egress`**, added in Stage 14 for connectors and channels (§2.27).
+Xero and Meta have no interface endpoints and no queue reaches them, so there is now one
+NAT gateway and one `PRIVATE_WITH_EGRESS` subnet group with that one service in it. Every
+other compute still runs `PRIVATE_ISOLATED` with no internet route at all — appending a
+subnet group does not change the existing route tables, because CDK wires NAT routes only
+into `PRIVATE_WITH_EGRESS` subnets.
+
+What keeps invariant 9 true is that `apps/egress` carries `egressSecurityGroup`, which is
+absent from `tenantDbSecurityGroup`'s ingress rules, and holds no database client of any
+kind. `infra/cdk/test/egress.test.ts` asserts that at synth time. See §2.28.
 
 The ECS cluster lives in **Network** rather than SharedCompute on purpose: tenant
 provisioning needs to run a task, and SharedCompute needs the provisioning state machine's

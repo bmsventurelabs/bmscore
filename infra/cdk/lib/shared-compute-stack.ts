@@ -5,6 +5,12 @@
  * service, one API service, one worker fleet serving every organisation
  * (plan.md line 89, "Do not create separate API/worker deployments per tenant").
  * Tenancy is resolved per request by TenantRuntime, not by routing.
+ *
+ * Five services now, not three. `apps/egress` (§2.27, §2.28) is the only one placed in
+ * the egress subnets and the only one carrying `egressSecurityGroup` — that placement
+ * and that group are what keep internet access and tenant-database reach in different
+ * processes. `apps/ingress` receives webhooks and stays isolated, because receiving
+ * needs no egress. `infra/cdk/test/egress.test.ts` asserts both.
  */
 import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
@@ -16,6 +22,7 @@ import * as appscaling from 'aws-cdk-lib/aws-applicationautoscaling';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as servicediscovery from 'aws-cdk-lib/aws-servicediscovery';
 import type * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import type { Construct } from 'constructs';
@@ -30,6 +37,10 @@ export interface SharedComputeStackProps extends StackProps {
   cluster: ecs.ICluster;
   appSecurityGroup: ec2.ISecurityGroup;
   albSecurityGroup: ec2.ISecurityGroup;
+  /** Absent from `tenantDbSecurityGroup`'s ingress rules, and that is the point (§2.28). */
+  egressSecurityGroup: ec2.ISecurityGroup;
+  /** The one subnet group with a NAT route. Only `apps/egress` belongs here. */
+  egressSubnets: ec2.SubnetSelection;
   controlPlane: ControlPlaneStack;
   auth: AuthStack;
   messaging: MessagingStack;
@@ -39,6 +50,8 @@ export interface SharedComputeStackProps extends StackProps {
   apiImage: ecs.ContainerImage;
   webImage: ecs.ContainerImage;
   workerImage: ecs.ContainerImage;
+  egressImage: ecs.ContainerImage;
+  ingressImage: ecs.ContainerImage;
 }
 
 /**
@@ -68,6 +81,19 @@ const SIZING = {
   apiMinTasks: 2,
   workerMinTasks: 2,
   webMinTasks: 2,
+  /**
+   * Egress carries no state and does no work of its own — it is an HTTP shim in front
+   * of other people's APIs — so two is redundancy, not capacity.
+   */
+  egressMinTasks: 2,
+  /**
+   * Two, and the reason is Slack rather than load.
+   *
+   * A provider that fails to get a 200 in three seconds retries and then disables the
+   * endpoint — for every tenant on it. A single task means a deployment or a crash is a
+   * window in which that can happen.
+   */
+  ingressMinTasks: 2,
 
   /**
    * Ceilings, not targets. 10x the agreed target is ~400 req/s, which needs 3-4 tasks
@@ -77,6 +103,8 @@ const SIZING = {
   apiMaxTasks: 6,
   workerMaxTasks: 4,
   webMaxTasks: 4,
+  egressMaxTasks: 4,
+  ingressMaxTasks: 6,
 
   /**
    * Scale out at 60% CPU. The knee sat between 47% and 77% CPU, so 60% is inside the
@@ -109,6 +137,8 @@ const SIZING = {
   apiMemoryMiB: 1024,
   workerMemoryMiB: 512,
   webMemoryMiB: 512,
+  egressMemoryMiB: 512,
+  ingressMemoryMiB: 512,
 
   /**
    * CPU unchanged at 512 (0.5 vCPU) for the API. It *is* the constraint, so the
@@ -119,6 +149,8 @@ const SIZING = {
   apiCpu: 512,
   workerCpu: 256,
   webCpu: 256,
+  egressCpu: 256,
+  ingressCpu: 256,
 } as const;
 
 /**
@@ -163,10 +195,21 @@ export const GRANTED_CONTROL_PLANE_TABLES = [
  *
  * Stage 4's settings UI will want to *edit* `email-templates`, and that is when the
  * entry moves — with a route to justify it.
+ *
+ * `channel-endpoints` is here for a different reason, and it is the interesting one. Two
+ * things need it and neither wants the blanket grant: `apps/ingress` reads exactly this
+ * one table and nothing else, and the API writes it when a channel is published. Both are
+ * granted explicitly below — the pattern `TenantProvisioningStack` uses, where naming the
+ * three tables a role may touch is the whole point.
+ *
+ * Putting it in `GRANTED_CONTROL_PLANE_TABLES` would have been one line and would have
+ * given the web tier and the provisioning task read-write access to the map of every
+ * customer-facing address on the platform, for no reason at all.
  */
 export const UNGRANTED_CONTROL_PLANE_TABLES = [
   'emailTemplates',
   'emailLog',
+  'channelEndpoints',
 ] as const satisfies readonly ControlPlaneTableName[];
 
 /**
@@ -207,6 +250,8 @@ export class SharedComputeStack extends Stack {
   readonly apiService: ecs.FargateService;
   readonly webService: ecs.FargateService;
   readonly workerService: ecs.FargateService;
+  readonly egressService: ecs.FargateService;
+  readonly ingressService: ecs.FargateService;
   readonly apiTargetGroup: elbv2.ApplicationTargetGroup;
   readonly webTargetGroup: elbv2.ApplicationTargetGroup;
 
@@ -229,6 +274,12 @@ export class SharedComputeStack extends Stack {
       LOG_LEVEL: config.isEphemeral ? 'debug' : 'info',
       ...props.controlPlane.tableEnvironment,
     };
+
+    // Cloud Map, for the same reason web reaches api that way: the ALB is
+    // internet-facing and these tasks have no route to it. A literal rather than a
+    // token because the namespace name is `config.stage`, known at synth time — which
+    // also keeps SharedCompute from taking a construct dependency on its own service.
+    const egressBaseUrl = `http://egress.bmscore-${config.stage}.local:3000`;
 
     // -----------------------------------------------------------------
     // API service
@@ -255,6 +306,11 @@ export class SharedComputeStack extends Stack {
         TEMPLATE_INSTALL_STATE_MACHINE_ARN: props.templateInstallStateMachine.stateMachineArn,
         WORKFLOW_QUEUE_URL: props.messaging.workflowQueue.queueUrl,
         WORKFLOW_QUEUE_ARN: props.messaging.workflowQueue.queueArn,
+        // Connectors, channels and MCP all leave through here. Its presence is also
+        // what makes the connector tool appear in an agent's tool list at all — a
+        // deployment without it offers the agent fewer tools rather than a tool that
+        // fails when the model reaches for it (`tool-registry.ts`).
+        EGRESS_BASE_URL: egressBaseUrl,
         // Invitations are the first thing in the API that causes an email. The task
         // publishes and forgets — it has no egress and cannot reach a mail provider,
         // which is the whole point of the queue (§2.15).
@@ -387,6 +443,13 @@ export class SharedComputeStack extends Stack {
         ...baseEnvironment,
         PORT: '3001',
         WORKFLOW_QUEUE_URL: props.messaging.workflowQueue.queueUrl,
+        EGRESS_BASE_URL: egressBaseUrl,
+        ...(config.bedrockAllowedModels
+          ? { BEDROCK_ALLOWED_MODELS: config.bedrockAllowedModels }
+          : {}),
+        ...(config.bedrockDefaultModel
+          ? { BEDROCK_DEFAULT_MODEL: config.bedrockDefaultModel }
+          : {}),
       },
     });
 
@@ -409,6 +472,201 @@ export class SharedComputeStack extends Stack {
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
       securityGroups: [props.appSecurityGroup],
       minHealthyPercent: 0,
+      circuitBreaker: { rollback: true },
+    });
+
+    // -----------------------------------------------------------------
+    // Connector application credentials
+    // -----------------------------------------------------------------
+    //
+    // The OAuth *app* credentials — a Xero client id and secret, a Sage client id and
+    // secret. Per deployment, not per tenant: they identify bmscore to the provider, and
+    // every organisation's connection is authorised against the same app.
+    //
+    // Deliberately distinct from `bmscore/<stage>/connector/<organisationId>/<provider>`,
+    // which holds a *tenant's* access and refresh tokens and is written by egress at run
+    // time. This one is written by an operator and only read.
+    //
+    // Created holding placeholders and filled in afterwards, exactly as
+    // `NotificationsStack` does with the Resend key: a Xero client secret cannot be
+    // minted by CloudFormation, so the alternative is a stack that will not deploy until
+    // somebody has a developer account. An unfilled secret leaves the adapter unbuilt,
+    // and `resolveAllowedConnectors` then fails the deployment *loudly* if the allowlist
+    // names it — which is the right failure, and far better than a connector that
+    // silently 401s on an agent's first question.
+    //
+    // Injected whole rather than field by field, so adding a provider is an adapter file,
+    // an allowlist entry and a key in this secret — with no CDK change.
+    const connectorAppSecret = new secretsmanager.Secret(this, 'ConnectorAppSecret', {
+      secretName: `bmscore/${config.stage}/connector-apps`,
+      description:
+        'OAuth client id and secret per connector provider, e.g. ' +
+        '{"XERO_CLIENT_ID":"...","XERO_CLIENT_SECRET":"..."}',
+      secretObjectValue: {},
+      removalPolicy: config.removalPolicy,
+    });
+
+    // -----------------------------------------------------------------
+    // Egress service — the only task in this platform with a route to the internet.
+    // -----------------------------------------------------------------
+    //
+    // Three things about this block are load-bearing, and all three are easy to undo by
+    // accident:
+    //
+    //   1. `securityGroups: [props.egressSecurityGroup]`, never `appSecurityGroup`.
+    //      The app group may reach every tenant Aurora cluster on 5432. A process
+    //      holding that *and* general internet access is the exfiltration path
+    //      invariant 9 denies. This is the reason the group exists.
+    //   2. `vpcSubnets: props.egressSubnets`. It is the only service placed there.
+    //   3. No `grantControlPlaneAccess`, and no tenant secret prefix. Egress is
+    //      stateless: the caller supplies organisation, operation and arguments, and
+    //      egress resolves one connector credential and makes one call. It cannot read
+    //      the tenant registry, so it cannot discover a database to reach even if
+    //      something later gave it a route.
+    const egressTaskDef = new ecs.FargateTaskDefinition(this, 'EgressTaskDef', {
+      family: `bmscore-${config.stage}-egress`,
+      cpu: SIZING.egressCpu,
+      memoryLimitMiB: SIZING.egressMemoryMiB,
+      runtimePlatform: {
+        cpuArchitecture: ecs.CpuArchitecture.ARM64,
+        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+      },
+    });
+
+    egressTaskDef.addContainer('egress', {
+      image: props.egressImage,
+      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'egress', logGroup: logGroup('Egress') }),
+      portMappings: [{ containerPort: 3000, protocol: ecs.Protocol.TCP }],
+      environment: {
+        BMSCORE_STAGE: config.stage,
+        BMSCORE_RUNTIME_MODE: 'aws',
+        AWS_REGION: config.region,
+        NODE_ENV: 'production',
+        LOG_LEVEL: config.isEphemeral ? 'debug' : 'info',
+        PORT: '3000',
+        // Deliberately *not* `...baseEnvironment`: that spreads every control-plane
+        // table name. Egress is granted none of them, and handing it the names invites
+        // somebody to add the grant to make an experiment work.
+        ...(config.connectorAllowlist ? { CONNECTOR_ALLOWLIST: config.connectorAllowlist } : {}),
+      },
+      // ECS resolves this at task start and hands it to the process as one variable, so
+      // the client secret is never in the task definition — which is readable by anyone
+      // holding `ecs:DescribeTaskDefinition`. Same reasoning as the email webhook's
+      // signing key not being a Lambda environment variable.
+      secrets: {
+        CONNECTOR_APP_CREDENTIALS: ecs.Secret.fromSecretsManager(connectorAppSecret),
+      },
+      healthCheck: {
+        command: [
+          'CMD-SHELL',
+          'node -e "fetch(\'http://127.0.0.1:3000/health\').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        ],
+        interval: Duration.seconds(30),
+        timeout: Duration.seconds(5),
+        retries: 3,
+        startPeriod: Duration.seconds(30),
+      },
+    });
+
+    this.grantConnectorSecrets(egressTaskDef.taskRole, props);
+
+    const egressService = new ecs.FargateService(this, 'EgressService', {
+      serviceName: `bmscore-${config.stage}-egress`,
+      cluster: props.cluster,
+      taskDefinition: egressTaskDef,
+      desiredCount: SIZING.egressMinTasks,
+      assignPublicIp: false,
+      vpcSubnets: props.egressSubnets,
+      securityGroups: [props.egressSecurityGroup],
+      minHealthyPercent: 100,
+      circuitBreaker: { rollback: true },
+      cloudMapOptions: {
+        name: 'egress',
+        dnsRecordType: servicediscovery.DnsRecordType.A,
+        dnsTtl: Duration.seconds(15),
+      },
+    });
+
+    // -----------------------------------------------------------------
+    // Ingress service — the public front door for messaging webhooks.
+    // -----------------------------------------------------------------
+    //
+    // **Isolated subnets, `appSecurityGroup`, no egress.** Receiving a webhook needs no
+    // route out: this service verifies a signature, reads one control-plane table and
+    // sends to a queue. It is the most publicly exposed thing in the platform and the
+    // least capable, which is the whole reason the queue is in the path.
+    //
+    // Three grants and no more. In particular **not** `grantControlPlaneAccess`, which
+    // hands over all ten tables read-write — `TenantProvisioningStack` names its three
+    // tables explicitly for the same reason and this follows it.
+    const ingressTaskDef = new ecs.FargateTaskDefinition(this, 'IngressTaskDef', {
+      family: `bmscore-${config.stage}-ingress`,
+      cpu: SIZING.ingressCpu,
+      memoryLimitMiB: SIZING.ingressMemoryMiB,
+      runtimePlatform: {
+        cpuArchitecture: ecs.CpuArchitecture.ARM64,
+        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+      },
+    });
+
+    ingressTaskDef.addContainer('ingress', {
+      image: props.ingressImage,
+      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'ingress', logGroup: logGroup('Ingress') }),
+      portMappings: [{ containerPort: 3000, protocol: ecs.Protocol.TCP }],
+      environment: {
+        BMSCORE_STAGE: config.stage,
+        BMSCORE_RUNTIME_MODE: 'aws',
+        AWS_REGION: config.region,
+        NODE_ENV: 'production',
+        LOG_LEVEL: config.isEphemeral ? 'debug' : 'info',
+        PORT: '3000',
+        WORKFLOW_QUEUE_URL: props.messaging.workflowQueue.queueUrl,
+        // The table *name*, which is not access — the grant below is. Named individually
+        // rather than spreading `tableEnvironment`, so nothing here hints at nine other
+        // tables this task cannot read.
+        CONTROL_PLANE_TABLE_CHANNEL_ENDPOINTS: props.controlPlane.channelEndpoints.tableName,
+        ...(config.channelAllowlist ? { CHANNEL_ALLOWLIST: config.channelAllowlist } : {}),
+      },
+      healthCheck: {
+        command: [
+          'CMD-SHELL',
+          'node -e "fetch(\'http://127.0.0.1:3000/health\').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        ],
+        interval: Duration.seconds(30),
+        timeout: Duration.seconds(5),
+        retries: 3,
+        startPeriod: Duration.seconds(30),
+      },
+    });
+
+    // Grant one: the platform signing secrets. Per provider, never per tenant — a Meta
+    // app secret is a property of the app — which is why this task holds no tenant
+    // credential of any kind.
+    ingressTaskDef.taskRole.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
+        resources: [
+          `arn:aws:secretsmanager:${config.region}:${this.account}:secret:bmscore/${config.stage}/channel/*`,
+        ],
+      }),
+    );
+    // Grant two: one control-plane table, read-only.
+    props.controlPlane.channelEndpoints.grantReadData(ingressTaskDef.taskRole);
+    // Grant three: send, never consume. A task that could take messages off this queue
+    // could silently swallow a customer's message, and the consumer is the worker.
+    props.messaging.workflowQueue.grantSendMessages(ingressTaskDef.taskRole);
+
+    const ingressService = new ecs.FargateService(this, 'IngressService', {
+      serviceName: `bmscore-${config.stage}-ingress`,
+      cluster: props.cluster,
+      taskDefinition: ingressTaskDef,
+      desiredCount: SIZING.ingressMinTasks,
+      assignPublicIp: false,
+      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+      securityGroups: [props.appSecurityGroup],
+      // 100, unlike the worker: a deployment must not create a window in which a provider
+      // fails to reach us and starts its retry-then-disable clock.
+      minHealthyPercent: 100,
       circuitBreaker: { rollback: true },
     });
 
@@ -447,6 +705,20 @@ export class SharedComputeStack extends Stack {
       targets: [apiService],
       healthCheck: { path: '/health', healthyHttpCodes: '200', interval: Duration.seconds(30) },
       // Long enough for in-flight requests to complete during a deploy.
+      deregistrationDelay: Duration.seconds(30),
+    });
+
+    // Priority 20. 10 is the API; web is the default action, so `/webhooks/*` needs a
+    // rule of its own or it would be served by the Next.js app. No new CloudFront
+    // behaviour is required: the default one already forwards all methods and all viewer
+    // headers with caching disabled, which is exactly what a signed webhook needs.
+    const ingressTargetGroup = listener.addTargets('IngressTarget', {
+      priority: 20,
+      conditions: [elbv2.ListenerCondition.pathPatterns(['/webhooks/*'])],
+      port: 3000,
+      protocol: elbv2.ApplicationProtocol.HTTP,
+      targets: [ingressService],
+      healthCheck: { path: '/health', healthyHttpCodes: '200', interval: Duration.seconds(30) },
       deregistrationDelay: Duration.seconds(30),
     });
 
@@ -505,6 +777,25 @@ export class SharedComputeStack extends Stack {
     apiScaling.scaleOnRequestCount('ApiRequests', {
       requestsPerTarget: SIZING.apiRequestsPerTarget,
       targetGroup: apiTargetGroup,
+      scaleInCooldown: Duration.minutes(5),
+      scaleOutCooldown: Duration.minutes(1),
+    });
+
+    // Ingress scales on request count and not on CPU, and the reason is the deadline
+    // rather than the load. Verifying an HMAC and putting a message on a queue is cheap,
+    // so CPU would still look idle at the point where queueing delay starts eating into
+    // a provider's three-second budget — and a provider that times out retries, then
+    // disables the endpoint for every tenant on it. Request count is what leads that.
+    const ingressScaling = ingressService.autoScaleTaskCount({
+      minCapacity: SIZING.ingressMinTasks,
+      maxCapacity: SIZING.ingressMaxTasks,
+    });
+
+    ingressScaling.scaleOnRequestCount('IngressRequests', {
+      // Higher per task than the API's 6,000: this handler does no database work and no
+      // model call, so a task absorbs far more of it before latency moves.
+      requestsPerTarget: 30_000,
+      targetGroup: ingressTargetGroup,
       scaleInCooldown: Duration.minutes(5),
       scaleOutCooldown: Duration.minutes(1),
     });
@@ -577,6 +868,8 @@ export class SharedComputeStack extends Stack {
     this.apiService = apiService;
     this.webService = webService;
     this.workerService = workerService;
+    this.egressService = egressService;
+    this.ingressService = ingressService;
     this.apiTargetGroup = apiTargetGroup;
     this.webTargetGroup = webTargetGroup;
 
@@ -585,6 +878,51 @@ export class SharedComputeStack extends Stack {
       description: 'Public entry point for the bmscore platform',
     });
     new CfnOutput(this, 'LoadBalancerDnsName', { value: this.loadBalancer.loadBalancerDnsName });
+  }
+
+  /**
+   * Connector credentials for the egress task, and nothing else (§2.28).
+   *
+   * The prefix matters more than the actions. `bmscore/<stage>/tenant/*` — the prefix
+   * `grantControlPlaneAccess` hands out — holds **tenant database passwords**. Putting
+   * a Xero refresh token under that path, or granting this role that path because it is
+   * the one already wired up, would give the one process with internet access the
+   * ability to read every tenant's database credentials.
+   *
+   * Write as well as read, and that is deliberate: egress owns the credential lifecycle
+   * end to end. It creates the secret when an OAuth code is exchanged and rewrites it
+   * when a token is refreshed. The alternative — the API holding the write — means the
+   * access token travels back through the tier that also holds tenant DB credentials,
+   * for no gain. The API never sees a provider token.
+   */
+  private grantConnectorSecrets(role: iam.IRole, props: SharedComputeStackProps): void {
+    const prefix = `arn:aws:secretsmanager:${props.config.region}:${this.account}:secret:bmscore/${props.config.stage}/connector/`;
+
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: [
+          'secretsmanager:GetSecretValue',
+          'secretsmanager:DescribeSecret',
+          'secretsmanager:PutSecretValue',
+        ],
+        resources: [`${prefix}*`],
+      }),
+    );
+
+    // CreateSecret cannot be resource-scoped to a secret that does not exist yet, so it
+    // is scoped by name condition instead — the same shape TenantProvisioningStack uses
+    // for the tenant prefix.
+    role.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ['secretsmanager:CreateSecret', 'secretsmanager:TagResource'],
+        resources: ['*'],
+        conditions: {
+          StringLike: {
+            'secretsmanager:Name': `bmscore/${props.config.stage}/connector/*`,
+          },
+        },
+      }),
+    );
   }
 
   /**

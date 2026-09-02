@@ -12,6 +12,8 @@ export * from './models.js';
 export * from './model-factory.js';
 export * from './permissions.js';
 export * from './tool-registry.js';
+export * from './connector-gateway.js';
+export * from './mcp-permissions.js';
 export * from './agent-service.js';
 export * from './thread-service.js';
 export * from './agent-factory.js';

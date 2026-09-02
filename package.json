@@ -21,6 +21,8 @@
     "dev:up": "docker compose up -d",
     "dev:down": "docker compose down",
     "dev:seed-tenant": "tsx scripts/dev-seed-tenant.ts",
+    "dev:egress": "tsx scripts/run-app.ts egress",
+    "dev:ingress": "tsx scripts/run-app.ts ingress",
     "infra:synth": "pnpm --filter @bmscore/infra-cdk synth",
     "infra:diff": "pnpm --filter @bmscore/infra-cdk diff",
     "infra:up": "tsx scripts/infra-up.ts",

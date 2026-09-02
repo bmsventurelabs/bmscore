@@ -45,6 +45,20 @@ export interface WorkflowGrant {
   canStart: boolean;
 }
 
+/**
+ * One granted connector operation.
+ *
+ * `action` is carried rather than looked up, for the same reason the column exists
+ * (migration 0010): the grant records what was approved at the time it was approved, and
+ * an adapter that later reclassifies `create_contact` from write to read must not
+ * silently rewrite what an administrator agreed to.
+ */
+export interface ConnectorGrant {
+  connectorKey: string;
+  operationKey: string;
+  action: 'read' | 'write';
+}
+
 export interface CollectionGrant {
   collectionId: number;
   collectionKey: string;
@@ -62,6 +76,25 @@ const LOAD_WORKFLOW_SQL = `
     JOIN core.workflows w ON w.id = p.workflow_id
    WHERE p.agent_id = $1
    ORDER BY w.key
+`;
+
+/**
+ * No join, and that is the point.
+ *
+ * `LOAD_SQL` joins `core.collections` to pick up `workspace_id`, because collection
+ * grants are intersected against the workspace's reachable set at run time. Connector
+ * grants are not: a connector is not shareable, so there is no ceiling to intersect
+ * against, and the guard is the workspace-scoped agent lookup at write time — exactly as
+ * `LOAD_WORKFLOW_SQL` above. Mirroring the *workflow* axis rather than the collection one
+ * is a deliberate choice, recorded in 0010's header.
+ */
+const LOAD_CONNECTOR_SQL = `
+  SELECT p.connector_key,
+         p.operation_key,
+         p.action
+    FROM core.agent_connector_permissions p
+   WHERE p.agent_id = $1
+   ORDER BY p.connector_key, p.operation_key
 `;
 
 const LOAD_SQL = `
@@ -87,15 +120,24 @@ const LOAD_SQL = `
 export class PermissionSet {
   private readonly byKey: Map<string, CollectionGrant>;
   private readonly workflowsByKey: Map<string, WorkflowGrant>;
+  private readonly connectorsByKey: Map<string, ConnectorGrant>;
   private readonly mayRequestApproval: boolean;
 
   constructor(
     grants: readonly CollectionGrant[],
     workflowGrants: readonly WorkflowGrant[] = [],
     mayRequestApproval = false,
+    connectorGrants: readonly ConnectorGrant[] = [],
   ) {
     this.byKey = new Map(grants.map((grant) => [grant.collectionKey, grant]));
     this.workflowsByKey = new Map(workflowGrants.map((grant) => [grant.workflowKey, grant]));
+    // Keyed on the pair, because the grain of the grant is the operation, not the
+    // connector — see 0010. A `Map<connector, Set<operation>>` would make
+    // "may this agent use Xero at all?" easy and the question that actually gets asked
+    // — "may it call *this*?" — a two-step lookup.
+    this.connectorsByKey = new Map(
+      connectorGrants.map((grant) => [`${grant.connectorKey}.${grant.operationKey}`, grant]),
+    );
     this.mayRequestApproval = mayRequestApproval;
   }
 
@@ -119,6 +161,37 @@ export class PermissionSet {
     if (this.canStartWorkflow(workflowKey)) return;
     throw new ForbiddenError(
       `This agent does not have permission to start the workflow "${workflowKey}".`,
+    );
+  }
+
+  /**
+   * Connector operations the agent may perform, as `connector.operation` pairs.
+   *
+   * Used to decide which connector tools to build at all — an agent granted nothing gets
+   * no connector tool rather than one that always refuses, mirroring how the workflow
+   * tools are omitted when no engine is configured (`tool-registry.ts`).
+   */
+  grantedConnectorOperations(): ConnectorGrant[] {
+    return [...this.connectorsByKey.values()];
+  }
+
+  canUseConnector(connectorKey: string, operationKey: string): boolean {
+    return this.connectorsByKey.has(`${connectorKey}.${operationKey}`);
+  }
+
+  /**
+   * The enforcement point for the connector tool.
+   *
+   * Refuses identically whether the operation is ungranted, unknown to the adapter, or
+   * belongs to a connector this deployment does not offer — the same anti-enumeration
+   * reasoning as `assertCanStartWorkflow`. A message that distinguished them would let an
+   * agent map a tenant's finance stack one refusal at a time, and on a public channel the
+   * thing doing the asking may be a stranger.
+   */
+  assertCanUseConnector(connectorKey: string, operationKey: string): void {
+    if (this.canUseConnector(connectorKey, operationKey)) return;
+    throw new ForbiddenError(
+      `This agent does not have permission to perform "${operationKey}" on ${connectorKey}.`,
     );
   }
 
@@ -225,6 +298,12 @@ export async function loadPermissions(
     can_start: boolean;
   }>(LOAD_WORKFLOW_SQL, [agentId]);
 
+  const connectors = await db.query<{
+    connector_key: string;
+    operation_key: string;
+    action: 'read' | 'write';
+  }>(LOAD_CONNECTOR_SQL, [agentId]);
+
   const grants: CollectionGrant[] = [];
   for (const row of result.rows) {
     const resource = {
@@ -257,5 +336,10 @@ export async function loadPermissions(
       canStart: row.can_start,
     })),
     options.canRequestApproval ?? false,
+    connectors.rows.map((row) => ({
+      connectorKey: row.connector_key,
+      operationKey: row.operation_key,
+      action: row.action,
+    })),
   );
 }

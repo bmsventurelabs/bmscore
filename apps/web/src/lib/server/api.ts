@@ -655,10 +655,39 @@ export interface AgentPermissionView {
   canDelete: boolean;
 }
 
+/** One workflow an agent may start. */
+export interface AgentWorkflowPermissionView {
+  workflowKey: string;
+  workflowName: string;
+  canStart: boolean;
+}
+
+/** One connector operation an agent may perform. The grain is the operation. */
+export interface AgentConnectorPermissionView {
+  connectorKey: string;
+  operationKey: string;
+  action: 'read' | 'write';
+}
+
+/** What the permission grid renders against, from the compiled connector catalogue. */
+export interface ConnectorCatalogueView {
+  key: string;
+  label: string;
+  auth: string;
+  operations: {
+    key: string;
+    label: string;
+    action: 'read' | 'write';
+    description: string;
+  }[];
+}
+
 export interface AgentDetailView extends AgentSummaryView {
   draft: AgentVersionView | null;
   published: AgentVersionView | null;
   permissions: AgentPermissionView[];
+  workflows: AgentWorkflowPermissionView[];
+  connectors: AgentConnectorPermissionView[];
 }
 
 export interface AgentThreadView {
@@ -674,6 +703,81 @@ export interface PermissionGrantPayload {
   create: boolean;
   update: boolean;
   delete: boolean;
+}
+
+/** One connector, and whether this organisation has authorised it. */
+export interface ConnectorConnectionView {
+  key: string;
+  label: string;
+  auth: string;
+  operations: { key: string; label: string; action: 'read' | 'write'; description: string }[];
+  connection: {
+    status: string;
+    remoteId: string | null;
+    remoteName: string | null;
+    connectedBy: string | null;
+    connectedAt: string;
+    lastError: string | null;
+  } | null;
+}
+
+/** A messaging provider, and whether it actually ships. Rendered honestly, never greyed out. */
+export interface ChannelProviderView {
+  key: string;
+  label: string;
+  available: boolean;
+  sessionWindowHours?: number;
+}
+
+export interface ChannelView {
+  key: string;
+  name: string;
+  provider: string;
+  routeKey: string;
+  agentKey: string;
+  admissionPolicy: string;
+  publishedAt: string | null;
+  grantsAcknowledgedAt: string | null;
+  perSenderHourlyLimit: number;
+  createdAt: string;
+}
+
+/**
+ * What an admin is shown before a channel goes live.
+ *
+ * All three grant axes, because all three are reachable from a message. The fingerprint
+ * goes back with the publish call, so an acknowledgement cannot outlive the grants it was
+ * given for.
+ */
+export interface ChannelPublishPreview {
+  channel: ChannelView;
+  agentKey: string;
+  agentName: string;
+  grants: { collections: string[]; workflows: string[]; connectors: string[]; writes: boolean };
+  grantsFingerprint: string;
+  note: string;
+}
+
+export interface CreateChannelPayload {
+  name: string;
+  provider: string;
+  routeKey: string;
+  agentKey: string;
+  admissionPolicy: 'linked' | 'public';
+  contactCollection?: string;
+  contactField?: string;
+  perSenderHourlyLimit?: number;
+}
+
+export interface WorkflowGrantPayload {
+  workflow: string;
+  start: boolean;
+}
+
+export interface ConnectorGrantPayload {
+  connector: string;
+  operation: string;
+  allow: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1485,6 +1589,100 @@ export const api = {
       session,
       `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}/permissions`,
       { ...json({ grants }), method: 'PUT' },
+    ),
+
+  /**
+   * The workflow grants an agent holds.
+   *
+   * Wholesale replacement, like the collection grid: the caller always posts the complete
+   * intended state. Until Stage 14 this had no route at all — the only way to grant a
+   * workflow was to install a template, and the resulting grant could not be seen or
+   * revoked through the product.
+   */
+  setAgentWorkflowPermissions: (
+    session: Session,
+    org: string,
+    ws: string,
+    key: string,
+    grants: WorkflowGrantPayload[],
+  ) =>
+    apiFetch<{ workflows: AgentWorkflowPermissionView[] }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}/workflow-permissions`,
+      { ...json({ grants }), method: 'PUT' },
+    ),
+
+  setAgentConnectorPermissions: (
+    session: Session,
+    org: string,
+    ws: string,
+    key: string,
+    grants: ConnectorGrantPayload[],
+  ) =>
+    apiFetch<{ connectors: AgentConnectorPermissionView[] }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(key)}/connector-permissions`,
+      { ...json({ grants }), method: 'PUT' },
+    ),
+
+  /** Every connector operation the platform knows about, for the grant grid. */
+  listConnectorCatalogue: (session: Session, org: string, ws: string) =>
+    apiFetch<{ connectors: ConnectorCatalogueView[] }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/agents/connector-catalogue`,
+    ),
+
+  /**
+   * Every connector this deployment offers, with this organisation's connection status.
+   *
+   * Organisation-scoped: a connection belongs to the business, not to a department.
+   */
+  listConnectors: (session: Session, org: string) =>
+    apiFetch<{ connectors: ConnectorConnectionView[] }>(
+      session,
+      `/api/organisations/${org}/connectors`,
+    ),
+
+  listChannelProviders: (session: Session) =>
+    apiFetch<{ providers: ChannelProviderView[] }>(session, '/api/channel-providers'),
+
+  listChannels: (session: Session, org: string, ws: string) =>
+    apiFetch<{ channels: ChannelView[] }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/channels`,
+    ),
+
+  createChannel: (session: Session, org: string, ws: string, input: CreateChannelPayload) =>
+    apiFetch<{ channel: ChannelView }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/channels`,
+      { ...json(input), method: 'POST' },
+    ),
+
+  channelPublishPreview: (session: Session, org: string, ws: string, key: string) =>
+    apiFetch<ChannelPublishPreview>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/channels/${encodeURIComponent(key)}/publish-preview`,
+    ),
+
+  publishChannel: (
+    session: Session,
+    org: string,
+    ws: string,
+    key: string,
+    grantsFingerprint: string,
+  ) =>
+    apiFetch<{ channel: ChannelView }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/channels/${encodeURIComponent(key)}/publish`,
+      { ...json({ grantsFingerprint }), method: 'POST' },
+    ),
+
+  deleteChannel: (session: Session, org: string, ws: string, key: string) =>
+    apiFetch<{ deleted: boolean }>(
+      session,
+      `/api/organisations/${org}/workspaces/${encodeURIComponent(ws)}/channels/${encodeURIComponent(key)}`,
+      { method: 'DELETE' },
     ),
 
   listThreads: (session: Session, org: string, ws: string, key: string) =>

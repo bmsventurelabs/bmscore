@@ -28,6 +28,20 @@ export interface BmsCoreConfig {
   /** Overrides the catalogue default. Must be one of the allowed keys. */
   bedrockDefaultModel: string;
   /**
+   * Comma-separated connector keys this deployment offers (§2.28). Empty means none —
+   * connectors are opt-in per stage, not on by default.
+   *
+   * Deny-by-default at the deployment level, above the per-agent grant. Validated at
+   * boot by `resolveAllowedConnectors`, the way `resolveAllowedModels` validates the
+   * model allowlist, so a typo fails the deployment rather than the first call.
+   */
+  connectorAllowlist: string;
+  /**
+   * Comma-separated channel provider keys this deployment offers ('whatsapp', ...).
+   * Empty means none. Same reasoning as `connectorAllowlist`.
+   */
+  channelAllowlist: string;
+  /**
    * Where alarms go. Empty means the alarm topic is still created and every alarm still
    * fires into it — there is simply nobody subscribed yet.
    *
@@ -64,6 +78,15 @@ export function resolveConfig(scope: Construct): BmsCoreConfig {
     process.env.BEDROCK_DEFAULT_MODEL ??
     '';
 
+  const connectorAllowlist =
+    (scope.node.tryGetContext('connectorAllowlist') as string | undefined) ??
+    process.env.CONNECTOR_ALLOWLIST ??
+    '';
+  const channelAllowlist =
+    (scope.node.tryGetContext('channelAllowlist') as string | undefined) ??
+    process.env.CHANNEL_ALLOWLIST ??
+    '';
+
   const alarmEmail =
     (scope.node.tryGetContext('alarmEmail') as string | undefined) ??
     process.env.BMSCORE_ALARM_EMAIL ??
@@ -73,6 +96,8 @@ export function resolveConfig(scope: Construct): BmsCoreConfig {
     alarmEmail,
     bedrockAllowedModels,
     bedrockDefaultModel,
+    connectorAllowlist,
+    channelAllowlist,
     stage,
     region,
     account,

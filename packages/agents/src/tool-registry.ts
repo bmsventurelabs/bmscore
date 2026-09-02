@@ -40,7 +40,36 @@ import {
   type RecordEngine,
 } from '@bmscore/records';
 import type { ApprovalService, WorkflowRunner } from '@bmscore/workflows';
+import { findDescribedOperation } from '@bmscore/connectors';
 import type { PermissionSet } from './permissions.js';
+import type { ConnectorGateway } from './connector-gateway.js';
+
+/**
+ * Separator between a connector key and an operation key in a tool name.
+ *
+ * Double underscore, so `xero__list_invoices` cannot collide with a built-in name and a
+ * connector key containing an underscore (`bank_feed`) still round-trips unambiguously.
+ * Stage 16's MCP tools use the same convention against the same reserved list: a server
+ * exposing `update_record` is an attack, not a collision.
+ */
+export const CONNECTOR_TOOL_SEPARATOR = '__';
+
+/** Built-in tool names. A connector or MCP tool may never claim one of these. */
+export const RESERVED_TOOL_NAMES = new Set([
+  'list_collections',
+  'describe_collection',
+  'find_records',
+  'get_record',
+  'create_record',
+  'update_record',
+  'start_workflow',
+  'get_workflow_run',
+  'request_approval',
+]);
+
+export function connectorToolName(connectorKey: string, operationKey: string): string {
+  return `${connectorKey}${CONNECTOR_TOOL_SEPARATOR}${operationKey}`;
+}
 
 export interface ToolContext {
   scope: WorkspaceScope;
@@ -55,6 +84,13 @@ export interface ToolContext {
   /** Phase 4 — absent in a deployment with no workflow engine wired in. */
   workflows?: WorkflowRunner;
   approvals?: ApprovalService;
+  /**
+   * Stage 14 — absent when `EGRESS_BASE_URL` is unset, which is a working state.
+   *
+   * The agent tier has no route to the internet and never will; this reaches
+   * `apps/egress`, which does. See `connector-gateway.ts`.
+   */
+  connectors?: ConnectorGateway;
 }
 
 /** Cap on rows an agent may pull in one call. Far below the API's 200. */
@@ -326,6 +362,27 @@ export function buildTools(context: ToolContext) {
     },
   );
 
+  // -------------------------------------------------------------------------
+  // Connector tools (§2.28)
+  // -------------------------------------------------------------------------
+  //
+  // **One tool per granted operation, not one `use_connector` tool taking a free-form
+  // argument object.** Three reasons, and the third is the one that decided it:
+  //
+  //   1. Each operation gets its own declared schema, so the model is told exactly what
+  //      `list_invoices` accepts instead of being handed an opaque bag. §3 records that
+  //      `z.record()` is a poor tool parameter — several providers reject a JSON Schema
+  //      object with no declared properties — and a generic tool's arguments are exactly
+  //      that shape.
+  //   2. The tool list *is* the grant. An agent granted nothing sees no connector tools;
+  //      an agent granted one read sees one tool. Nothing has to explain to the model
+  //      what it may not do, and no refusal has to be phrased carefully to avoid
+  //      confirming that an operation exists.
+  //   3. A generic tool would have to validate `connector` and `operation` as strings
+  //      chosen by the model, which is precisely the kind of thing prompt injection is
+  //      good at steering. Here the pair is fixed at construction, from a database row.
+  const connectorTools = buildConnectorTools(context);
+
   return [
     listCollections,
     describeCollection,
@@ -338,14 +395,94 @@ export function buildTools(context: ToolContext) {
     // outcome — better than a tool that fails when the model reaches for it.
     ...(workflows ? [startWorkflow, getWorkflowRun] : []),
     ...(approvals ? [requestApproval] : []),
+    ...connectorTools,
   ];
 }
 
 /**
- * `RecordValuesSchema` is `z.record(...)`, which several providers reject as a tool
- * parameter because it has no declared properties. Restating it as an explicit
- * `additionalProperties` object keeps the same accepted shape while remaining valid
- * JSON Schema for tool calling.
+ * One tool per granted connector operation, skipping anything that cannot be served.
+ *
+ * Three things are skipped silently, and each silence is deliberate:
+ *
+ *   - **No gateway configured.** The deployment has no egress service; offering the tool
+ *     would produce a failure the model cannot act on.
+ *   - **No descriptor for the grant.** A grant can outlive the operation it names, if an
+ *     adapter drops one. Deny-by-default is the only safe reading of a row describing
+ *     something that no longer exists.
+ *   - **A name that collides with a built-in.** Refusing the tool rather than renaming it
+ *     or letting it win: a connector operation that shadowed `update_record` would
+ *     silently redirect every write an agent makes.
+ */
+function buildConnectorTools(context: ToolContext) {
+  const gateway = context.connectors;
+  if (!gateway) return [];
+
+  const tools = [];
+
+  for (const grant of context.permissions.grantedConnectorOperations()) {
+    const described = findDescribedOperation(grant.connectorKey, grant.operationKey);
+    if (!described) continue;
+
+    const name = connectorToolName(grant.connectorKey, grant.operationKey);
+    if (RESERVED_TOOL_NAMES.has(name)) continue;
+
+    const { descriptor, operation } = described;
+
+    tools.push(
+      tool(
+        async (args: unknown) => {
+          // Grant first, before anything leaves this process. The pair is fixed at
+          // construction so this cannot be steered — but asserting anyway is what makes
+          // the guarantee independent of how the tool was built, which is the same
+          // reason `startWorkflow` asserts before it reads.
+          context.permissions.assertCanUseConnector(grant.connectorKey, grant.operationKey);
+
+          const result = await gateway.call({
+            organisationId: context.scope.organisationId,
+            connectorKey: grant.connectorKey,
+            operationKey: grant.operationKey,
+            args,
+          });
+
+          return JSON.stringify(result ?? null);
+        },
+        {
+          name,
+          description: `${operation.description} (via the ${descriptor.label} connection${
+            operation.action === 'write' ? '; this writes to an external system' : ''
+          }.)`,
+          schema: operation.input,
+        },
+      ),
+    );
+  }
+
+  return tools;
+}
+
+/**
+ * Field values, keyed by field key.
+ *
+ * §3 records the trap this guards against: several providers reject a JSON Schema object
+ * with **no declared properties**, which is what a bare `z.record(z.any())` or an empty
+ * object schema emits. The old comment here claimed the schema was "restated as an
+ * explicit `additionalProperties` object" while the body returned `z.record(...)`, which
+ * read as a fix that had not been made.
+ *
+ * It had been made. Declaring the *value* type is what produces the explicit form — the
+ * emitted schema was checked rather than assumed:
+ *
+ *     { "type": "object",
+ *       "propertyNames":         { "type": "string" },
+ *       "additionalProperties":  { "anyOf": [ string, number, boolean, null, string[] ] } }
+ *
+ * `additionalProperties` is present and typed, which is exactly what the trap is about.
+ * So the code was right and the comment was describing it badly; this is the comment.
+ *
+ * Worth stating because the obvious "fix" is worse: taking a JSON string instead would
+ * satisfy any provider and make the model construct JSON by hand, which it is measurably
+ * worse at than emitting a structured object. Connector and MCP arguments are declared
+ * per operation from their own schemas for the same reason — never as a free-form bag.
  */
 function recordValuesArg() {
   return z
@@ -406,6 +543,22 @@ export function summariseToolCall(name: string, args: unknown): string {
       return collection ? `Creating a ${collection} record` : 'Creating a record';
     case 'update_record':
       return collection ? `Updating a ${collection} record` : 'Updating a record';
+    default:
+      break;
+  }
+
+  // Connector tools are named `<connector>__<operation>` and there is one per granted
+  // operation, so an explicit case per tool is impossible — this is the case. Without
+  // it the fallback renders `xero  list invoices`, with the doubled space the separator
+  // leaves behind, which looks like a bug rather than a summary.
+  if (name.includes(CONNECTOR_TOOL_SEPARATOR)) {
+    const [connectorKey = '', operationKey = ''] = name.split(CONNECTOR_TOOL_SEPARATOR);
+    const described = findDescribedOperation(connectorKey, operationKey);
+    if (described) return `${described.operation.label} in ${described.descriptor.label}`;
+    return `${operationKey.replace(/_/g, ' ')} in ${connectorKey.replace(/_/g, ' ')}`;
+  }
+
+  switch (name) {
     default:
       return name.replace(/_/g, ' ');
   }

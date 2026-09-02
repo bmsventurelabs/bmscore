@@ -52,15 +52,21 @@ profile change.
 
 ### 2. Email leaves through a non-VPC Lambda, and uses Resend
 
-`network-stack.ts` sets `natGateways: 0`, and api, web and worker all run
-`PRIVATE_ISOLATED` with `assignPublicIp: false`. **No task in this platform can reach
-`api.resend.com`**, and that is deliberate — §2.1 chose Bedrock over OpenRouter precisely to
-avoid a NAT gateway.
+`network-stack.ts` set `natGateways: 0`, and api, web and worker all run `PRIVATE_ISOLATED`
+with `assignPublicIp: false`. **No task in this platform could reach `api.resend.com`**, and
+that was deliberate — §2.1 chose Bedrock over OpenRouter precisely to avoid a NAT gateway.
+
+> **Still true of every task named above, and no longer true of the VPC.** Stage 14 added
+> one NAT gateway and one `PRIVATE_WITH_EGRESS` subnet group holding `apps/egress` alone
+> (§2.27). The isolated subnets are untouched and still have no internet route, so the
+> queue-and-Lambda design below is unchanged and remains correct — email still leaves
+> through a function with no VPC attachment, because that is cheaper and more separated
+> than routing it through the new subnet would be.
 
 So the boundary is a queue. VPC tasks publish an email job to a new standard SQS queue (the
 SQS interface endpoint already exists); a Lambda deployed **outside the VPC** consumes it and
-calls Resend. `natGateways` stays `0`, every VPC task keeps zero egress, and §1.9 is
-untouched because the sender has no VPC attachment at all.
+calls Resend. Every task in the isolated subnets keeps zero egress, and §1.9 holds because
+the sender has no VPC attachment at all.
 
 The honest cost: email becomes asynchronous only, and there is one more deployable.
 
@@ -172,8 +178,15 @@ inside the VPC has gained egress.
 
 **Shipped.** Both halves verified locally: a `user.welcome` row edited in DynamoDB Local
 changed the very next message drained off ElasticMQ, with no restart and no redeploy; and
-the synthesised templates still show `natGateways: 0`, no internet route on either
-isolated subnet, and no `VpcConfig` on any Lambda in the platform.
+the synthesised templates were read by hand and showed `natGateways: 0`, no internet route
+on either isolated subnet, and no `VpcConfig` on any Lambda in the platform.
+
+> **Corrected in Stage 14.** That second half described a _manual_ reading of the templates
+> and this entry implied a standing check. There was none: no `infra/cdk/test/`, no `test`
+> script, no import of `aws-cdk-lib/assertions` anywhere, and the root `vitest.config.ts`
+> globbed only `packages/*` and `apps/*` — so a test placed under `infra/cdk` could not even
+> have been collected. Stage 14 wrote the check and widened the glob; `natGateways: 0` is no
+> longer the assertion, but the property that replaced it is stronger. See §1.9.
 
 Three departures from the plan above:
 
@@ -631,9 +644,9 @@ Four stages, one per session, in this order — each depends on the one before i
 Loading, empty and error states belong to the stage that touches the surface, not to a
 pass at the end.
 
-**Two rulings that shaped all four.** *Architecture over mock-up*: where the intended
+**Two rulings that shaped all four.** _Architecture over mock-up_: where the intended
 design asks for something the platform does not support, the platform wins and the item
-is dropped or reduced to an honest placeholder. And *no API changes*: this is UI work, so
+is dropped or reduced to an honest placeholder. And _no API changes_: this is UI work, so
 anything needing a new field is filed in `decisions.md` §5 rather than smuggled in.
 
 ## Stage A — Shell, design system and a component harness — **done**
@@ -683,7 +696,7 @@ Four things worth carrying forward:
   assembled with `export * as` in the barrel, which is how Chakra ships `Dialog.Root`.
   Recorded in `decisions.md` §2.26.
 - **`truncate` does nothing to an inline box.** Long text ignored the cell's `maxWidth`
-  and painted over the columns beside it. The renderer needs `display: block` *and* the
+  and painted over the columns beside it. The renderer needs `display: block` _and_ the
   cell needs `overflow: hidden`; either alone is not enough.
 - **An empty state inside a `colSpan` cell is centred on the table, not the viewport** —
   with fifteen columns the sentence sat off the right of the screen. It lives outside the
@@ -703,7 +716,7 @@ overruled, and the instruction was right.** The floating properties panel stays 
 and steps are still added from a dropdown on the edge's `+`.
 
 The reason is worth recording, because the original plan copied a shape without checking
-what it was for: a step library exists so you can *drag* a step somewhere, and the `+` is
+what it was for: a step library exists so you can _drag_ a step somewhere, and the `+` is
 already **on the edge you are inserting into**. The menu therefore knows where the step
 goes and there is nothing to aim at — a library would have moved that decision into a drag
 whose drop target is the thing the `+` was standing for. And a docked inspector takes a
@@ -720,7 +733,7 @@ Three things worth carrying forward:
 
 - **A node now shows names, not keys.** It read `Ask an agent / maintenance_coordinator`
   — the definition's storage format on screen. `lib/workflow-summary.ts` resolves keys
-  against lists the builder already holds, and renders what a step still *needs* as a
+  against lists the builder already holds, and renders what a step still _needs_ as a
   state rather than as grey text.
 - **The floating panel bug is fixed at its cause.** It read `window.innerWidth`, got `0`
   before layout, and `Math.max(16, …)` pinned it over the sidebar permanently — because
@@ -738,7 +751,7 @@ status hides the one thing the person needs, which is the reason.
 ## Stage D — AI, then the responsive and regression sweep — **done**
 
 **Shipped.** Chat and configuration are side by side in a Chakra `Splitter` — no second
-split-pane library — because the loop this screen exists for is *edit, test, edit, test*
+split-pane library — because the loop this screen exists for is _edit, test, edit, test_
 and chat used to be a tab, which made every iteration a context switch. Five tabs replace
 the flat settings list, grouped by the question each answers rather than by which API
 resource the field belongs to.
@@ -754,10 +767,10 @@ is still no version-history endpoint and none was invented.
 
 Four things worth carrying forward:
 
-- **The stream cannot say *why* a tool failed.** `tool_result` is `{ name, ok }` — no
+- **The stream cannot say _why_ a tool failed.** `tool_result` is `{ name, ok }` — no
   reason, no code. The mock-up's "This agent does not have permission to view Invoices"
   is therefore not something the UI can honestly produce, so the failure hint points at
-  Access as a *possibility* rather than asserting a diagnosis the wire does not carry.
+  Access as a _possibility_ rather than asserting a diagnosis the wire does not carry.
 - **The SSE contract moved to `lib/agent-stream.ts`.** It is the one part of the chat with
   a contract rather than a layout — five event types, partial frames split across network
   chunks, and a rule that an unknown type is dropped rather than rendered. None of it can
@@ -771,11 +784,11 @@ Four things worth carrying forward:
   shared by `ToolSidebar` and the agent editor.
 - **A slot needs its provider wherever it renders.** Moving the tool list into a drawer
   without an `InspectorPanel.Root` inside threw `useInspectorPanelStyles returned is
-  'undefined'` — the same class of failure as the `'use client'` namespace trap in §2.26.
+'undefined'` — the same class of failure as the `'use client'` namespace trap in §2.26.
 
 **The responsive pass.** `ToolSidebar` is the single fix for all three tools: 15rem of
 list on a 375px screen left about 135px for the grid, canvas or instructions box — three
-panes shrunk until none works. Below `md` the list is *moved*, not narrowed: the same
+panes shrunk until none works. Below `md` the list is _moved_, not narrowed: the same
 children, in a drawer, behind a row that names the section. The agent editor drops its
 split for two local modes below `lg` for the same reason.
 
@@ -783,6 +796,97 @@ split for two local modes below `lg` for the same reason.
 instruction, and on a 375px screen a floating panel covers most of the canvas. It closes
 and minimises, so it is workable rather than broken — but a phone is not where a workflow
 graph gets edited.
+
+---
+
+# Channels and connectors — Stages 14 to 16
+
+Three placeholders said the same thing: the test chat was the only way to reach an agent,
+there was no integration subsystem anywhere, and `WhatsApp` sat in the non-goals list. All
+three are now closed.
+
+The whole of it rests on one property, and it is worth stating before the stages:
+**no process holds both a route to the internet and a route to tenant data** (§1.9, §2.28).
+The tier that reads messages from the public has zero egress; the tier with egress has no
+database.
+
+## Stage 14 — The egress subnet, the egress service, and Xero — **done**
+
+**Shipped.** One NAT gateway and a third `PRIVATE_WITH_EGRESS` subnet group holding
+`apps/egress` alone; `packages/connectors` with the Xero adapter as its reference
+implementation; the third agent permission axis (`core.agent_connector_permissions`,
+migration `0010`) with its route, its `AgentDetail` field and its web client method; and the
+egress audit that had been recorded as done twice and did not exist.
+
+- **The riskiest step was verified rather than trusted.** Appending a subnet group could in
+  principle renumber the existing ones, and a subnet replacement on a VPC holding live
+  tenant Aurora clusters is unrecoverable. The network template was synthesised at `HEAD`
+  and again with the change, and the two diffed: every existing subnet identical by logical
+  id and CIDR, every route table and association unchanged, and the isolated subnets still
+  carrying no routes at all.
+- **The audit has teeth, and that was checked too.** Three deliberate defects — egress given
+  `appSecurityGroup`, the private group switched to `PRIVATE_WITH_EGRESS`, and
+  `egressSecurityGroup` admitted to the tenant database — each made it fail, and each was
+  reverted. A test that cannot fail is what this stage was correcting.
+- **The workflow permission axis was closed at the same time.** `setWorkflowPermissions` had
+  a writer, a reader and an exported schema and **no HTTP route** since Phase 4, so the only
+  way to grant a workflow was to install a template and the resulting grant could not be
+  seen or revoked through the product. Both axes now ship with route, type and client
+  method.
+
+**One deliberate scope call.** The plan named Sage, Pastel, bank feeds and payroll for Stage 16. Sage Accounting was implemented (documented OAuth2 REST API). The other three were not,
+and the reason is worth recording rather than leaving as a gap: "bank feed" and "payroll"
+are categories, not products, and Pastel is several products under one name. Writing
+adapters against endpoint shapes nobody has verified would produce four files that look
+finished and are guesses — which is the exact failure this stage spent its time correcting
+elsewhere. Each needs a named provider and a sandbox credential before it is more than
+speculation; the interface is proven and each is then one file.
+
+## Stage 15 — WhatsApp, on a channel abstraction — **done**
+
+**Shipped.** `apps/ingress` behind the existing ALB on `/webhooks/*`; `packages/channels`
+with WhatsApp shipped and Slack and Telegram written, tested and explicitly not shipped; the
+`ChannelMessage` queue variant; migration `0011`; `handleChannelMessage` in the worker; and
+the Channels tab, which stopped being a placeholder.
+
+- **The abstraction was proven, not asserted.** All three adapters were written against the
+  interface at once. Every method exists because the three providers genuinely differ —
+  Meta signs the raw body with no timestamp, Slack signs `v0:{ts}:{body}` and needs a replay
+  window, Telegram signs nothing and compares a token; Meta verifies over GET, Slack over
+  POST, Telegram not at all. None of the three needed a "not applicable" escape hatch.
+- **Slack and Telegram cannot be switched on.** `resolveAllowedChannels` refuses to
+  allowlist an adapter whose descriptor says `available: false`, with a message saying why:
+  neither has been driven against a real account, and a signature check is precisely what a
+  stub cannot prove. The UI says the same thing in words rather than greying a control out.
+- **Every refusal happens before an agent run starts**, which is what makes a public channel
+  affordable: unpublished channel, duplicate message, sender over the rate limit, and
+  unenrolled sender on a `linked` channel are each checked first, and the worker suite
+  asserts the agent spy never ran for any of them.
+
+## Stage 16 — Sage and the MCP client — **done**
+
+**Shipped.** The Sage Accounting adapter; the MCP client in `apps/egress` (`initialize`,
+`tools/list`, `tools/call` over Streamable HTTP); migration `0012` for
+`core.mcp_servers` / `core.mcp_tools` / `core.agent_mcp_permissions`, in the **tenant**
+database; and `integrations/page.tsx`, which stopped being a blank.
+
+- **MCP needed no special architecture in the end.** The original difficulty was that a
+  session is long-lived and nothing in the platform could hold one. `apps/egress` is an
+  ordinary long-lived service with real network access, so the answer is an HTTP client in a
+  service that already exists.
+- **Two cheap properties do the security work.** Grants are per tool, never per server — a
+  server adding `delete_all_invoices` tomorrow inherits nothing. And grants are pinned to the
+  approved `input_schema_hash`: a refresh that finds the same tool name with a different
+  schema does not carry the grant over, and the tool goes dark until re-approved. That is
+  deny-by-default applied to a resource a third party can redefine between two runs, and it
+  is what replaces the collection check the record tools rely on.
+- **The `z.record` trap turned out to be already fixed, and the comment was the defect.**
+  `recordValuesArg` carried a docstring claiming the schema was "restated as an explicit
+  `additionalProperties` object" while returning `z.record(...)`, which read as an unmade
+  fix. The emitted schema was checked: declaring the value type produces exactly that
+  explicit form. The obvious "correction" — taking a JSON string instead — was written,
+  failed the existing suite, and was reverted, because it would have made the model
+  construct JSON by hand to satisfy a problem that did not exist. §3 records the resolution.
 
 ---
 
@@ -796,6 +900,14 @@ graph gets edited.
   Corrected, with the reason it moved rather than a silent deletion.
 - §4 also excludes Redis. Stage 9 is the case that would have justified it and did not
   need it — §2.22 says why — so the exclusion is now load-bearing rather than a default.
+- ~~§4's non-goals list contains "WhatsApp", which Stage 15 builds.~~ Corrected, with the
+  reason it moved: what was excluded was a channel _product_ with its own identity and
+  permission model, and what was built is one adapter whose messages carry neither. The
+  distinction is §2.29's, and the exclusion still binds the thing it was aimed at.
+- ~~§1.9 says "there is no NAT gateway and nothing needs one", which Stage 14 makes false.~~
+  Rewritten to the property that is actually load-bearing and is now stronger: no process
+  holds both a route to the internet and a route to tenant data. §2.15's factual error about
+  what a NAT grants is corrected in place rather than quietly replaced.
 - §5 "Still open" overlaps this roadmap. Each stage deletes the entries it closes.
 
 ---
@@ -818,8 +930,10 @@ pnpm infra:synth          # any stage touching infra/cdk
   both issued a dev token.
 - ~~**Stage 2** verifies locally against ElasticMQ with a stubbed sender, and on AWS by
   confirming `natGateways: 0` still holds in the synthesised template.~~ Done, both:
-  `pnpm email:drain` is the local consumer, and the egress audit covers every stack
-  rather than only the network one.
+  `pnpm email:drain` is the local consumer, and the templates were read by hand. **The
+  "egress audit" this line used to claim did not exist** — see the correction under Stage 2
+  — and Stage 14 wrote it: `infra/cdk/test/egress.test.ts`, collected by `pnpm test` now
+  that the root `vitest.config.ts` globs `infra/*` as well.
 - **Stage 3's local walkthrough needs `NOTIFICATIONS_QUEUE_URL` and `APP_URL` in
   `apps/api/.env`**, or the invitation is delivered in process and its link points at the
   wrong port. With both set, `pnpm email:drain --once` prints the real link and following

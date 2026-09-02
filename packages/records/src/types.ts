@@ -138,9 +138,21 @@ export interface ViewMetadata {
 export const DEFAULT_VIEW_KEY = 'default';
 export const DEFAULT_VIEW_NAME = 'All records';
 
-/** Who performed a mutation — recorded on the row and in `core.audit_events` (§48). */
+/**
+ * Who performed a mutation — recorded on the row and in `core.audit_events` (§48).
+ *
+ * `'channel'` arrived with Stage 15 and is the one actor type that represents somebody
+ * **outside the organisation**: a customer on WhatsApp, with no login and no membership.
+ * Its id is always `channel:<key>` — the channel, never the person — because a phone
+ * number is not a login (invariant 3) and admission is not authorisation (§2.29).
+ *
+ * The union is closed on purpose. `core.audit_events.actor_type` is `TEXT` and would have
+ * accepted anything, so adding a caller could have been a one-line change nobody reviewed;
+ * making it a compile error means every new kind of actor is a decision. No migration was
+ * needed for this one — only a line here.
+ */
 export interface Actor {
-  type: 'user' | 'agent' | 'workflow' | 'system';
+  type: 'user' | 'agent' | 'workflow' | 'system' | 'channel';
   id: string;
 }
 

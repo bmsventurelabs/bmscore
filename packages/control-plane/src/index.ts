@@ -12,6 +12,7 @@ export * from './repositories/provisioning-jobs.repository.js';
 export * from './repositories/tenant-usage-daily.repository.js';
 export * from './repositories/template-installations.repository.js';
 export * from './repositories/shared-clusters.repository.js';
+export * from './repositories/channel-endpoints.repository.js';
 export * from './provisioning/create-organisation.js';
 export * from './provisioning/plan-transitions.js';
 export * from './roles.js';

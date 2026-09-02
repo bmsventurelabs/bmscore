@@ -17,6 +17,8 @@ import { workflowRoutes } from './routes/workflows.js';
 import { workflowRunRoutes } from './routes/workflow-runs.js';
 import { approvalRoutes } from './routes/approvals.js';
 import { collectionRoutes } from './routes/collections.js';
+import { connectorRoutes } from './routes/connectors.js';
+import { channelRoutes } from './routes/channels.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { fileRoutes } from './routes/files.js';
 import { invitationRoutes } from './routes/invitations.js';
@@ -37,7 +39,11 @@ export async function buildApp(context: AppContext): Promise<FastifyInstance> {
       // plan.md §49 wants request_id on log lines; Fastify's own logger carries it
       // through `request.log` once the id is set here.
       redact: {
-        paths: ['req.headers.authorization', 'req.headers.cookie'],
+        // `req.body` is redacted even though Fastify does not log bodies by default.
+        // Two routes now carry a secret in one — the channel access token and the
+        // connector OAuth callback — so the safe default is stated here rather than
+        // depending on a Fastify default that a later `logBody` option could change.
+        paths: ['req.headers.authorization', 'req.headers.cookie', 'req.body'],
         remove: true,
       },
     },
@@ -102,6 +108,8 @@ export async function buildApp(context: AppContext): Promise<FastifyInstance> {
   await fastify.register(auditRoutes(context), { prefix: '/api' });
   await fastify.register(transferRoutes(context), { prefix: '/api' });
   await fastify.register(apiKeyRoutes(context), { prefix: '/api' });
+  await fastify.register(connectorRoutes(context), { prefix: '/api' });
+  await fastify.register(channelRoutes(context), { prefix: '/api' });
 
   return fastify;
 }

@@ -22,18 +22,29 @@ only enough to orient.
 6. **Record mutation and outbox event commit together**; publishing happens after commit
    and may fail.
 7. **Workflow state lives in the tenant's database**, never in worker memory.
+8. **No process holds both a route to the internet and a route to tenant data.** There is
+   one NAT gateway and `apps/egress` is the only thing routed to it; it carries
+   `egressSecurityGroup`, which cannot reach a tenant database, and holds no database client
+   at all. Giving it `appSecurityGroup` would be one line and would undo the design.
+9. **Admission is not authorisation.** A channel is a new _caller_ of an existing agent, so
+   its actor is the channel and its reach is exactly that agent's grants. `public` and
+   `linked` have identical blast radius; channels get no grant axis of their own.
 
 ## Layout
 
 ```text
 apps/       web (Next.js + Chakra UI) · api (Fastify) · worker · provisioning-task
-            email-sender (Lambda image, no VPC — the platform's only egress)
+            email-sender (Lambda image, no VPC)
+            ingress (messaging webhooks; isolated, no egress)
+            egress (connectors, channels, MCP — the ONLY task with a NAT route)
 packages/   control-plane · tenant-runtime · workspaces · tenant-db · records
             agents · workflows · events · auth · files · templates
+            connectors (Xero, Sage) · channels (WhatsApp; Slack/Telegram written, not shipped)
             notifications (email, out of the VPC) · inbox (in-app, in the tenant db)
             shared
 infra/cdk/  eight stacks: network, control-plane, auth, messaging, notifications,
             tenant-provisioning, shared-compute, observability
+            test/egress.test.ts is the standing check on the rule below
 scripts/    operator commands and live verification
 docs/       decisions, architecture, runbooks, results
 ```
@@ -44,6 +55,7 @@ docs/       decisions, architecture, runbooks, results
 pnpm dev:up && pnpm dev:seed-tenant     # local Postgres, DynamoDB Local, ElasticMQ
 pnpm typecheck && pnpm lint && pnpm test
 pnpm infra:synth                        # after any CDK change
+pnpm --filter @bmscore/infra-cdk test    # the egress audit; also runs under `pnpm test`
 pnpm email:drain                        # render queued email locally, without sending
 ```
 

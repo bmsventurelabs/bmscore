@@ -24,14 +24,17 @@ import {
   type MutationContext,
   type Queryable,
 } from '@bmscore/records';
+import { findDescribedOperation } from '@bmscore/connectors';
 import type {
   AgentCollectionPermission,
   AgentConfig,
+  AgentConnectorPermission,
   AgentDetail,
   AgentSummary,
   AgentVersion,
   AgentWorkflowPermission,
   CreateAgentInput,
+  SetConnectorPermissionsInput,
   SetPermissionsInput,
   SetWorkflowPermissionsInput,
   UpdateAgentInput,
@@ -111,7 +114,7 @@ export class AgentService {
     const row = await this.requireAgentRow(db, agentKey, scope.workspaceId);
     const agentId = Number(row.id);
 
-    const [versions, permissions] = await Promise.all([
+    const [versions, permissions, workflows, connectors] = await Promise.all([
       db.query<VersionRow>(
         `SELECT id::text AS id, agent_id::text AS agent_id, version, instructions, model,
                 config, created_by, created_at
@@ -121,6 +124,10 @@ export class AgentService {
         [agentId],
       ),
       this.loadPermissions(db, agentId),
+      // Both were readable and neither was returned. The workflow axis in particular had
+      // been invisible since Phase 4 — see the note on `AgentDetail`.
+      this.loadWorkflowPermissions(db, agentId),
+      this.loadConnectorPermissions(db, agentId),
     ]);
 
     const publishedId = row.published_version_id;
@@ -134,6 +141,8 @@ export class AgentService {
       draft: draft ? toVersion(draft) : null,
       published: published ? toVersion(published) : null,
       permissions,
+      workflows,
+      connectors,
     };
   }
 
@@ -176,7 +185,14 @@ export class AgentService {
         [agentId, input.instructions, model, JSON.stringify(input.config ?? {}), context.actor.id],
       );
 
-      await writeAgentAudit(client, context, 'agent.created', agentKey, { name: input.name }, scope.workspaceId);
+      await writeAgentAudit(
+        client,
+        context,
+        'agent.created',
+        agentKey,
+        { name: input.name },
+        scope.workspaceId,
+      );
       return agentKey;
     });
 
@@ -267,9 +283,16 @@ export class AgentService {
         );
       }
 
-      await writeAgentAudit(client, context, 'agent.updated', agentKey, {
-        fields: Object.keys(input),
-      }, scope.workspaceId);
+      await writeAgentAudit(
+        client,
+        context,
+        'agent.updated',
+        agentKey,
+        {
+          fields: Object.keys(input),
+        },
+        scope.workspaceId,
+      );
     });
 
     return this.getAgent(scope, agentKey);
@@ -331,12 +354,22 @@ export class AgentService {
         [agentId, Number(version.id), version.version],
       );
 
-      await writeAgentAudit(client, context, 'agent.published', agentKey, {
-        version: version.version,
-      }, scope.workspaceId);
+      await writeAgentAudit(
+        client,
+        context,
+        'agent.published',
+        agentKey,
+        {
+          version: version.version,
+        },
+        scope.workspaceId,
+      );
     });
 
-    this.logger?.info('agent published', { tenant_id: scope.runtime.tenantId, agent_key: agentKey });
+    this.logger?.info('agent published', {
+      tenant_id: scope.runtime.tenantId,
+      agent_key: agentKey,
+    });
     return this.getAgent(scope, agentKey);
   }
 
@@ -409,9 +442,16 @@ export class AgentService {
         );
       }
 
-      await writeAgentAudit(client, context, 'agent.permissions_changed', agentKey, {
-        collections: keep.map((g) => g.collection),
-      }, scope.workspaceId);
+      await writeAgentAudit(
+        client,
+        context,
+        'agent.permissions_changed',
+        agentKey,
+        {
+          collections: keep.map((g) => g.collection),
+        },
+        scope.workspaceId,
+      );
     });
 
     const db = this.db(scope.runtime);
@@ -471,9 +511,16 @@ export class AgentService {
         );
       }
 
-      await writeAgentAudit(client, context, 'agent.workflow_permissions_changed', agentKey, {
-        workflows: keep.map((grant) => grant.workflow),
-      }, scope.workspaceId);
+      await writeAgentAudit(
+        client,
+        context,
+        'agent.workflow_permissions_changed',
+        agentKey,
+        {
+          workflows: keep.map((grant) => grant.workflow),
+        },
+        scope.workspaceId,
+      );
     });
 
     const db = this.db(scope.runtime);
@@ -481,9 +528,124 @@ export class AgentService {
     return this.loadWorkflowPermissions(db, Number(row.id));
   }
 
+  /**
+   * Grants an agent named connector operations (§2.28, migration 0010).
+   *
+   * Wholesale replacement, exactly like `setPermissions` and `setWorkflowPermissions`:
+   * what is not in `grants` is revoked. The permission grid always knows its complete
+   * intended state, and a partial-update API would let two open tabs race into a set
+   * neither operator asked for.
+   *
+   * ## Validated against the descriptor, not accepted as typed
+   *
+   * The connector key and the operation key are checked against the compiled catalogue
+   * before anything is written, and `action` is taken **from the descriptor** rather than
+   * from the request. A caller cannot invent an operation, and cannot grant
+   * `create_contact` while labelling it a read — which matters because `action` is what
+   * the audit trail and the grid report, and because a `write` is a mutation of the
+   * customer's accounting system.
+   *
+   * ## Not intersected with `scope.reachable`
+   *
+   * Mirrors the workflow axis, not the collection one. A connector is not shareable, so
+   * there is no ceiling to intersect against; the guard is `requireAgentRow`, which is
+   * workspace-scoped, exactly as at `setWorkflowPermissions`.
+   */
+  async setConnectorPermissions(
+    scope: WorkspaceScope,
+    agentKey: string,
+    input: SetConnectorPermissionsInput,
+    context: MutationContext,
+  ): Promise<AgentConnectorPermission[]> {
+    const keep: { connector: string; operation: string; action: 'read' | 'write' }[] = [];
+    for (const grant of input.grants) {
+      const described = findDescribedOperation(grant.connector, grant.operation);
+      if (!described) {
+        throw new NotFoundError(
+          `No such connector operation: "${grant.connector}.${grant.operation}"`,
+        );
+      }
+      // A `false` row is a revocation, so it is validated and then dropped rather than
+      // stored as a row meaning "not allowed" — same convention as `setPermissions`.
+      if (!grant.allow) continue;
+      keep.push({
+        connector: grant.connector,
+        operation: grant.operation,
+        action: described.operation.action,
+      });
+    }
+
+    await withTransaction(this.connections, scope.runtime, async (client) => {
+      const row = await this.requireAgentRow(client, agentKey, scope.workspaceId);
+      const agentId = Number(row.id);
+
+      // Deleting by the pair rather than by connector: a grid that posts only Xero must
+      // not silently revoke a Sage grant it never rendered.
+      await client.query(
+        `DELETE FROM core.agent_connector_permissions
+          WHERE agent_id = $1
+            AND (connector_key || '.' || operation_key) <> ALL($2::text[])`,
+        [agentId, keep.map((grant) => `${grant.connector}.${grant.operation}`)],
+      );
+
+      for (const grant of keep) {
+        await client.query(
+          `INSERT INTO core.agent_connector_permissions
+             (agent_id, connector_key, operation_key, action)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (agent_id, connector_key, operation_key) DO UPDATE
+             SET action = EXCLUDED.action, updated_at = now()`,
+          [agentId, grant.connector, grant.operation, grant.action],
+        );
+      }
+
+      await writeAgentAudit(
+        client,
+        context,
+        'agent.connector_permissions_changed',
+        agentKey,
+        {
+          operations: keep.map((grant) => `${grant.connector}.${grant.operation}`),
+          // Recorded separately so "who gave this agent write access to Xero?" is
+          // answerable from the audit log without re-deriving it from the descriptor,
+          // which may have changed since.
+          writes: keep.filter((grant) => grant.action === 'write').length,
+        },
+        scope.workspaceId,
+      );
+    });
+
+    const db = this.db(scope.runtime);
+    const row = await this.requireAgentRow(db, agentKey, scope.workspaceId);
+    return this.loadConnectorPermissions(db, Number(row.id));
+  }
+
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------
+
+  private async loadConnectorPermissions(
+    db: Queryable,
+    agentId: number,
+  ): Promise<AgentConnectorPermission[]> {
+    const result = await db.query<{
+      connector_key: string;
+      operation_key: string;
+      action: 'read' | 'write';
+    }>(
+      `SELECT connector_key, operation_key, action
+         FROM core.agent_connector_permissions
+        WHERE agent_id = $1
+        ORDER BY connector_key, operation_key`,
+      [agentId],
+    );
+
+    return result.rows.map((row) => ({
+      connectorKey: row.connector_key,
+      operationKey: row.operation_key,
+      action: row.action,
+    }));
+  }
 
   private async loadWorkflowPermissions(
     db: Queryable,
@@ -519,7 +681,10 @@ export class AgentService {
     agentKey: string,
     workspaceId: number,
   ): Promise<AgentRow> {
-    const result = await db.query<AgentRow>(`${SELECT_AGENTS} WHERE a.key = $1 AND a.workspace_id = $2`, [agentKey, workspaceId]);
+    const result = await db.query<AgentRow>(
+      `${SELECT_AGENTS} WHERE a.key = $1 AND a.workspace_id = $2`,
+      [agentKey, workspaceId],
+    );
     const row = result.rows[0];
     if (!row) throw new NotFoundError(`No such agent: "${agentKey}"`);
     return row;

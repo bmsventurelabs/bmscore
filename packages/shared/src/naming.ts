@@ -179,7 +179,8 @@ export function controlPlaneTableName(
     | 'template-installations'
     | 'shared-clusters'
     | 'email-templates'
-    | 'email-log',
+    | 'email-log'
+    | 'channel-endpoints',
 ): string {
   return `${controlPlaneTablePrefix(stage)}${table}`;
 }

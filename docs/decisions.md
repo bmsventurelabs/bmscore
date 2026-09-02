@@ -63,9 +63,29 @@ and waits park as LangGraph checkpoints plus rows in `core.approvals` /
 **8. Secrets stay where they belong.** Tenant database passwords are never in DynamoDB
 (the registry holds a secret _reference_), never in a log, never in the browser.
 
-**9. Tenant databases have no route from outside the VPC.** There is no NAT gateway and
-nothing needs one. This is why the restore runbook validates _after_ the cutover, and why
-a bastion host is a security decision rather than a convenience.
+**9. No process holds both a route to the internet and a route to tenant data.** Tenant
+databases have no route from outside the VPC — that half is unchanged, and is why the
+restore runbook validates _after_ the cutover and why a bastion host is a security
+decision rather than a convenience.
+
+The other half used to read "there is no NAT gateway and nothing needs one", and since
+§2.27 that is no longer true: connectors and channels talk to Xero, Sage and Meta, none of
+which is an AWS service and none of which can be reached by adding an endpoint. So there
+is one NAT gateway, one subnet group routed to it, and one service in that group.
+
+The replacement is a stronger statement than the one it replaces, and it is asserted at
+synth time by `infra/cdk/test/egress.test.ts` rather than trusted:
+
+- no `PRIVATE_ISOLATED` subnet's route table has a route to a NAT gateway or an internet
+  gateway — appending a `PRIVATE_WITH_EGRESS` group does not touch them, because CDK wires
+  NAT routes only into subnets of that type;
+- `tenantDbSecurityGroup` admits exactly `appSecurityGroup`;
+- the one task with egress, `apps/egress`, carries `egressSecurityGroup`, which is absent
+  from that list and therefore cannot open a socket to any tenant cluster;
+- no service in the egress subnets uses `appSecurityGroup`.
+
+A prompt injection that reaches the agent tier finds no egress; a compromise of the egress
+tier finds no data. That is the property, and it survives the NAT.
 
 **10. The tenant application role is derived per organisation, never fixed.** See §6.2 —
 this one was a live cross-tenant defect, not a hypothetical.
@@ -110,12 +130,20 @@ What was given up is model breadth — the allowlist is Anthropic-only, because 
 `af-south-1` offers. `ModelFactory` is the single seam if that changes, but the NAT
 question comes back with it.
 
-> **"Zero egress" still describes the VPC, and now needs one footnote.** Email cannot be
-> reached through an interface endpoint — Resend is not an AWS service — so
-> `NotificationsStack` runs three Lambda functions with **no VPC attachment at all**. The
-> VPC's egress is unchanged (`natGateways: 0`, isolated subnets with no internet route),
-> and §1.9 holds because those functions have no route _into_ the VPC either. The
-> boundary between them is an SQS queue. See §2.15.
+> **"Zero egress" described the VPC until Stage 14, and now needs two footnotes.**
+>
+> The first is email. It cannot be reached through an interface endpoint — Resend is not an
+> AWS service — so `NotificationsStack` runs three Lambda functions with **no VPC
+> attachment at all**, and §1.9 holds because those functions have no route _into_ the VPC
+> either. The boundary between them is an SQS queue. See §2.15.
+>
+> The second is `apps/egress`. There is now one NAT gateway and one subnet group routed to
+> it, for connectors and channels (§2.27). **The reasoning above is unaffected**: Bedrock
+> still has an interface endpoint, agents still reach it without leaving the VPC, and the
+> agent tier still has zero egress — which matters more now than it did, because the agent
+> tier is what reads messages from the public. What changed is that one small, stateless
+> service was given a route out, and §2.28 records why that service can never be given a
+> route to tenant data.
 
 ### 2.2 Templates install on demand, not during provisioning
 
@@ -275,10 +303,22 @@ lines of callers into a single unreviewable commit.
 
 ### 2.15 Email leaves through a queue and a non-VPC Lambda
 
-The alternative was a NAT gateway, and it costs more than money: it would give **every**
-task in the isolated subnets general internet egress as a side effect of wanting to send
-an invitation. §2.1 declined a NAT for one feature; granting one for another would undo
-the reasoning rather than extend it.
+The alternative was a NAT gateway. The decision was right and one sentence of the reason
+was wrong, so both are recorded here rather than the paragraph being quietly rewritten.
+
+> **The error, stated plainly.** This section used to say a NAT gateway "would give
+> **every** task in the isolated subnets general internet egress as a side effect". That is
+> not how AWS routing works. A NAT grants egress to subnets whose **route table points at
+> it**, and to nothing else. With the `subnetConfiguration` this platform had at the time —
+> PUBLIC and PRIVATE_ISOLATED only — setting `natGateways: 1` would have changed nothing
+> at all, because CDK wires NAT routes only into `PRIVATE_WITH_EGRESS` subnets and there
+> were none. Stage 14 added a third subnet group for exactly that reason (§2.27).
+
+The decision itself stands, on the argument that survives the correction: a NAT bills
+hourly whether or not traffic flows, and email needed **no** capability a queue and a
+non-VPC Lambda could not give it. Declining infrastructure because a cheaper mechanism does
+the whole job is right; declining it because of a routing property it does not have was
+luck. §2.27 is the case where no cheaper mechanism does the job.
 
 So a VPC task publishes to a standard SQS queue — the interface endpoint already exists —
 and `apps/email-sender`, deployed three times from one image with no VPC attachment,
@@ -568,12 +608,12 @@ Underneath both levels is a real Chakra system (`src/theme/`) rather than
 default `colorPalette`. Two things about it that cost time to learn:
 
 - `createSystem(defaultConfig, …)` **deep-merges** semantic tokens, and Chakra writes its
-  own as `{ _light, _dark }`. An override written `{ base, _dark }` merges *into* that and
+  own as `{ _light, _dark }`. An override written `{ base, _dark }` merges _into_ that and
   leaves `_light` intact, which then wins in light mode — the override silently does
   nothing. `theme/semantic-tokens.ts` emits all three keys through one `mode()` helper for
   exactly this reason. The app ground stayed white for an hour because of it.
 - **Responsive `display` is for one component in two sizes, not two components.**
-  `display={{ base: 'none', md: 'flex' }}` renders *both* branches, so switching between
+  `display={{ base: 'none', md: 'flex' }}` renders _both_ branches, so switching between
   a docked panel and a drawer that way mounts the list twice and leaves queries finding
   two of everything. It is also invisible to jsdom, which does not evaluate media queries
   in `getComputedStyle`, so such a component cannot be tested at all.
@@ -587,13 +627,160 @@ default `colorPalette`. Two things about it that cost time to learn:
 - **A `'use client'` module must not export an object literal of components.**
   `export const EditorSurface = { Root, Header, … }` type-checks, lints, and fails at run
   time with "Element type is invalid… but got: undefined" on every page that renders it:
-  a client module's exports become client *references*, and property access does not
+  a client module's exports become client _references_, and property access does not
   survive one. Export the parts individually and assemble the namespace with
   `export * as` in a barrel — which is how Chakra itself ships `Dialog.Root`.
 - `components/ui/provider.tsx` **is no longer a generated snippet.** Comments in
   `app/layout.tsx` and `globals.css` used to cite that fact to explain why neither of them
   touched it; those comments have been corrected. A future Chakra CLI snippet must not
   overwrite it.
+
+### 2.27 One NAT gateway, one subnet group, one service in it
+
+The platform ran for six phases with `natGateways: 0`, and twice declined a NAT for a good
+reason: §2.1 chose Bedrock over OpenRouter because an interface endpoint did the whole job,
+and §2.15 sent email through a queue and a non-VPC Lambda for the same reason. Both stand.
+
+Connectors and channels are the case where no cheaper mechanism exists. Xero, Sage, Meta and
+Slack are not AWS services; there is no endpoint to add, no queue that reaches them, and no
+Lambda arrangement that avoids the question — a file-heavy accounting API is a long-lived
+conversation, not a fire-and-forget message.
+
+**What was built is one NAT gateway and one new subnet group.** `network-stack.ts` gains a
+third `subnetConfiguration` entry (`PRIVATE_WITH_EGRESS`, `cidrMask: 24`) and `apps/egress`
+is the only occupant. The existing `private` group is untouched — CDK wires NAT routes only
+into `PRIVATE_WITH_EGRESS` subnets — which was verified by diffing the synthesised templates
+against `HEAD` before any deploy rather than assumed: every existing subnet came out
+byte-identical, logical id and CIDR, and the isolated route tables still carry no routes at
+all.
+
+Three things worth knowing before changing any of it:
+
+- **One NAT, not one per AZ.** The second AZ's egress crosses an AZ boundary, which at these
+  volumes costs cents and halves a standing charge that bills whether or not an agent ever
+  runs.
+- **Appending is safe; reordering is not.** CDK allocates subnet CIDRs group by group in
+  array order, so a new group at the end leaves every existing subnet alone. Inserting one
+  in the middle would renumber the rest, and a subnet replacement on a VPC holding live
+  tenant Aurora clusters is unrecoverable. Run `cdk diff` and confirm no existing subnet
+  shows replacement.
+- **No new VPC endpoints.** Interface endpoints live in the isolated subnets with CDK's
+  default security group, which admits 443 from the whole VPC CIDR; the egress subnets reach
+  the same ENIs over the VPC-local route. Duplicating them would add an ENI per service per
+  AZ and buy nothing.
+
+### 2.28 The egress service must never hold `appSecurityGroup`
+
+This is the one-line change that would undo the whole design, so it is stated on its own.
+
+`appSecurityGroup` is authorised on `tenantDbSecurityGroup` port 5432 — every application
+task can reach every tenant Aurora cluster. `apps/egress` has a route to the internet. A
+process holding both is the exfiltration path invariant 9 exists to deny, and it would
+deploy, pass its health checks and run perfectly.
+
+So egress carries `egressSecurityGroup`, which is **absent** from `tenantDbSecurityGroup`'s
+ingress rules. `appSecurityGroup` gets an ingress rule _into_ the egress group on 3000 so
+api and worker can call it; that is inbound to egress and grants egress nothing.
+`infra/cdk/test/egress.test.ts` asserts both halves, and three deliberate defects were
+introduced and reverted to confirm it fails on each rather than passing vacuously.
+
+Two more separations of the same kind:
+
+- **Connector credentials live outside the tenant secret prefix.** The existing grant is
+  `secret:bmscore/<stage>/tenant/*`, and that path holds **tenant database passwords**.
+  Connector and channel credentials go at `bmscore/<stage>/connector/<organisationId>/…`,
+  and egress is granted that prefix and nothing else.
+- **Egress owns the credential lifecycle, and the API never sees a token.** An OAuth code
+  exchange needs network access, so the token necessarily materialises in egress. Sending it
+  back to the API to be stored would put live third-party credentials in the tier that also
+  holds the keys to every tenant's database, for no gain. Egress creates the secret on
+  exchange and rewrites it on refresh; the API learns only that a connection exists, and to
+  what.
+
+**Three credential paths, and they are deliberately different shapes.** Confusing them is
+how a secret ends up in the wrong tier, so they are named here once:
+
+| What                                                                           | Where                                                                                                 | Written by                                                    |
+| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Connector **app** credentials (a Xero client id and secret) — per deployment   | `bmscore/<stage>/connector-apps`, injected into the egress task by ECS as `CONNECTOR_APP_CREDENTIALS` | an operator, once                                             |
+| Connector **tenant** tokens (an access and refresh token) — per organisation   | `bmscore/<stage>/connector/<organisationId>/<provider>`                                               | `apps/egress`, during the OAuth exchange and on every refresh |
+| Channel **signing** secrets (a Meta app secret) — per provider, per deployment | `bmscore/<stage>/channel/<provider>`                                                                  | an operator, once                                             |
+
+The app credentials are injected through ECS `secrets` rather than `environment`, so the
+client secret is never in the task definition — which is readable by anyone holding
+`ecs:DescribeTaskDefinition`, the same reasoning that keeps the email webhook's signing key
+out of a Lambda environment variable.
+
+**One credential does pass through `apps/api`, and the exception is named rather than
+hidden.** A WhatsApp Business access token is issued in Meta's dashboard for a person to
+copy — there is no exchange to move into egress — so it necessarily arrives through a
+browser. `PUT .../channels/:key/credential` forwards it to egress, which writes it to
+`…/connector/<organisationId>/channel_whatsapp`. The API stores nothing and logs nothing:
+`app.ts` redacts `req.body` explicitly so that stays true even if body logging is switched
+on later.
+
+**Egress has no database of any kind** — no tenant pool, no control-plane client, no
+registry lookup. That is not an omission to be filled in later. The argument that it is safe
+to give this process internet access rests entirely on it having nothing else, so anything
+that would give it state is a change to the platform's security model rather than a
+convenience.
+
+`apps/ingress` is the mirror image and belongs alongside: it is the most publicly exposed
+service in the platform and the least capable. Three grants — read the channel signing
+secrets, read one control-plane table, send to the workflow queue — and no route out,
+because receiving needs none. In particular it does **not** call `grantControlPlaneAccess`,
+which hands over all ten tables read-write; `channel-endpoints` was placed in
+`UNGRANTED_CONTROL_PLANE_TABLES` so that granting it stayed a decision rather than a default.
+
+### 2.29 Admission is not authorisation
+
+A channel is a **new caller of an existing agent**, not a new kind of agent.
+
+A channel is created with an admission policy: `linked`, where the sender must match a
+contact (an organisation member, or a nominated collection and field such as
+`Customers.phone`), or `public`. It is tempting to read that as a permission setting. It is
+not, and the difference is the whole of this section.
+
+The actor for everything a channel causes is `{ type: 'channel', id: 'channel:<key>' }` —
+never the matched person. A phone number is not a login (§1.3), and a resolved contact goes
+into the system prompt as _orientation_, below the platform framing, saying in as many words
+that it is not proof of who is typing and grants nothing.
+
+**So `public` and `linked` have identical blast radius.** The agent's own collection,
+workflow and connector grants bound both, equally. What differs is who may spend the
+tenant's tokens — a cost question, handled by a per-sender rate limit in the worker, where
+the tenant's database is (§2.22), rather than in the per-task in-process limiter (§2.23)
+whose counters multiply by task count.
+
+Three consequences follow, and each was decided rather than discovered:
+
+- **Channels need no grant axis of their own, and must never be given one.** A permission
+  attached to the caller would be a way to give a channel more reach than the agent it
+  calls, which is exactly the laundering §28 exists to prevent. What they need instead is a
+  publish gate: making a channel live requires an admin to review that agent's current
+  grants, and the confirmation carries a fingerprint of them — so widening the agent between
+  reading the list and confirming it fails rather than quietly going live.
+- **Routing is on the destination, never the sender.** `channel-endpoints` maps _our_
+  address to an organisation. Keying on the sender would make the control plane a directory
+  of every end customer's phone number across every tenant, in the one place §2.25's erasure
+  machinery cannot reach — erasure runs per tenant database, and the control plane is not
+  one.
+- **Admission is decided in the tenant's database**, which is why `apps/ingress` forwards
+  everything signature-valid. Matching a sender against `Customers.phone` is a query against
+  a tenant's own collection; ingress has no tenant database and must not pre-filter. The
+  refusal happens in the worker, before an agent run starts.
+
+One thing decided deliberately rather than met later: `agent_threads.created_by` holds
+`channel:<key>` for a channel conversation, so `requireOwnedThread` — which matches on the
+caller's own user id — never matches it, and a customer's conversation does not appear in
+any staff member's thread list. That is intended: these are not staff conversations, and the
+channel UI reads them from `core.channel_conversations` instead.
+
+**Also true, and stated once so nobody rediscovers it:** channel conversations get no token
+streaming and one message per turn, and WhatsApp's 24-hour session window means anything
+sent outside it must be a pre-approved template rather than free text.
+
+---
 
 ## 3. Traps
 
@@ -602,20 +789,20 @@ that points somewhere else.
 
 ### AWS
 
-| Trap                                                                                                                                                                                                                                                                                                                     | What you see                                                                     |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| **Step Functions renames SDK fields** — only the first letter of an initialism stays capitalised: `DBClusterIdentifier` → `DbClusterIdentifier`. `action`/`iamAction` keep original casing, which is what makes it easy to get wrong.                                                                                    | `SCHEMA_VALIDATION_FAILED` at **deploy**, never at synth                         |
-| **RDS through Step Functions does not resolve default KMS keys.** Both `KmsKeyId` and `MasterUserSecretKmsKeyId` must be named explicitly.                                                                                                                                                                               | `The specified KMS key [null]`                                                   |
-| **`rds:CreateDBCluster` authorises against the DB subnet group too**, not just the cluster.                                                                                                                                                                                                                              | AccessDenied naming a `subgrp:` resource you never mentioned                     |
-| **Bedrock's published region-compatibility table is wrong.** It listed one model for `af-south-1`; the API returns ten. Query the API, never the documentation.                                                                                                                                                          | A single-model MVP, and a NAT gateway for everything else                        |
-| **A `global.*` inference profile needs three IAM ARNs**, one with an **empty region** — routing picks a region at request time, so none can be named.                                                                                                                                                                    | AccessDenied naming a resource the policy author never referenced                |
-| **Bedrock gates models four ways** and only one is queryable: IAM, account entitlement, the Anthropic use-case form, and Marketplace subscription permissions. Three of the four surface as `AccessDeniedException`; the use-case gate surfaces as `ResourceNotFoundException`, which reads like a typo in the model id. | `pnpm bedrock:check` is the only answer to "what can this account actually run?" |
-| **CloudWatch alarms cannot use `SEARCH` at all** — not even wrapped in `MAX()` or `SUM()`. Dashboards can; alarms cannot.                                                                                                                                                                                                | Stack rollback: `SEARCH is not supported on Metric Alarms`                       |
-| **A quoted CloudWatch search term is an exact match, not a prefix.** `"bms-dev-tnt-"` matches a cluster named exactly that, of which there are none.                                                                                                                                                                     | An empty graph that looks like an idle stage                                     |
-| **Deleting a cluster with a final snapshot needs `rds:CreateDBClusterSnapshot`** as well as `rds:DeleteDBCluster`.                                                                                                                                                                                                       | Failure half way through, writer already deleted                                 |
-| **Deploy and teardown need different permissions.** Deploying delegates to the CDK execution role; teardown deletes tenant resources CloudFormation has never heard of, under your own credentials.                                                                                                                      | `infra:down` fails part way and leaves clusters billing                          |
-| **CDK asset staging must exclude `cdk.out`** — it copies the repo tree, and `cdk.out` is inside it. `.dockerignore` does not cover this.                                                                                                                                                                                 | `ENAMETOOLONG`                                                                   |
-| **`aws-cdk-lib` has no EventBridge Scheduler endpoint constant.** The service exists; the convenience list does not have it. Use `new ec2.InterfaceVpcEndpointAwsService('scheduler')`.                                                                                                                                  | No route to `CreateSchedule`, because there is no NAT                            |
+| Trap                                                                                                                                                                                                                                                                                                                     | What you see                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| **Step Functions renames SDK fields** — only the first letter of an initialism stays capitalised: `DBClusterIdentifier` → `DbClusterIdentifier`. `action`/`iamAction` keep original casing, which is what makes it easy to get wrong.                                                                                    | `SCHEMA_VALIDATION_FAILED` at **deploy**, never at synth                                    |
+| **RDS through Step Functions does not resolve default KMS keys.** Both `KmsKeyId` and `MasterUserSecretKmsKeyId` must be named explicitly.                                                                                                                                                                               | `The specified KMS key [null]`                                                              |
+| **`rds:CreateDBCluster` authorises against the DB subnet group too**, not just the cluster.                                                                                                                                                                                                                              | AccessDenied naming a `subgrp:` resource you never mentioned                                |
+| **Bedrock's published region-compatibility table is wrong.** It listed one model for `af-south-1`; the API returns ten. Query the API, never the documentation.                                                                                                                                                          | A single-model MVP, and a NAT gateway for everything else                                   |
+| **A `global.*` inference profile needs three IAM ARNs**, one with an **empty region** — routing picks a region at request time, so none can be named.                                                                                                                                                                    | AccessDenied naming a resource the policy author never referenced                           |
+| **Bedrock gates models four ways** and only one is queryable: IAM, account entitlement, the Anthropic use-case form, and Marketplace subscription permissions. Three of the four surface as `AccessDeniedException`; the use-case gate surfaces as `ResourceNotFoundException`, which reads like a typo in the model id. | `pnpm bedrock:check` is the only answer to "what can this account actually run?"            |
+| **CloudWatch alarms cannot use `SEARCH` at all** — not even wrapped in `MAX()` or `SUM()`. Dashboards can; alarms cannot.                                                                                                                                                                                                | Stack rollback: `SEARCH is not supported on Metric Alarms`                                  |
+| **A quoted CloudWatch search term is an exact match, not a prefix.** `"bms-dev-tnt-"` matches a cluster named exactly that, of which there are none.                                                                                                                                                                     | An empty graph that looks like an idle stage                                                |
+| **Deleting a cluster with a final snapshot needs `rds:CreateDBClusterSnapshot`** as well as `rds:DeleteDBCluster`.                                                                                                                                                                                                       | Failure half way through, writer already deleted                                            |
+| **Deploy and teardown need different permissions.** Deploying delegates to the CDK execution role; teardown deletes tenant resources CloudFormation has never heard of, under your own credentials.                                                                                                                      | `infra:down` fails part way and leaves clusters billing                                     |
+| **CDK asset staging must exclude `cdk.out`** — it copies the repo tree, and `cdk.out` is inside it. `.dockerignore` does not cover this.                                                                                                                                                                                 | `ENAMETOOLONG`                                                                              |
+| **`aws-cdk-lib` has no EventBridge Scheduler endpoint constant.** The service exists; the convenience list does not have it. Use `new ec2.InterfaceVpcEndpointAwsService('scheduler')`.                                                                                                                                  | No route to `CreateSchedule`: the API sits in the isolated subnets, which have no NAT route |
 
 ### Libraries
 
@@ -634,8 +821,16 @@ that points somewhere else.
 - **node-postgres parses `DATE` at local midnight**, so `2025-03-01` reads back as
   28 February west of UTC. `DATE` columns are cast to text in SQL. `TIMESTAMPTZ` is
   unaffected.
-- **`z.record()` is a poor tool parameter** — several providers reject a JSON Schema
-  object with no declared properties.
+- **`z.record()` is a poor tool parameter** — several providers reject a JSON Schema object
+  with **no declared properties**. Declaring the _value_ type is the fix and is what
+  `recordValuesArg` does: `z.record(z.string(), z.union([...]))` emits `additionalProperties`
+  with a typed `anyOf`, which was checked against the emitter rather than assumed. A
+  docstring in that function used to claim the schema had been "restated as an explicit
+  `additionalProperties` object" as though the `z.record` call were the unfixed version;
+  it was the fixed version, and the comment now says so. The tempting alternative — taking
+  a JSON string — satisfies any provider and makes the model construct JSON by hand, which
+  it is measurably worse at. Connector and MCP arguments dodge this entirely by declaring a
+  schema per operation.
 
 ### Local development
 
@@ -661,7 +856,14 @@ that points somewhere else.
 - **Real AWS credentials are needed locally** now that agents run on Bedrock. DynamoDB
   Local ignores credentials entirely, so omit the fake ones and let the default provider
   chain supply a real profile.
-- **`apps/api` has no dotenv loader.** Variables must be exported into the environment.
+- **`apps/api` has no dotenv loader.** Variables must be exported into the environment —
+  and **not with `set -a; . apps/api/.env`**, which is the obvious way and breaks.
+  `DEV_AUTH_PUBLIC_JWK` is a JSON object, so the shell splits it on whitespace and strips
+  its braces; the API then dies in `buildTokenVerifier` with
+  `SyntaxError: Expected property name or '}' in JSON at position 1`, which points at the
+  auth code rather than at how the variable was loaded. Read the file and pass it as an
+  env map instead (a four-line node launcher does it), or export each variable with the
+  value quoted.
 - **`local://user:password` secret references are honoured only in local mode.** They are
   the one development shortcut selected by _data_ — a registry row's
   `runtime_secret_arn` — rather than by this process's environment, so
@@ -695,12 +897,21 @@ there is no canvas state to persist, migrate or resolve conflicts in. That is th
 of the cost the exclusion was avoiding. A canvas you can drag nodes on would still be a
 non-goal, and would still cross this line.
 
+**"WhatsApp" left this list, and like the canvas it is worth saying why rather than quietly
+deleting it.** It was excluded as a _channel product_ — a messaging surface with its own
+conversation model, its own identity, and its own permissions — and that reading of it is
+still a non-goal. What was built instead is one adapter behind a channel abstraction, where
+a WhatsApp message is a new **caller** of an existing agent and carries no identity and no
+grants of its own (§2.29). The cost the exclusion was avoiding was a second permission
+model; there isn't one. A WhatsApp inbox that people work in, with assignment and
+escalation, would still cross this line.
+
 ```text
 mobile apps · Deep Agents · multi-agent hierarchies
 formulas · rollups · lookups · advanced analytics · BI engine
 user JavaScript · raw SQL actions · plugin marketplace
 billing/payments · enterprise SSO · SCIM · complex custom RBAC
-WhatsApp · Redis · Kafka · Temporal · Kubernetes
+Redis · Kafka · Temporal · Kubernetes
 multi-region active-active · automatic Aurora tenant migration · custom customer VPCs
 predictive maintenance · route optimisation
 ```
@@ -798,7 +1009,7 @@ RESTRICT` so a non-empty one cannot be removed by hand either. Deliberate until 
   "shared from X" or hide schema actions the workspace may not perform, and the add-field
   dialog offers every collection as a relationship target when the schema manager only
   accepts own-workspace ones — so the user gets a 400 rather than a filtered picker.
-  Nothing is *unsafe*: the refusal happens server-side either way. Closing it means adding
+  Nothing is _unsafe_: the refusal happens server-side either way. Closing it means adding
   the owner key and the four ceiling booleans to the collection view, which is additive
   and read-only, and was deliberately left out of a UI-only refactor.
 - **`apps/web` was never in the typecheck gate.** The root `tsconfig.json` references

@@ -33,6 +33,14 @@ export class ControlPlaneStack extends Stack {
   readonly sharedClusters: dynamodb.Table;
   readonly emailTemplates: dynamodb.Table;
   readonly emailLog: dynamodb.Table;
+  /**
+   * Which organisation owns one of *our* addresses on a messaging provider (§2.29).
+   *
+   * Control plane rather than tenant database, because `apps/ingress` must answer "whose
+   * is this?" before it knows which tenant database to open — that is what the lookup is
+   * *for*. Read-only to ingress, and it is the only table ingress may read at all.
+   */
+  readonly channelEndpoints: dynamodb.Table;
 
   constructor(scope: Construct, id: string, props: ControlPlaneStackProps) {
     super(scope, id, props);
@@ -216,6 +224,22 @@ export class ControlPlaneStack extends Stack {
       projectionType: dynamodb.ProjectionType.ALL,
     });
 
+    // Keyed on `<provider>:<routeKey>` — our WhatsApp number id, our Slack team+app —
+    // and **never** on a sender. Keying on the sender would make this table a directory
+    // of every end customer's phone number across every tenant, in the one place §2.25's
+    // erasure machinery cannot reach: erasure runs per tenant database, and this is not
+    // one. See §2.29.
+    //
+    // The row holds an organisation id and a channel key, and nothing about the person on
+    // the other end. Everything that decides whether a given sender may be answered lives
+    // in the tenant's own database, which is why ingress forwards everything that is
+    // signature-valid.
+    this.channelEndpoints = new dynamodb.Table(this, 'ChannelEndpoints', {
+      tableName: controlPlaneTableName(stage, 'channel-endpoints'),
+      partitionKey: { name: 'endpoint_key', type: dynamodb.AttributeType.STRING },
+      ...common,
+    });
+
     new CfnOutput(this, 'TenantRegistryTableName', { value: this.tenantRegistry.tableName });
     new CfnOutput(this, 'MembershipsTableName', { value: this.memberships.tableName });
   }
@@ -235,6 +259,7 @@ export class ControlPlaneStack extends Stack {
       CONTROL_PLANE_TABLE_SHARED_CLUSTERS: this.sharedClusters.tableName,
       CONTROL_PLANE_TABLE_EMAIL_TEMPLATES: this.emailTemplates.tableName,
       CONTROL_PLANE_TABLE_EMAIL_LOG: this.emailLog.tableName,
+      CONTROL_PLANE_TABLE_CHANNEL_ENDPOINTS: this.channelEndpoints.tableName,
     };
   }
 }

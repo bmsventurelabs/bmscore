@@ -116,6 +116,12 @@ importers:
       '@bmscore/auth':
         specifier: workspace:*
         version: link:../../packages/auth
+      '@bmscore/channels':
+        specifier: workspace:*
+        version: link:../../packages/channels
+      '@bmscore/connectors':
+        specifier: workspace:*
+        version: link:../../packages/connectors
       '@bmscore/control-plane':
         specifier: workspace:*
         version: link:../../packages/control-plane
@@ -178,6 +184,34 @@ importers:
         specifier: ^4.1.11
         version: 4.1.11(@types/node@24.13.3)(jsdom@30.0.1)(vite@8.2.2(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12))
 
+  apps/egress:
+    dependencies:
+      '@aws-sdk/client-secrets-manager':
+        specifier: ^3.1116.0
+        version: 3.1116.0
+      '@bmscore/channels':
+        specifier: workspace:*
+        version: link:../../packages/channels
+      '@bmscore/connectors':
+        specifier: workspace:*
+        version: link:../../packages/connectors
+      '@bmscore/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      fastify:
+        specifier: ^5.12.1
+        version: 5.12.1
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
+    devDependencies:
+      tsx:
+        specifier: ^4.23.12
+        version: 4.23.12
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@types/node@24.13.3)(jsdom@30.0.1)(vite@8.2.2(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12))
+
   apps/email-sender:
     dependencies:
       '@aws-sdk/client-kms':
@@ -196,6 +230,37 @@ importers:
       '@types/aws-lambda':
         specifier: ^8.10.161
         version: 8.10.162
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@types/node@24.13.3)(jsdom@30.0.1)(vite@8.2.2(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12))
+
+  apps/ingress:
+    dependencies:
+      '@aws-sdk/client-secrets-manager':
+        specifier: ^3.1116.0
+        version: 3.1116.0
+      '@aws-sdk/client-sqs':
+        specifier: ^3.1116.0
+        version: 3.1116.0
+      '@bmscore/channels':
+        specifier: workspace:*
+        version: link:../../packages/channels
+      '@bmscore/control-plane':
+        specifier: workspace:*
+        version: link:../../packages/control-plane
+      '@bmscore/events':
+        specifier: workspace:*
+        version: link:../../packages/events
+      '@bmscore/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      fastify:
+        specifier: ^5.12.1
+        version: 5.12.1
+    devDependencies:
+      tsx:
+        specifier: ^4.23.12
+        version: 4.23.12
       vitest:
         specifier: ^4.1.11
         version: 4.1.11(@types/node@24.13.3)(jsdom@30.0.1)(vite@8.2.2(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12))
@@ -377,9 +442,15 @@ importers:
       tsx:
         specifier: ^4.23.12
         version: 4.23.12
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@types/node@24.13.3)(jsdom@30.0.1)(vite@8.2.2(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12))
 
   packages/agents:
     dependencies:
+      '@bmscore/connectors':
+        specifier: workspace:*
+        version: link:../connectors
       '@bmscore/control-plane':
         specifier: workspace:*
         version: link:../control-plane
@@ -447,6 +518,32 @@ importers:
       jose:
         specifier: ^6.2.10
         version: 6.2.10
+    devDependencies:
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@types/node@24.13.3)(jsdom@30.0.1)(vite@8.2.2(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12))
+
+  packages/channels:
+    dependencies:
+      '@bmscore/shared':
+        specifier: workspace:*
+        version: link:../shared
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
+    devDependencies:
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@types/node@24.13.3)(jsdom@30.0.1)(vite@8.2.2(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12))
+
+  packages/connectors:
+    dependencies:
+      '@bmscore/shared':
+        specifier: workspace:*
+        version: link:../shared
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
     devDependencies:
       vitest:
         specifier: ^4.1.11
