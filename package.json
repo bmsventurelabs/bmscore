@@ -23,6 +23,8 @@
     "dev:seed-tenant": "tsx scripts/dev-seed-tenant.ts",
     "dev:egress": "tsx scripts/run-app.ts egress",
     "dev:ingress": "tsx scripts/run-app.ts ingress",
+    "dev:worker": "tsx scripts/run-app.ts worker",
+    "dev:api": "tsx scripts/run-app.ts api apps/api/src/server.ts",
     "infra:synth": "pnpm --filter @bmscore/infra-cdk synth",
     "infra:diff": "pnpm --filter @bmscore/infra-cdk diff",
     "infra:up": "tsx scripts/infra-up.ts",

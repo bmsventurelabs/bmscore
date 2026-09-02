@@ -45,13 +45,26 @@ const API_BASE = 'https://api.xero.com/api.xro/2.0';
  * agent has an actual reason to perform, and every one added is a new thing an agent can
  * be talked into doing by a customer message on a public channel. The write is contact
  * creation because it creates a record rather than moving money.
+ *
+ * **A Xero app does not necessarily have all of these.** Xero gates some scopes per app —
+ * `accounting.transactions`, `accounting.reports.read` and `accounting.journals.read` are
+ * not enabled by default on every app, and requesting one the app lacks fails the whole
+ * authorisation with `invalid_scope` before the consent screen renders. So this is a
+ * default, not a constant: `XERO_SCOPES` overrides it, which lets a deployment ask for
+ * exactly what its own app was granted.
+ *
+ * `offline_access` is the one that must always be present — without a refresh token the
+ * connection dies thirty minutes after it is made.
  */
-export const XERO_SCOPES = [
+export const XERO_DEFAULT_SCOPES = [
   'offline_access',
   'accounting.transactions.read',
   'accounting.contacts',
   'accounting.reports.read',
 ] as const;
+
+/** Retained under the old name so nothing importing it breaks. */
+export const XERO_SCOPES = XERO_DEFAULT_SCOPES;
 
 export const xeroDescriptor: ConnectorDescriptor = {
   key: 'xero',
@@ -117,6 +130,8 @@ export const xeroDescriptor: ConnectorDescriptor = {
 export interface XeroAdapterOptions extends HttpOptions {
   clientId: string;
   clientSecret: string;
+  /** Overrides `XERO_DEFAULT_SCOPES` where the app was granted a different set. */
+  scopes?: readonly string[];
 }
 
 interface TokenResponse {
@@ -136,11 +151,13 @@ export class XeroAdapter implements ConnectorAdapter {
 
   private readonly clientId: string;
   private readonly clientSecret: string;
+  private readonly scopes: readonly string[];
   private readonly http: HttpOptions;
 
   constructor(options: XeroAdapterOptions) {
     this.clientId = options.clientId;
     this.clientSecret = options.clientSecret;
+    this.scopes = options.scopes?.length ? options.scopes : XERO_DEFAULT_SCOPES;
     this.http = {
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
@@ -152,7 +169,7 @@ export class XeroAdapter implements ConnectorAdapter {
       response_type: 'code',
       client_id: this.clientId,
       redirect_uri: redirectUri,
-      scope: XERO_SCOPES.join(' '),
+      scope: this.scopes.join(' '),
       state,
     });
     return `${AUTHORIZE_URL}?${params.toString()}`;

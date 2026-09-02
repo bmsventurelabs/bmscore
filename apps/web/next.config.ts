@@ -16,6 +16,16 @@ const nextConfig: NextConfig = {
    * resolved through the root `.pnpm` store (the Cognito SDK, most obviously).
    */
   outputFileTracingRoot: path.join(import.meta.dirname, '../..'),
+
+  /**
+   * Next writes `AGENTS.md` and `CLAUDE.md` into this directory on every dev start.
+   *
+   * The repository already has a hand-written `CLAUDE.md` at the root, which is the file
+   * this codebase's conventions actually live in. A generated one beside it competes with
+   * that, says nothing the root file does not, and reappears after every `next dev` — so
+   * it is either committed churn or permanent noise in `git status`.
+   */
+  agentRules: false,
 };
 
 export default nextConfig;

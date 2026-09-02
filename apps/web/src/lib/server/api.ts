@@ -1643,6 +1643,26 @@ export const api = {
       `/api/organisations/${org}/connectors`,
     ),
 
+  /**
+   * Completes a connector's OAuth flow.
+   *
+   * Called from the route handler the provider redirects the browser to, never from the
+   * browser itself — the token is in an httpOnly cookie and the API is Bearer-only.
+   */
+  completeConnectorCallback: (
+    session: Session,
+    connectorKey: string,
+    query: { state: string; code?: string; error?: string },
+  ) => {
+    const params = new URLSearchParams({ state: query.state });
+    if (query.code) params.set('code', query.code);
+    if (query.error) params.set('error', query.error);
+    return apiFetch<{ connected: boolean; remoteName: string | null }>(
+      session,
+      `/api/connectors/${encodeURIComponent(connectorKey)}/callback?${params.toString()}`,
+    );
+  },
+
   listChannelProviders: (session: Session) =>
     apiFetch<{ providers: ChannelProviderView[] }>(session, '/api/channel-providers'),
 
