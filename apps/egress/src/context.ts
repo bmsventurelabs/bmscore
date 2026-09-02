@@ -19,16 +19,20 @@ import {
 } from '@bmscore/connectors';
 import { createLogger, isLocalMode, optionalEnv, type Logger } from '@bmscore/shared';
 import {
-  InMemoryCredentialStore,
-  SecretsManagerCredentialStore,
-  type CredentialStore,
+  KmsCredentialCipher,
+  LocalCredentialCipher,
+  type CredentialCipher,
 } from './credentials.js';
 
 export interface EgressContext {
   logger: Logger;
   /** Only the connectors this deployment allows. Empty is a valid, working state. */
   connectors: ConnectorAdapter[];
-  credentials: CredentialStore;
+  /**
+   * Seals and opens credentials. Deliberately a *cipher*, not a store — egress can
+   * transform a blob it is handed and has no way to find one (§2.28).
+   */
+  credentials: CredentialCipher;
 }
 
 /**
@@ -127,7 +131,7 @@ export function createContext(rawEnv: NodeJS.ProcessEnv = process.env): EgressCo
     logger,
     connectors,
     credentials: isLocalMode(env)
-      ? new InMemoryCredentialStore(env)
-      : SecretsManagerCredentialStore.fromEnv(env, logger),
+      ? new LocalCredentialCipher(env)
+      : KmsCredentialCipher.fromEnv(env, logger),
   };
 }

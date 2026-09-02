@@ -216,20 +216,34 @@ export const connectorRoutes = (context: AppContext): FastifyPluginAsync =>
 
         const result = await egress.exchange(organisationId, connectorKey, query.code, redirectUri);
 
+        // The sealed credential is stored here, in the tenant's own database. This
+        // process holds no KMS grant, so the blob it is writing is opaque to it — the
+        // provider token never existed in this tier at all (§2.28).
         await context.connections.query(
           runtime,
           `INSERT INTO core.connector_connections
-             (connector_key, status, remote_id, remote_name, connected_by)
-           VALUES ($1, 'connected', $2, $3, $4)
+             (connector_key, status, remote_id, remote_name, connected_by,
+              credential_ciphertext, credential_key_id, credential_updated_at)
+           VALUES ($1, 'connected', $2, $3, $4, decode($5, 'base64'), $6, now())
            ON CONFLICT (connector_key) WHERE status <> 'revoked'
            DO UPDATE SET status = 'connected',
                          remote_id = EXCLUDED.remote_id,
                          remote_name = EXCLUDED.remote_name,
                          connected_by = EXCLUDED.connected_by,
                          connected_at = now(),
+                         credential_ciphertext = EXCLUDED.credential_ciphertext,
+                         credential_key_id = EXCLUDED.credential_key_id,
+                         credential_updated_at = now(),
                          last_error = NULL,
                          updated_at = now()`,
-          [connectorKey, result.remoteId, result.remoteName, actor.id],
+          [
+            connectorKey,
+            result.remoteId,
+            result.remoteName,
+            actor.id,
+            result.credential,
+            result.credentialKeyId,
+          ],
         );
 
         return { connected: true, remoteName: result.remoteName };
@@ -254,10 +268,15 @@ export const connectorRoutes = (context: AppContext): FastifyPluginAsync =>
       );
       const connectorKey = requireConnectorKey(request.params.connectorKey);
 
+      // The ciphertext is destroyed, not merely marked. A revoked connection that kept
+      // its blob would still be usable by anything that could reach egress, which is what
+      // "revoked" is supposed to stop. The row survives for the audit trail (§2.20's
+      // tombstone reasoning); the credential does not.
       const result = await context.connections.query(
         runtime,
         `UPDATE core.connector_connections
-            SET status = 'revoked', revoked_at = now(), updated_at = now()
+            SET status = 'revoked', revoked_at = now(), updated_at = now(),
+                credential_ciphertext = NULL, credential_key_id = NULL
           WHERE connector_key = $1 AND status <> 'revoked'`,
         [connectorKey],
       );

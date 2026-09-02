@@ -33,6 +33,14 @@ const SendSchema = z.object({
   to: z.string().min(1).max(128),
   text: z.string().min(1).max(4096),
   providerThreadId: z.string().max(128).optional(),
+  /**
+   * The sealed access token, read from the tenant's database by the worker.
+   *
+   * Egress has no database and cannot fetch it — that absence is what makes its KMS grant
+   * safe (§2.28). It can open a blob it is handed, and only for the organisation that
+   * blob was sealed against.
+   */
+  credential: z.string().min(1).max(8192),
 });
 
 /** Senders live here and nowhere else: they need a route out, and only this service has one. */
@@ -78,16 +86,21 @@ export function channelSendRoutes(context: EgressContext) {
         });
       }
 
-      await context.credentials.write(input.organisationId, channelCredentialName(input.provider), {
-        accessToken: input.accessToken,
-      });
+      const sealed = await context.credentials.seal(
+        input.organisationId,
+        channelCredentialName(input.provider),
+        { accessToken: input.accessToken },
+      );
 
-      context.logger.info('channel credential stored', {
+      context.logger.info('channel credential sealed', {
         provider: input.provider,
         organisationId: input.organisationId,
       });
 
-      return { stored: true };
+      // Returned for the caller to store, never persisted here — egress has no database.
+      // The API holds ciphertext it has no key for, so the token it forwarded is beyond
+      // its reach the moment this response is written.
+      return { credential: sealed.ciphertext, credentialKeyId: sealed.keyId };
     });
 
     fastify.post('/channels/send', async (request, reply) => {
@@ -100,9 +113,10 @@ export function channelSendRoutes(context: EgressContext) {
           .send({ error: { message: `No outbound sender for "${input.provider}"` } });
       }
 
-      const credential = await context.credentials.read(
+      const credential = await context.credentials.open(
         input.organisationId,
         channelCredentialName(input.provider),
+        input.credential,
       );
 
       try {

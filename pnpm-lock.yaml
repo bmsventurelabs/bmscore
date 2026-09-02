@@ -186,9 +186,9 @@ importers:
 
   apps/egress:
     dependencies:
-      '@aws-sdk/client-secrets-manager':
+      '@aws-sdk/client-kms':
         specifier: ^3.1116.0
-        version: 3.1116.0
+        version: 3.1119.0
       '@bmscore/channels':
         specifier: workspace:*
         version: link:../../packages/channels

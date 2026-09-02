@@ -686,38 +686,88 @@ introduced and reverted to confirm it fails on each rather than passing vacuousl
 
 Two more separations of the same kind:
 
-- **Connector credentials live outside the tenant secret prefix.** The existing grant is
-  `secret:bmscore/<stage>/tenant/*`, and that path holds **tenant database passwords**.
-  Connector and channel credentials go at `bmscore/<stage>/connector/<organisationId>/…`,
-  and egress is granted that prefix and nothing else.
+- **Egress is granted no secret prefix at all.** The one that would have been reached for
+  is `secret:bmscore/<stage>/tenant/*`, which `grantControlPlaneAccess` hands to every
+  application task and which holds **tenant database passwords**. Egress has neither that
+  nor a connector prefix of its own: tenant tokens are KMS ciphertext in the tenant's own
+  database (below), and the only secret it reads is the per-deployment OAuth _app_
+  credential, injected by ECS at task start.
 - **Egress owns the credential lifecycle, and the API never sees a token.** An OAuth code
   exchange needs network access, so the token necessarily materialises in egress. Sending it
   back to the API to be stored would put live third-party credentials in the tier that also
-  holds the keys to every tenant's database, for no gain. Egress creates the secret on
-  exchange and rewrites it on refresh; the API learns only that a connection exists, and to
-  what.
+  holds the keys to every tenant's database, for no gain. Egress **seals** the credential on
+  exchange and re-seals it on every refresh; what comes back is ciphertext the API cannot
+  open, plus the fact that a connection exists and what it connected to.
 
 **Three credential paths, and they are deliberately different shapes.** Confusing them is
 how a secret ends up in the wrong tier, so they are named here once:
 
-| What                                                                           | Where                                                                                                 | Written by                                                    |
-| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Connector **app** credentials (a Xero client id and secret) — per deployment   | `bmscore/<stage>/connector-apps`, injected into the egress task by ECS as `CONNECTOR_APP_CREDENTIALS` | an operator, once                                             |
-| Connector **tenant** tokens (an access and refresh token) — per organisation   | `bmscore/<stage>/connector/<organisationId>/<provider>`                                               | `apps/egress`, during the OAuth exchange and on every refresh |
-| Channel **signing** secrets (a Meta app secret) — per provider, per deployment | `bmscore/<stage>/channel/<provider>`                                                                  | an operator, once                                             |
+| What                                                                           | Where                                                                                                 | Written by                                                 |
+| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Connector **app** credentials (a Xero client id and secret) — per deployment   | `bmscore/<stage>/connector-apps`, injected into the egress task by ECS as `CONNECTOR_APP_CREDENTIALS` | an operator, once                                          |
+| Connector and channel **tenant** tokens — per organisation                     | **encrypted in that tenant's own database**, under one KMS key                                        | `apps/egress` seals them; the caller stores the ciphertext |
+| Channel **signing** secrets (a Meta app secret) — per provider, per deployment | `bmscore/<stage>/channel/<provider>`                                                                  | an operator, once                                          |
 
 The app credentials are injected through ECS `secrets` rather than `environment`, so the
 client secret is never in the task definition — which is readable by anyone holding
 `ecs:DescribeTaskDefinition`, the same reasoning that keeps the email webhook's signing key
 out of a Lambda environment variable.
 
+**Tenant tokens moved out of Secrets Manager, and the posture improved rather than being
+traded away.** They lived at `bmscore/<stage>/connector/<organisationId>/<provider>`, one
+secret each. Two problems:
+
+- **Cost.** Secrets Manager bills per secret per month. A thousand tenants with ten
+  connections each is ten thousand secrets — roughly $4,000 a month to store tokens,
+  growing linearly and forever. One KMS key is about a dollar.
+- **Blast radius**, which is the more interesting one. Secrets Manager is a **store**:
+  `secretsmanager:GetSecretValue` on a prefix lets a compromised egress enumerate and read
+  every tenant's tokens in a loop, needing nothing from anybody. KMS is a **function** and
+  holds no ciphertext at all, so a compromised egress can decrypt only what it is _handed_
+  — and the only thing that can hand it anything is the agent tier, reachable solely from
+  inside the VPC.
+
+So the ciphertext lives in the tenant's own database (migration `0013`) and the split is:
+
+- `apps/egress` holds the KMS grant and **no database**. It can decrypt, and it cannot find
+  anything to decrypt.
+- `apps/api` and `apps/worker` hold the database and **no KMS grant**. They carry ciphertext
+  that is opaque to them.
+
+Neither tier alone can produce a usable credential. `egress.test.ts` asserts the second
+half, because it is the one a single IAM line could undo — and that assertion had to be
+written twice. The first version read only `AWS::IAM::Policy` and reported the API tier
+clean while it demonstrably held `kms:Decrypt`, because CDK had moved the grant into an
+`AWS::IAM::ManagedPolicy` overflow. Whether a role's policy overflows depends on generated
+resource-name lengths, which depend on the **stage name** — so the same code was clean
+under one stage and not under another. A negative control is what caught it, and it is the
+reason this file insists on them.
+
+**Encryption context is load-bearing.** Every blob is bound to `{organisationId, provider}`
+as authenticated data the decrypt must reproduce. Without it, an agent tier that was
+confused or compromised could hand egress organisation A's blob while claiming to be B and
+receive A's token in the response. This is also why one platform key is enough: the
+separation is in the context, not in the key.
+
+Two consequences worth knowing before changing anything here:
+
+- **Egress cannot persist, so a refreshed token comes back in the response.** Xero rotates
+  the refresh token and invalidates the old one the moment it is used, so a caller that
+  ignores the `credential` field has permanently disconnected that tenant — and the symptom
+  appears an hour later as an unexplained 400. There are exactly two callers and both write
+  it back.
+- **Revoking destroys the ciphertext**, it does not merely mark the row. A revoked
+  connection that kept its blob would still be usable by anything that could reach egress.
+  The row survives for the audit trail (§2.20's tombstone reasoning); the credential does
+  not.
+
 **One credential does pass through `apps/api`, and the exception is named rather than
 hidden.** A WhatsApp Business access token is issued in Meta's dashboard for a person to
 copy — there is no exchange to move into egress — so it necessarily arrives through a
-browser. `PUT .../channels/:key/credential` forwards it to egress, which writes it to
-`…/connector/<organisationId>/channel_whatsapp`. The API stores nothing and logs nothing:
-`app.ts` redacts `req.body` explicitly so that stays true even if body logging is switched
-on later.
+browser. `PUT .../channels/:key/credential` forwards it to egress, which seals it and hands
+back ciphertext the API stores in `core.channel_credentials`. The plaintext exists in this
+tier for the life of one request and is never written or logged: `app.ts` redacts
+`req.body` explicitly so that stays true even if body logging is switched on later.
 
 **Egress has no database of any kind** — no tenant pool, no control-plane client, no
 registry lookup. That is not an omission to be filled in later. The argument that it is safe

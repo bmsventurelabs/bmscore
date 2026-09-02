@@ -23,6 +23,8 @@ export interface OutboundChannelMessage {
   to: string;
   text: string;
   providerThreadId?: string;
+  /** The sealed access token, read from the tenant database. Opaque to this process. */
+  credential: string;
 }
 
 export interface ChannelSenderClient {

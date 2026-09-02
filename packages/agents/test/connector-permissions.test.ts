@@ -34,10 +34,13 @@ function spyGateway(): ConnectorGateway & { calls: unknown[] } {
     calls,
     call(input) {
       calls.push(input);
-      return Promise.resolve({ invoices: [{ InvoiceNumber: 'INV-1' }] });
+      return Promise.resolve({ result: { invoices: [{ InvoiceNumber: 'INV-1' }] } });
     },
   };
 }
+
+/** Stands in for a KMS blob. Opaque to this package by design. */
+const SEALED = Buffer.from('sealed-xero-credential').toString('base64');
 
 beforeAll(async () => {
   tenant = await createTestTenant('conn');
@@ -52,6 +55,16 @@ beforeAll(async () => {
     mutation,
   );
   agentKey = agent.key;
+
+  // A connected provider, with its credential sealed. The tool reads this column and
+  // hands the blob to egress; nothing in this package can open it.
+  await tenant.client.query(
+    `INSERT INTO core.connector_connections
+       (connector_key, status, remote_name, credential_ciphertext, credential_key_id,
+        credential_updated_at)
+     VALUES ('xero', 'connected', 'Demo Company', decode($1, 'base64'), 'local', now())`,
+    [SEALED],
+  );
 }, 60_000);
 
 afterAll(async () => {
@@ -239,8 +252,39 @@ describe('the tools an agent is offered', () => {
         connectorKey: 'xero',
         operationKey: 'list_invoices',
         args: { status: 'AUTHORISED' },
+        // Ciphertext read from this tenant's own database. `packages/agents` holds no
+        // KMS grant, so it passes through a blob it cannot read (§2.28).
+        credential: SEALED,
       },
     ]);
+  });
+
+  /**
+   * A grant is not a connection.
+   *
+   * An agent can hold a perfectly valid grant for an organisation that has never
+   * authorised the provider, or has revoked it — and revoking destroys the ciphertext, so
+   * the row survives for the audit trail with nothing usable in it. That is a
+   * configuration gap an admin can act on, not a permission failure, and the two send
+   * somebody to completely different screens.
+   */
+  it('refuses with a connection error, not a permission error, when nothing is connected', async () => {
+    await tenant.client.query(`UPDATE core.connector_connections SET status = 'revoked'`);
+    try {
+      const tools = buildTools({
+        scope: tenant.scope,
+        permissions: await permissionsFor(),
+        recordEngine: undefined as never,
+        metadata: undefined as never,
+        db: boundQueryable(tenant.connections, tenant.scope.runtime),
+        actor,
+        connectors: spyGateway(),
+      });
+      const tool = tools.find((candidate) => candidate.name === 'xero__list_invoices');
+      await expect(tool?.invoke({})).rejects.toThrow(/no active xero connection/i);
+    } finally {
+      await tenant.client.query(`UPDATE core.connector_connections SET status = 'connected'`);
+    }
   });
 });
 

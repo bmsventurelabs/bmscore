@@ -22,10 +22,12 @@ only enough to orient.
 6. **Record mutation and outbox event commit together**; publishing happens after commit
    and may fail.
 7. **Workflow state lives in the tenant's database**, never in worker memory.
-8. **No process holds both a route to the internet and a route to tenant data.** There is
-   one NAT gateway and `apps/egress` is the only thing routed to it; it carries
-   `egressSecurityGroup`, which cannot reach a tenant database, and holds no database client
-   at all. Giving it `appSecurityGroup` would be one line and would undo the design.
+8. **No process holds both a route to the internet and a route to tenant data**, and
+   neither tier alone can read a connector credential: `apps/egress` has the KMS key and no
+   database, `apps/api`/`apps/worker` have the database and no KMS grant. There is one NAT gateway and `apps/egress` is the only thing routed to it; it carries
+   `egressSecurityGroup`, which cannot reach a tenant database. Giving it
+   `appSecurityGroup`, or giving the agent tier `kms:Decrypt`, would each be one line and
+   would each undo the design. `infra/cdk/test/egress.test.ts` asserts both.
 9. **Admission is not authorisation.** A channel is a new _caller_ of an existing agent, so
    its actor is the channel and its reach is exactly that agent's grants. `public` and
    `linked` have identical blast radius; channels get no grant axis of their own.

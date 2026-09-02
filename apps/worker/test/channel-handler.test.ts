@@ -138,6 +138,15 @@ beforeAll(async () => {
   );
   channelId = Number(created.rows[0]?.id);
 
+  // The sealed outbound token. The worker reads this and hands it to egress without being
+  // able to read it — it holds no KMS grant (§2.28) — so a channel with no credential row
+  // records the reply and cannot deliver it, which is asserted below.
+  await tenant.client.query(
+    `INSERT INTO core.channel_credentials (provider, credential_ciphertext, credential_key_id)
+     VALUES ('whatsapp', decode($1, 'base64'), 'local')`,
+    [Buffer.from('sealed-token').toString('base64')],
+  );
+
   function nameField() {
     return customers.fields.find((f) => f.name === 'Name')?.key ?? 'name';
   }
@@ -178,8 +187,31 @@ describe('a message from an enrolled contact', () => {
         routeKey: 'pn-1',
         to: '27820001111',
         text: 'Your invoice is paid.',
+        // Ciphertext, carried through. This process cannot read it.
+        credential: Buffer.from('sealed-token').toString('base64'),
       }),
     ]);
+  });
+
+  /**
+   * A channel published before its access token was stored.
+   *
+   * The turn still runs and the reply is still recorded — so the gap is visible in the
+   * tenant's own data rather than only in a log — but nothing is delivered.
+   */
+  it('records the reply but delivers nothing when no credential is stored', async () => {
+    await tenant.client.query(`DELETE FROM core.channel_credentials`);
+    try {
+      await handleChannelMessage(workerContext(), inbound());
+      expect(agentRuns).toHaveLength(1);
+      expect(sent).toEqual([]);
+    } finally {
+      await tenant.client.query(
+        `INSERT INTO core.channel_credentials (provider, credential_ciphertext, credential_key_id)
+         VALUES ('whatsapp', decode($1, 'base64'), 'local')`,
+        [Buffer.from('sealed-token').toString('base64')],
+      );
+    }
   });
 
   /**

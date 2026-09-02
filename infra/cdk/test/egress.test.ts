@@ -320,6 +320,98 @@ describe('tenant database reachability', () => {
   });
 });
 
+describe('the credential split', () => {
+  /**
+   * The property connector credentials rest on (§2.28), and it is two halves that must
+   * both hold:
+   *
+   *   - `apps/egress` can decrypt and has **no database**, so it can transform a blob it
+   *     is handed and has no way to find one;
+   *   - `apps/api` and `apps/worker` have the database and **no KMS grant**, so the
+   *     ciphertext they carry is opaque to them.
+   *
+   * Neither tier alone can produce a usable credential. Granting `kms:Decrypt` to the
+   * agent tier would be one line, would deploy cleanly, and would quietly collapse the
+   * whole design into "the API can read every tenant's Xero token" — which is why it is
+   * asserted here rather than trusted to review.
+   */
+  /**
+   * Every action of one prefix a role holds, wherever CDK happened to put it.
+   *
+   * **Three resource types, and the second one is not optional.** When a role's inline
+   * policy exceeds IAM's size limit CDK silently moves the overflow into an
+   * `AWS::IAM::ManagedPolicy` — and whether it overflows depends on how long the
+   * generated resource names are, which depends on the *stage name*. A first version of
+   * this helper read only `AWS::IAM::Policy` and therefore reported the API tier as
+   * having no KMS access while it demonstrably did: the grant had landed in an overflow
+   * policy under stage `test` and in the inline policy under stage `dev`.
+   *
+   * That is the precise shape of failure this file exists to catch — a clean bill of
+   * health over a grant that is really there — so it is worth the extra ten lines.
+   */
+  function actionsFor(roleLogicalIdFragment: string, prefix: string): string[] {
+    const actions: string[] = [];
+
+    const collect = (document: unknown) => {
+      const doc = document as { Statement?: { Action?: unknown; Effect?: string }[] };
+      for (const statement of doc.Statement ?? []) {
+        if (statement.Effect === 'Deny') continue;
+        const list = Array.isArray(statement.Action) ? statement.Action : [statement.Action];
+        for (const action of list) {
+          if (typeof action === 'string' && action.startsWith(prefix)) actions.push(action);
+        }
+      }
+    };
+
+    // Attached policies, inline and overflow alike.
+    for (const type of ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy'] as const) {
+      for (const resource of Object.values(sharedCompute.findResources(type))) {
+        const props = resource.Properties as { Roles?: unknown[]; PolicyDocument?: unknown };
+        if (!JSON.stringify(props.Roles ?? []).includes(roleLogicalIdFragment)) continue;
+        collect(props.PolicyDocument);
+      }
+    }
+
+    // Policies written directly onto the role.
+    for (const [id, role] of Object.entries(sharedCompute.findResources('AWS::IAM::Role'))) {
+      if (!id.includes(roleLogicalIdFragment)) continue;
+      const props = role.Properties as { Policies?: { PolicyDocument?: unknown }[] };
+      for (const policy of props.Policies ?? []) collect(policy.PolicyDocument);
+    }
+
+    return actions;
+  }
+
+  const kmsActionsFor = (role: string) => actionsFor(role, 'kms:');
+
+  it('lets egress decrypt', () => {
+    const actions = kmsActionsFor('EgressTaskDef');
+    expect(actions).toContain('kms:Decrypt');
+    expect(actions).toContain('kms:Encrypt');
+  });
+
+  it.each(['ApiTaskDef', 'WorkerTaskDef', 'WebTaskDef', 'IngressTaskDef'])(
+    'gives %s no KMS access at all',
+    (role) => {
+      expect(kmsActionsFor(role)).toEqual([]);
+    },
+  );
+
+  /**
+   * The other direction, and the reason the credentials moved out of Secrets Manager:
+   * that service *holds* the tokens, so a prefix grant lets a compromised egress
+   * enumerate and read every tenant's. KMS holds nothing. No connector secret prefix
+   * should survive anywhere.
+   */
+  it('grants no connector secret prefix to anything', () => {
+    // Every policy shape, for the same reason `actionsFor` reads three of them.
+    const rendered = ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy', 'AWS::IAM::Role']
+      .map((type) => JSON.stringify(sharedCompute.findResources(type)))
+      .join('');
+    expect(rendered).not.toContain('secret:bmscore/test/connector/');
+  });
+});
+
 describe('the Lambda egress boundary', () => {
   /**
    * §2.15's other half, and still true after the NAT.

@@ -31,13 +31,31 @@ import { ServiceUnavailableError, BadRequestError, type Logger } from '@bmscore/
  * Deliberately smaller than `EgressClient`. A tool has no business starting an OAuth
  * flow, and a type that could would eventually be used to.
  */
+/**
+ * What a connector call returns, which is a result **and possibly a new credential**.
+ *
+ * Egress cannot persist anything, so when it refreshes an expired token the re-sealed
+ * blob comes back here for the caller to write. Ignoring it is not a cosmetic omission:
+ * Xero rotates the refresh token and invalidates the old one the moment it is used, so a
+ * caller that drops this has permanently disconnected that tenant, and the symptom
+ * appears an hour later as an unexplained 400.
+ */
+export interface ConnectorCallResult {
+  result: unknown;
+  /** Present only when the credential was refreshed during this call. */
+  credential?: string;
+  credentialKeyId?: string;
+}
+
 export interface ConnectorGateway {
   call(input: {
     organisationId: string;
     connectorKey: string;
     operationKey: string;
     args: unknown;
-  }): Promise<unknown>;
+    /** The sealed credential, read from the tenant database by the caller. */
+    credential: string;
+  }): Promise<ConnectorCallResult>;
 }
 
 /**
@@ -54,7 +72,13 @@ export interface EgressClient extends ConnectorGateway {
     connectorKey: string,
     code: string,
     redirectUri: string,
-  ): Promise<{ remoteId: string | null; remoteName: string | null }>;
+  ): Promise<{
+    remoteId: string | null;
+    remoteName: string | null;
+    /** Sealed. The API stores this and has no key to open it. */
+    credential: string;
+    credentialKeyId: string;
+  }>;
   /**
    * Stores a pasted outbound channel credential.
    *
@@ -62,11 +86,11 @@ export interface EgressClient extends ConnectorGateway {
    * access token in a dashboard rather than through an OAuth exchange — see the route in
    * `apps/egress/src/channel-routes.ts`. The API forwards it and stores nothing.
    */
-  storeChannelCredential(
+  sealChannelCredential(
     organisationId: string,
     provider: string,
     accessToken: string,
-  ): Promise<void>;
+  ): Promise<{ credential: string; credentialKeyId: string }>;
 }
 
 export interface HttpConnectorGatewayOptions {
@@ -124,25 +148,21 @@ export class HttpConnectorGateway implements EgressClient {
     });
   }
 
-  async exchange(
-    organisationId: string,
-    connectorKey: string,
-    code: string,
-    redirectUri: string,
-  ): Promise<{ remoteId: string | null; remoteName: string | null }> {
-    const result = await this.post<{ remoteId: string | null; remoteName: string | null }>(
-      '/connectors/exchange',
-      { organisationId, connector: connectorKey, code, redirectUri },
-    );
-    return { remoteId: result.remoteId, remoteName: result.remoteName };
+  async exchange(organisationId: string, connectorKey: string, code: string, redirectUri: string) {
+    return this.post<{
+      remoteId: string | null;
+      remoteName: string | null;
+      credential: string;
+      credentialKeyId: string;
+    }>('/connectors/exchange', { organisationId, connector: connectorKey, code, redirectUri });
   }
 
-  async storeChannelCredential(
-    organisationId: string,
-    provider: string,
-    accessToken: string,
-  ): Promise<void> {
-    await this.put('/channels/credential', { organisationId, provider, accessToken });
+  async sealChannelCredential(organisationId: string, provider: string, accessToken: string) {
+    return this.put<{ credential: string; credentialKeyId: string }>('/channels/credential', {
+      organisationId,
+      provider,
+      accessToken,
+    });
   }
 
   async call(input: {
@@ -150,7 +170,8 @@ export class HttpConnectorGateway implements EgressClient {
     connectorKey: string;
     operationKey: string;
     args: unknown;
-  }): Promise<unknown> {
+    credential: string;
+  }): Promise<ConnectorCallResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       controller.abort();
@@ -166,6 +187,7 @@ export class HttpConnectorGateway implements EgressClient {
           connector: input.connectorKey,
           operation: input.operationKey,
           args: input.args ?? {},
+          credential: input.credential,
         }),
         signal: controller.signal,
       });
@@ -194,8 +216,13 @@ export class HttpConnectorGateway implements EgressClient {
         : new BadRequestError(message);
     }
 
-    const parsed = JSON.parse(text) as { result?: unknown };
-    return parsed.result;
+    const parsed = JSON.parse(text) as ConnectorCallResult;
+    return {
+      result: parsed.result,
+      ...(parsed.credential
+        ? { credential: parsed.credential, credentialKeyId: parsed.credentialKeyId }
+        : {}),
+    };
   }
 
   private put<T>(path: string, body: unknown): Promise<T> {
