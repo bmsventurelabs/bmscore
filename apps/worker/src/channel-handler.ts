@@ -270,12 +270,35 @@ export async function handleChannelMessage(
     return;
   }
 
+  // The sealed access token, from this tenant's own database. **This process cannot read
+  // it** — the worker holds no KMS grant, deliberately (§2.28) — so what goes to egress is
+  // ciphertext this tier could not use if it wanted to.
+  const stored = await context.connections.query<{ credential: string }>(
+    runtime,
+    `SELECT encode(credential_ciphertext, 'base64') AS credential
+       FROM core.channel_credentials WHERE provider = $1`,
+    [channel.provider],
+  );
+  const credential = stored.rows[0]?.credential;
+  if (!credential) {
+    // The reply is already recorded, so this is visible in the tenant's own data rather
+    // than only in a log. A channel published without a credential is a configuration
+    // gap, not a failure of this run.
+    context.logger.error('no outbound credential for this provider; reply not delivered', {
+      tenant_id: runtime.tenantId,
+      channel_key: channel.key,
+      provider: channel.provider,
+    });
+    return;
+  }
+
   await context.channels.send({
     organisationId: message.organisationId,
     provider: channel.provider,
     routeKey: channel.route_key,
     to: message.from,
     text: result.text,
+    credential,
     ...(message.providerThreadId ? { providerThreadId: message.providerThreadId } : {}),
   });
 

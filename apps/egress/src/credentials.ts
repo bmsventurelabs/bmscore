@@ -1,156 +1,195 @@
 /**
- * Connector credential storage — Secrets Manager, and nothing else.
+ * Connector credential encryption — a function, never a store (§2.28).
  *
- * ## Why this lives in egress and not in the API
+ * ## What changed and why it is safer
  *
- * An OAuth code exchange is a network call to the provider, and `apps/egress` is the only
- * process with a route to the internet. So the token necessarily materialises here. The
- * question is whether it then travels *back* to the API to be written, or is written from
- * here.
+ * Credentials used to live in Secrets Manager under
+ * `bmscore/<stage>/connector/<organisationId>/<provider>`, and this file read and wrote
+ * them. That gave `apps/egress` `secretsmanager:GetSecretValue` on a prefix — which means
+ * a compromised egress could enumerate and read **every tenant's** tokens in a loop,
+ * needing nothing from anybody.
  *
- * It is written from here, and the reason is §2.28. The API task carries
- * `appSecurityGroup` and is granted `secret:bmscore/<stage>/tenant/*` — the prefix holding
- * **tenant database passwords**. Routing provider tokens through that process buys nothing
- * and puts live third-party credentials in the tier that also holds the keys to every
- * tenant's data. The API never sees a token; it asks egress to connect, and later asks
- * egress to call.
+ * Now the ciphertext lives in the tenant's own database and this file only transforms
+ * blobs it is handed. KMS stores nothing, so a compromised egress can decrypt exactly what
+ * somebody gives it — and the only thing that can give it anything is the agent tier,
+ * reachable solely from inside the VPC. The blast radius went from "the whole platform" to
+ * "whatever passed through during the compromise".
  *
- * ## The path is not the tenant path, and that is the whole point
+ * The other half is enforced elsewhere and matters just as much: `apps/api` and
+ * `apps/worker` hold the database and have **no KMS grant**, so the ciphertext they carry
+ * is opaque to them. Neither tier alone can produce a usable credential.
  *
- *     bmscore/<stage>/connector/<organisationId>/<provider>   ← egress, read + write
- *     bmscore/<stage>/tenant/<...>                            ← every app task, read
+ * ## Encryption context is the tenant boundary
  *
- * `grantConnectorSecrets` in `shared-compute-stack.ts` grants the first and only the
- * first. Nothing in this file can reach the second, and nothing should make it able to.
+ * Every ciphertext is bound to `{organisationId, provider}` as KMS encryption context —
+ * authenticated data that the decrypt must reproduce exactly. Without it, an agent tier
+ * that was confused or compromised could hand egress organisation A's blob while claiming
+ * to be organisation B, and receive A's token back in the response. With it, KMS refuses.
+ *
+ * This is why one platform key is enough and a key per tenant would buy nothing: the
+ * separation is in the context, not in the key.
  */
+import { DecryptCommand, EncryptCommand, KMSClient } from '@aws-sdk/client-kms';
 import {
-  CreateSecretCommand,
-  GetSecretValueCommand,
-  PutSecretValueCommand,
-  ResourceNotFoundException,
-  SecretsManagerClient,
-} from '@aws-sdk/client-secrets-manager';
-import { NotFoundError, isLocalMode, optionalEnv, type Logger } from '@bmscore/shared';
+  BadRequestError,
+  isLocalMode,
+  optionalEnv,
+  requireEnv,
+  type Logger,
+} from '@bmscore/shared';
 import type { StoredCredential } from '@bmscore/connectors';
 
-export interface CredentialStore {
-  read(organisationId: string, provider: string): Promise<StoredCredential>;
-  write(organisationId: string, provider: string, credential: StoredCredential): Promise<void>;
+/** Ciphertext as it crosses a wire or sits in a column: base64 of the KMS blob. */
+export type CredentialCiphertext = string;
+
+export interface CredentialCipher {
+  seal(
+    organisationId: string,
+    provider: string,
+    credential: StoredCredential,
+  ): Promise<{ ciphertext: CredentialCiphertext; keyId: string }>;
+  open(
+    organisationId: string,
+    provider: string,
+    ciphertext: CredentialCiphertext,
+  ): Promise<StoredCredential>;
 }
 
-export function connectorSecretName(
-  stage: string,
-  organisationId: string,
-  provider: string,
-): string {
-  return `bmscore/${stage}/connector/${organisationId}/${provider}`;
+/**
+ * The context every blob is bound to.
+ *
+ * Kept in one function so seal and open cannot drift — a mismatch would not fail loudly at
+ * review, it would fail at run time on somebody's live connection.
+ */
+function encryptionContext(organisationId: string, provider: string): Record<string, string> {
+  return { organisationId, provider, purpose: 'bmscore-connector-credential' };
 }
 
-export class SecretsManagerCredentialStore implements CredentialStore {
+export class KmsCredentialCipher implements CredentialCipher {
   constructor(
-    private readonly client: SecretsManagerClient,
-    private readonly stage: string,
+    private readonly client: KMSClient,
+    private readonly keyId: string,
     private readonly logger?: Logger,
   ) {}
 
-  static fromEnv(
-    env: NodeJS.ProcessEnv = process.env,
-    logger?: Logger,
-  ): SecretsManagerCredentialStore {
-    return new SecretsManagerCredentialStore(
-      new SecretsManagerClient({ region: optionalEnv('AWS_REGION', 'af-south-1', env) }),
-      optionalEnv('BMSCORE_STAGE', 'dev', env),
+  static fromEnv(env: NodeJS.ProcessEnv = process.env, logger?: Logger): KmsCredentialCipher {
+    return new KmsCredentialCipher(
+      new KMSClient({ region: optionalEnv('AWS_REGION', 'af-south-1', env) }),
+      requireEnv('CONNECTOR_CREDENTIAL_KEY_ID', env),
       logger,
     );
   }
 
-  async read(organisationId: string, provider: string): Promise<StoredCredential> {
-    const name = connectorSecretName(this.stage, organisationId, provider);
-    try {
-      const result = await this.client.send(new GetSecretValueCommand({ SecretId: name }));
-      if (!result.SecretString) {
-        throw new NotFoundError(`Connector credential ${provider} is empty`);
-      }
-      return JSON.parse(result.SecretString) as StoredCredential;
-    } catch (error) {
-      if (error instanceof ResourceNotFoundException) {
-        // Deliberately does not echo the secret name — it contains the organisation id,
-        // and this message can reach a model's context by way of a tool error.
-        throw new NotFoundError(`This organisation has no ${provider} connection`);
-      }
-      throw error;
-    }
-  }
+  async seal(organisationId: string, provider: string, credential: StoredCredential) {
+    const plaintext = Buffer.from(JSON.stringify(credential), 'utf8');
 
-  /**
-   * Upsert. `PutSecretValue` fails on a secret that does not exist and `CreateSecret`
-   * fails on one that does, so both are tried in the order that is right for the common
-   * case — a refresh writing over an existing credential.
-   */
-  async write(
-    organisationId: string,
-    provider: string,
-    credential: StoredCredential,
-  ): Promise<void> {
-    const name = connectorSecretName(this.stage, organisationId, provider);
-    const SecretString = JSON.stringify(credential);
-
-    try {
-      await this.client.send(new PutSecretValueCommand({ SecretId: name, SecretString }));
-      return;
-    } catch (error) {
-      if (!(error instanceof ResourceNotFoundException)) throw error;
+    // KMS `Encrypt` caps plaintext at 4096 bytes. An OAuth credential is well inside that
+    // — a Xero access token is a JWT of roughly a kilobyte — but the ceiling is real and
+    // the failure should name itself rather than surface as a KMS validation error.
+    // Crossing it is the signal to switch to envelope encryption, not to raise a limit.
+    if (plaintext.length > 4000) {
+      throw new BadRequestError(
+        `This ${provider} credential is ${String(plaintext.length)} bytes, which is too large ` +
+          'to encrypt directly with KMS (4096-byte limit). It needs envelope encryption.',
+      );
     }
 
-    this.logger?.info('creating connector secret', { provider });
-    await this.client.send(
-      new CreateSecretCommand({
-        Name: name,
-        SecretString,
-        Description: `bmscore ${provider} connector credential`,
-        Tags: [
-          { Key: 'bmscore:stage', Value: this.stage },
-          { Key: 'bmscore:managed-by', Value: 'egress' },
-        ],
+    const result = await this.client.send(
+      new EncryptCommand({
+        KeyId: this.keyId,
+        Plaintext: plaintext,
+        EncryptionContext: encryptionContext(organisationId, provider),
       }),
     );
+
+    if (!result.CiphertextBlob || !result.KeyId) {
+      throw new Error('KMS returned no ciphertext');
+    }
+
+    return {
+      ciphertext: Buffer.from(result.CiphertextBlob).toString('base64'),
+      keyId: result.KeyId,
+    };
+  }
+
+  async open(organisationId: string, provider: string, ciphertext: CredentialCiphertext) {
+    let result;
+    try {
+      result = await this.client.send(
+        new DecryptCommand({
+          CiphertextBlob: Buffer.from(ciphertext, 'base64'),
+          EncryptionContext: encryptionContext(organisationId, provider),
+        }),
+      );
+    } catch (error) {
+      // The most likely cause by far is a context mismatch — a blob belonging to another
+      // organisation or another provider. That is the check working, so it is logged as a
+      // refusal rather than an outage, and the caller is told nothing that would help
+      // somebody probe for a blob that *would* decrypt.
+      this.logger?.warn('credential decrypt refused', {
+        provider,
+        organisationId,
+        error: (error as Error).name,
+      });
+      throw new BadRequestError('That credential could not be decrypted for this organisation.');
+    }
+
+    if (!result.Plaintext) throw new Error('KMS returned no plaintext');
+    return JSON.parse(Buffer.from(result.Plaintext).toString('utf8')) as StoredCredential;
   }
 }
 
 /**
- * An in-memory store for local development.
+ * Local development: no KMS, and no pretence of encryption.
  *
- * Guarded exactly the way `localEmailProvider` is
- * (`packages/notifications/src/local-provider.ts`): it refuses to construct outside
- * `BMSCORE_RUNTIME_MODE=local`. §1.8 is the reason the check is here on the *read* side
- * rather than only at the call site — trusting that only gated code ever selects this is
- * how a development shortcut reaches production.
+ * Base64 with a marker prefix, so what is stored is obviously not protected — a developer
+ * reading the column should be able to see at a glance that this is not the production
+ * path. The encryption context is still checked, because that is the part with a real
+ * failure mode worth exercising locally.
  *
- * Credentials do not survive a restart, which is correct: a local connector credential is
- * a developer's own sandbox token and re-authorising is a browser round trip.
+ * Guarded exactly the way `localEmailProvider` and `InMemoryCredentialStore` were: it
+ * refuses to construct outside `BMSCORE_RUNTIME_MODE=local`. §1.8's reasoning applies —
+ * a development shortcut that trusted its caller is how one reaches production.
  */
-export class InMemoryCredentialStore implements CredentialStore {
-  private readonly entries = new Map<string, StoredCredential>();
+export class LocalCredentialCipher implements CredentialCipher {
+  private static readonly MARKER = 'LOCAL-NOT-ENCRYPTED:';
 
   constructor(env: NodeJS.ProcessEnv = process.env) {
     if (!isLocalMode(env)) {
       throw new Error(
-        'InMemoryCredentialStore is for local development only and requires ' +
-          'BMSCORE_RUNTIME_MODE=local. Deployed egress tasks read from Secrets Manager.',
+        'LocalCredentialCipher is for local development only and requires ' +
+          'BMSCORE_RUNTIME_MODE=local. Deployed egress tasks encrypt with KMS.',
       );
     }
   }
 
-  read(organisationId: string, provider: string): Promise<StoredCredential> {
-    const found = this.entries.get(`${organisationId}:${provider}`);
-    if (!found) {
-      return Promise.reject(new NotFoundError(`This organisation has no ${provider} connection`));
-    }
-    return Promise.resolve(found);
+  seal(organisationId: string, provider: string, credential: StoredCredential) {
+    const payload = JSON.stringify({
+      context: encryptionContext(organisationId, provider),
+      credential,
+    });
+    return Promise.resolve({
+      ciphertext: LocalCredentialCipher.MARKER + Buffer.from(payload, 'utf8').toString('base64'),
+      keyId: 'local',
+    });
   }
 
-  write(organisationId: string, provider: string, credential: StoredCredential): Promise<void> {
-    this.entries.set(`${organisationId}:${provider}`, credential);
-    return Promise.resolve();
+  open(organisationId: string, provider: string, ciphertext: CredentialCiphertext) {
+    if (!ciphertext.startsWith(LocalCredentialCipher.MARKER)) {
+      return Promise.reject(new BadRequestError('That credential was not sealed locally.'));
+    }
+    const payload = JSON.parse(
+      Buffer.from(ciphertext.slice(LocalCredentialCipher.MARKER.length), 'base64').toString('utf8'),
+    ) as { context: Record<string, string>; credential: StoredCredential };
+
+    const expected = encryptionContext(organisationId, provider);
+    for (const [key, value] of Object.entries(expected)) {
+      if (payload.context[key] !== value) {
+        return Promise.reject(
+          new BadRequestError('That credential could not be decrypted for this organisation.'),
+        );
+      }
+    }
+    return Promise.resolve(payload.credential);
   }
 }

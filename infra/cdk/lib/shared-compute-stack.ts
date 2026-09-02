@@ -12,7 +12,7 @@
  * processes. `apps/ingress` receives webhooks and stays isolated, because receiving
  * needs no egress. `infra/cdk/test/egress.test.ts` asserts both.
  */
-import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib';
+import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import type * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
@@ -21,6 +21,7 @@ import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as appscaling from 'aws-cdk-lib/aws-applicationautoscaling';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as kms from 'aws-cdk-lib/aws-kms';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as servicediscovery from 'aws-cdk-lib/aws-servicediscovery';
@@ -497,6 +498,25 @@ export class SharedComputeStack extends Stack {
     //
     // Injected whole rather than field by field, so adding a provider is an adapter file,
     // an allowlist entry and a key in this secret — with no CDK change.
+    // The key connector and channel credentials are encrypted under (§2.28).
+    //
+    // One key for the platform, not one per tenant: a key per tenant would be a thousand
+    // keys at a dollar a month each, and it would buy nothing here — separation between
+    // tenants is enforced by the **encryption context** bound to every ciphertext
+    // (`{organisationId, provider}`), which a wrong caller cannot satisfy.
+    //
+    // Rotation is on. It re-keys new encryptions only; existing ciphertexts stay
+    // decryptable under the old backing key, which is why `credential_key_id` is stored
+    // alongside — a re-encryption sweep can find what is stale without reconnecting
+    // anybody.
+    const credentialKey = new kms.Key(this, 'ConnectorCredentialKey', {
+      alias: `alias/bmscore-${config.stage}-connector-credentials`,
+      description: 'Encrypts connector and channel credentials held in tenant databases',
+      enableKeyRotation: true,
+      removalPolicy: config.removalPolicy,
+      pendingWindow: config.removalPolicy === RemovalPolicy.DESTROY ? Duration.days(7) : undefined,
+    });
+
     const connectorAppSecret = new secretsmanager.Secret(this, 'ConnectorAppSecret', {
       secretName: `bmscore/${config.stage}/connector-apps`,
       description:
@@ -548,6 +568,7 @@ export class SharedComputeStack extends Stack {
         // table name. Egress is granted none of them, and handing it the names invites
         // somebody to add the grant to make an experiment work.
         ...(config.connectorAllowlist ? { CONNECTOR_ALLOWLIST: config.connectorAllowlist } : {}),
+        CONNECTOR_CREDENTIAL_KEY_ID: credentialKey.keyArn,
       },
       // ECS resolves this at task start and hands it to the process as one variable, so
       // the client secret is never in the task definition — which is readable by anyone
@@ -568,7 +589,10 @@ export class SharedComputeStack extends Stack {
       },
     });
 
-    this.grantConnectorSecrets(egressTaskDef.taskRole, props);
+    // Encrypt and decrypt, and **nothing that reads a store**. KMS holds no ciphertext,
+    // so this grant lets egress transform blobs it is handed and gives it no way to find
+    // one — which is the whole reason the credentials moved out of Secrets Manager.
+    credentialKey.grantEncryptDecrypt(egressTaskDef.taskRole);
 
     const egressService = new ecs.FargateService(this, 'EgressService', {
       serviceName: `bmscore-${config.stage}-egress`,
@@ -878,51 +902,6 @@ export class SharedComputeStack extends Stack {
       description: 'Public entry point for the bmscore platform',
     });
     new CfnOutput(this, 'LoadBalancerDnsName', { value: this.loadBalancer.loadBalancerDnsName });
-  }
-
-  /**
-   * Connector credentials for the egress task, and nothing else (§2.28).
-   *
-   * The prefix matters more than the actions. `bmscore/<stage>/tenant/*` — the prefix
-   * `grantControlPlaneAccess` hands out — holds **tenant database passwords**. Putting
-   * a Xero refresh token under that path, or granting this role that path because it is
-   * the one already wired up, would give the one process with internet access the
-   * ability to read every tenant's database credentials.
-   *
-   * Write as well as read, and that is deliberate: egress owns the credential lifecycle
-   * end to end. It creates the secret when an OAuth code is exchanged and rewrites it
-   * when a token is refreshed. The alternative — the API holding the write — means the
-   * access token travels back through the tier that also holds tenant DB credentials,
-   * for no gain. The API never sees a provider token.
-   */
-  private grantConnectorSecrets(role: iam.IRole, props: SharedComputeStackProps): void {
-    const prefix = `arn:aws:secretsmanager:${props.config.region}:${this.account}:secret:bmscore/${props.config.stage}/connector/`;
-
-    role.addToPrincipalPolicy(
-      new iam.PolicyStatement({
-        actions: [
-          'secretsmanager:GetSecretValue',
-          'secretsmanager:DescribeSecret',
-          'secretsmanager:PutSecretValue',
-        ],
-        resources: [`${prefix}*`],
-      }),
-    );
-
-    // CreateSecret cannot be resource-scoped to a secret that does not exist yet, so it
-    // is scoped by name condition instead — the same shape TenantProvisioningStack uses
-    // for the tenant prefix.
-    role.addToPrincipalPolicy(
-      new iam.PolicyStatement({
-        actions: ['secretsmanager:CreateSecret', 'secretsmanager:TagResource'],
-        resources: ['*'],
-        conditions: {
-          StringLike: {
-            'secretsmanager:Name': `bmscore/${props.config.stage}/connector/*`,
-          },
-        },
-      }),
-    );
   }
 
   /**

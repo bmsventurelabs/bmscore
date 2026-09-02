@@ -48,6 +48,20 @@ declare module 'fastify' {
   }
 }
 
+/**
+ * Every header any adapter signs with, for diagnostics only.
+ *
+ * Used to tell "the provider sent no signature" apart from "the signature was wrong" in
+ * the log. Deliberately not used to *choose* a verification path — that stays the
+ * adapter's decision, so a provider added later cannot be verified by whichever header
+ * happens to appear.
+ */
+const SIGNATURE_HEADERS = [
+  'x-hub-signature-256',
+  'x-slack-signature',
+  'x-telegram-bot-api-secret-token',
+] as const;
+
 export function webhookRoutes(context: IngressContext) {
   return (fastify: FastifyInstance): Promise<void> => {
     fastify.get('/health', () => ({
@@ -86,7 +100,24 @@ export function webhookRoutes(context: IngressContext) {
           const headers = request.headers as Record<string, string | undefined>;
 
           if (!secret || !adapter.verify(raw, headers, secret)) {
-            request.log.warn({ provider: adapter.descriptor.key }, 'rejected unsigned webhook');
+            // The *response* stays a bare 401 — a caller learns only that it failed. The
+            // log says which of the three it was, because an operator staring at
+            // "rejected" has no way to tell a missing secret from a wrong one from a
+            // provider that sent no signature at all, and those have completely different
+            // fixes. None of these fields is the secret or the signature.
+            request.log.warn(
+              {
+                provider: adapter.descriptor.key,
+                reason: !secret
+                  ? 'no signing secret configured for this provider'
+                  : !SIGNATURE_HEADERS.some((header) => headers[header])
+                    ? 'request carried no signature header'
+                    : 'signature did not match the configured secret',
+                signature_headers_present: SIGNATURE_HEADERS.filter((h) => headers[h]),
+                body_bytes: raw.length,
+              },
+              'rejected unsigned webhook',
+            );
             return reply.status(401).send({ error: 'Invalid signature' });
           }
 

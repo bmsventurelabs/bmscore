@@ -11,7 +11,7 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@aws-sdk/client-secrets-manager": "^3.1116.0",
+    "@aws-sdk/client-kms": "^3.1116.0",
     "@bmscore/channels": "workspace:*",
     "@bmscore/connectors": "workspace:*",
     "@bmscore/shared": "workspace:*",

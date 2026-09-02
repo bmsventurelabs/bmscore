@@ -304,7 +304,7 @@ export const channelRoutes = (context: AppContext): FastifyPluginAsync =>
       `${base}/:channelKey/credential`,
       auth,
       async (request) => {
-        const { scope } = await resolveWorkspace(
+        const { scope, mutation } = await resolveWorkspace(
           context,
           request,
           request.params.organisationId,
@@ -319,10 +319,26 @@ export const channelRoutes = (context: AppContext): FastifyPluginAsync =>
         const channel = await requireChannel(context, scope, request.params.channelKey);
         const input = CredentialSchema.parse(request.body);
 
-        await context.egress.storeChannelCredential(
+        const sealed = await context.egress.sealChannelCredential(
           request.params.organisationId,
           channel.provider,
           input.accessToken,
+        );
+
+        // Stored as ciphertext in the tenant's own database. This process has no KMS
+        // grant, so what it writes is opaque to it — the token it forwarded a moment ago
+        // is now beyond its reach (§2.28).
+        await context.connections.query(
+          scope.runtime,
+          `INSERT INTO core.channel_credentials
+             (provider, credential_ciphertext, credential_key_id, updated_by)
+           VALUES ($1, decode($2, 'base64'), $3, $4)
+           ON CONFLICT (provider) DO UPDATE
+             SET credential_ciphertext = EXCLUDED.credential_ciphertext,
+                 credential_key_id = EXCLUDED.credential_key_id,
+                 updated_by = EXCLUDED.updated_by,
+                 updated_at = now()`,
+          [channel.provider, sealed.credential, sealed.credentialKeyId, mutation.actor.id],
         );
 
         return { stored: true };

@@ -28,6 +28,14 @@ const CallSchema = z.object({
   connector: z.string().min(1).max(64),
   operation: z.string().min(1).max(64),
   args: z.unknown().optional(),
+  /**
+   * The sealed credential, read from the tenant's database by the caller.
+   *
+   * Egress has no database and cannot fetch this — which is the point (§2.28). It can
+   * only open a blob it is handed, and only for the organisation the blob was sealed
+   * against.
+   */
+  credential: z.string().min(1).max(8192),
 });
 
 const AuthorizeSchema = z.object({
@@ -78,17 +86,25 @@ export function connectorRoutes(context: EgressContext) {
       const adapter = requireAllowedConnector(input.connector, context.connectors);
 
       const credential = await adapter.exchangeCode(input.code, input.redirectUri);
-      await context.credentials.write(input.organisationId, input.connector, credential);
+      const sealed = await context.credentials.seal(
+        input.organisationId,
+        input.connector,
+        credential,
+      );
 
       context.logger.info('connector connected', {
         connector: input.connector,
         organisationId: input.organisationId,
       });
 
+      // The sealed blob goes back for the caller to store. Still no token in this
+      // response — the API holds ciphertext it has no key for.
       return {
         connected: true,
         remoteId: credential.remoteId ?? null,
         remoteName: credential.extra?.organisationName ?? null,
+        credential: sealed.ciphertext,
+        credentialKeyId: sealed.keyId,
       };
     });
 
@@ -100,22 +116,34 @@ export function connectorRoutes(context: EgressContext) {
       // timing.
       requireOperation(adapter, input.operation);
 
-      const credential = await context.credentials.read(input.organisationId, input.connector);
+      const credential = await context.credentials.open(
+        input.organisationId,
+        input.connector,
+        input.credential,
+      );
 
       // Refresh proactively rather than on a 401. A reactive refresh has to replay the
       // request, and a replayed *write* is a duplicate invoice.
+      //
+      // The re-sealed credential goes back in the *response* rather than being persisted
+      // here, because egress cannot persist anything. The caller writes it. Xero rotates
+      // the refresh token and invalidates the old one the moment it is used, so a caller
+      // that ignores `credential` in the response has permanently disconnected that
+      // tenant — which is why the field is always present on a refresh and the callers
+      // are the only two places that had to be got right.
       let effective = credential;
+      let resealed: { ciphertext: string; keyId: string } | undefined;
       if (credential.expiresAt !== undefined && credential.expiresAt <= Date.now()) {
         effective = await adapter.refresh(credential);
-        // Written before the call, not after. Xero rotates the refresh token and
-        // invalidates the old one the moment it is used; a crash between refreshing and
-        // persisting would disconnect the tenant permanently.
-        await context.credentials.write(input.organisationId, input.connector, effective);
+        resealed = await context.credentials.seal(input.organisationId, input.connector, effective);
       }
 
       try {
         const result = await adapter.call(input.operation, input.args, effective);
-        return { result };
+        return {
+          result,
+          ...(resealed ? { credential: resealed.ciphertext, credentialKeyId: resealed.keyId } : {}),
+        };
       } catch (error) {
         if (error instanceof ConnectorError) {
           // 502 for a provider fault, 400 for a caller fault. The distinction is the

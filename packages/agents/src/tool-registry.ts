@@ -27,7 +27,7 @@
  */
 import { z } from 'zod';
 import { tool } from '@langchain/core/tools';
-import type { Logger } from '@bmscore/shared';
+import { BadRequestError, type Logger } from '@bmscore/shared';
 import type { WorkspaceScope } from '@bmscore/workspaces';
 import {
   ListQuerySchema,
@@ -437,14 +437,51 @@ function buildConnectorTools(context: ToolContext) {
           // reason `startWorkflow` asserts before it reads.
           context.permissions.assertCanUseConnector(grant.connectorKey, grant.operationKey);
 
-          const result = await gateway.call({
+          // The sealed credential, from this tenant's own database. **This process cannot
+          // read it** — it holds no KMS grant, deliberately (§2.28) — so what travels to
+          // egress is ciphertext this tier could not use if it wanted to.
+          const stored = await context.db.query<{ credential_ciphertext: string }>(
+            `SELECT encode(credential_ciphertext, 'base64') AS credential_ciphertext
+               FROM core.connector_connections
+              WHERE connector_key = $1 AND status = 'connected'
+                AND credential_ciphertext IS NOT NULL`,
+            [grant.connectorKey],
+          );
+          const credential = stored.rows[0]?.credential_ciphertext;
+          if (!credential) {
+            // Not a permission failure and worth distinguishing: the grant is real, the
+            // organisation simply has not connected this provider (or has revoked it).
+            // An admin can act on that; "permission denied" would send them to the wrong
+            // screen.
+            throw new BadRequestError(
+              `This organisation has no active ${grant.connectorKey} connection.`,
+            );
+          }
+
+          const response = await gateway.call({
             organisationId: context.scope.organisationId,
             connectorKey: grant.connectorKey,
             operationKey: grant.operationKey,
             args,
+            credential,
           });
 
-          return JSON.stringify(result ?? null);
+          // Egress cannot persist, so a refresh comes back here to be written. Dropping
+          // it disconnects the tenant permanently — Xero invalidates the old refresh
+          // token the moment the new one is issued.
+          if (response.credential) {
+            await context.db.query(
+              `UPDATE core.connector_connections
+                  SET credential_ciphertext = decode($2, 'base64'),
+                      credential_key_id = $3,
+                      credential_updated_at = now(),
+                      updated_at = now()
+                WHERE connector_key = $1 AND status = 'connected'`,
+              [grant.connectorKey, response.credential, response.credentialKeyId ?? null],
+            );
+          }
+
+          return JSON.stringify(response.result ?? null);
         },
         {
           name,
